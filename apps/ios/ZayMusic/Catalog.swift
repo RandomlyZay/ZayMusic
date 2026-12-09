@@ -141,6 +141,20 @@ enum CatalogChange {
                         }
                         extras["contexts"] = decodeRows(await Task.detached { (try? core.recentContexts()) ?? "[]" }.value)
                     }
+                    // Mirrors the core's shelves, so fixture mode shows the real Home layout.
+                    let contexts = extras["contexts"] as? [[String: Any]] ?? []
+                    let albums: [[String: Any]] = (1...3).map { index in
+                        ["id": "fixture-album-\(index)", "name": "Fixture album \(index)", "artist": "ZayMusic",
+                         "coverArt": "al-fixture-\(index)", "songCount": 2, "browseKind": "albums"]
+                    }
+                    let shelves: [[String: Any]] = [
+                        ["id": "recentlyPlayedCollections", "title": "Recently played collections", "kind": "collections", "items": contexts],
+                        ["id": "recentlyAddedAlbums", "title": "Recently added albums", "kind": "collections", "items": albums],
+                        ["id": "topSongs", "title": "Your top songs", "kind": "songs", "items": Array(songs.prefix(5))],
+                        ["id": "rediscover", "title": "Rediscover", "kind": "songs", "items": Array(songs.suffix(3))],
+                        ["id": "recentlyPlayedSongs", "title": "Recently played songs", "kind": "songs", "items": songs],
+                    ]
+                    extras["shelves"] = shelves
                 }
                 guard generation == request else { return }
                 apply(["title": page, "rows": songs, "extra": extras], keepRecentContexts: recentRequest != contextsGeneration)
@@ -285,14 +299,20 @@ enum CatalogChange {
             generation += 1
             return
         }
-        if case .recentContexts = change, page == "Home", let core = music?.core {
+        if case .recentContexts = change, page == "Home" {
             contextsGeneration += 1
             let request = contextsGeneration
-            Task { [weak self] in
-                let text = await Task.detached { try? core.recentContexts() }.value
-                guard let self, self.contextsGeneration == request, let text else { return }
-                self.extra["contexts"] = decodeRows(text)
+            if let core = music?.core {
+                Task { [weak self] in
+                    let text = await Task.detached { try? core.recentContexts() }.value
+                    guard let self, self.contextsGeneration == request, let text else { return }
+                    self.extra["contexts"] = decodeRows(text)
+                }
             }
+            // Recently played collections and songs are shelves, not just shortcuts, so refresh them too.
+            guard loaded || loading else { return }
+            if loading { refreshAfterLoad = true }
+            else { Task { [weak self] in await self?.refresh() } }
             return
         }
         guard concerns(change), loaded || loading else { return }
