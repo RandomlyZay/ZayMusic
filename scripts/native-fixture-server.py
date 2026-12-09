@@ -183,6 +183,8 @@ class Handler(BaseHTTPRequestHandler):
                 status, result = handled
             elif url.path == '/healthz':
                 result = {'ok': True}
+            elif endpoint == 'ping':
+                result = {}
             elif endpoint == 'getCoverArt':
                 image = cover_png(field('id'), int(field('size', '300')))
                 self.send_response(200)
@@ -193,6 +195,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             elif url.path == '/api/fetch/jobs':
                 result = {'jobs': []}
+            elif url.path == '/api/fetch/healthz':
+                result = {'ok': True}
             elif url.path == '/api/fetch/home':
                 result = {'topSongs': SONGS[:5], 'rediscover': SONGS[5:]}
             elif endpoint == 'scrobble':

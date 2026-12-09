@@ -171,8 +171,11 @@ final class Screenshots: XCTestCase {
         let app = launchFixtures()
         openSettings(app: app)
         XCTAssertTrue(app.switches["Autoplay"].exists)
+        XCTAssertTrue(app.switches["Download using cellular"].exists)
         XCTAssertFalse(app.sliders["settings-volume"].exists)
         XCTAssertFalse(app.buttons["Cycle repeat"].exists)
+        // The connection row reports the server's state without opening anything else.
+        XCTAssertTrue(app.buttons["connection-status"].waitForExistence(timeout: 10))
         app.buttons["Connection"].tap()
         XCTAssertTrue(app.navigationBars["Connection"].waitForExistence(timeout: 10))
         let server = app.textFields["server-address"]
@@ -181,10 +184,10 @@ final class Screenshots: XCTestCase {
         server.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         let existing = server.value as? String ?? ""
         server.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count) + "https://fake-user:fake-secret@example.invalid\n")
-        app.buttons["Save server address"].tap()
-        let message = app.staticTexts["toast-message"]
-        XCTAssertTrue(message.waitForExistence(timeout: 10))
-        XCTAssertEqual(message.label, "Use an HTTP(S) URL without credentials.", "Credentialed server addresses are never saved")
+        app.buttons["Connect"].tap()
+        let rejected = app.descendants(matching: .any)["connect-result"].firstMatch
+        XCTAssertTrue(rejected.waitForExistence(timeout: 10))
+        XCTAssertEqual(rejected.label, "Use an HTTP(S) address without a username or password.", "Credentialed server addresses are never saved")
         capture("SettingsRejectedServer", app: app)
         reveal(app.buttons["Verify connection"], app: app)
         if managementFixtures {
@@ -192,6 +195,11 @@ final class Screenshots: XCTestCase {
             XCTAssertTrue(browser.waitForExistence(timeout: 10))
             XCTAssertEqual(browser.value as? String, "Fixture browser")
         }
+        // The API sign-in, cookies and the remote browser live one level deeper.
+        let advanced = app.buttons["Advanced"]
+        reveal(advanced, app: app)
+        advanced.tap()
+        XCTAssertTrue(app.navigationBars["Advanced"].waitForExistence(timeout: 10))
         let connect = app.buttons["Connect Google API"]
         reveal(connect, app: app)
         if !managementFixtures {
@@ -225,6 +233,7 @@ final class Screenshots: XCTestCase {
         let cleared = NSPredicate { _, _ in !cookies.exists || (cookies.value as? String ?? "").isEmpty }
         expectation(for: cleared, evaluatedWith: cookies)
         waitForExpectations(timeout: 10)
+        tapBack(to: "Connection", app: app)
         tapBack(to: "Settings", app: app)
         let downloads = app.buttons["Manage downloads"]
         reveal(downloads, app: app)

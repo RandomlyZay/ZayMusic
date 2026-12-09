@@ -6,21 +6,27 @@ import Foundation
     @Published private(set) var marks: [String: DownloadMark] = [:]
     private var reading = false
     private var again = false
+    private var latest: NativeCore?
 
     /// Overlapping events are folded into one more read, so the last state always lands.
     func refresh(_ core: NativeCore?) {
+        latest = core
         guard let core else { return }
         guard !reading else { again = true; return }
         reading = true
         Task {
             let marks = await Task.detached { (try? core.downloadStates(songIdsJson: "[]")).map { downloadMarks(decodeJSON($0)) } }.value
-            if let marks, marks != self.marks { self.marks = marks }
+            // A server switch can land mid-read; the old server's marks are dropped.
+            if let marks, latest === core, marks != self.marks { self.marks = marks }
             reading = false
-            if again { again = false; refresh(core) }
+            if again { again = false; refresh(latest) }
         }
     }
 
     func mark(_ song: [String: Any]) -> DownloadMark? { (song["id"] as? String).flatMap { marks[$0] } }
+
+    /// Another server's marks never belong to the new one, so they are dropped before it loads.
+    func reset() { marks = [:]; latest = nil }
 }
 
 /// The core calls this on whichever thread made the change. Bursts reach the main actor as one event.

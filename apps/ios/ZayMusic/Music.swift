@@ -20,6 +20,8 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     @Published var playbackError = ""
     @Published var radioError = ""
     @Published var attentionCount = 0
+    /// The Settings connection row's one line. Read on appear and on pull to refresh, never polled.
+    @Published var serverStatus = ConnectionStatus()
     /// The collection the queue was started from; empty for search results and shelves.
     @Published var playContext: [String: Any] = [:]
     @Published var storageBytes: UInt64 = 0
@@ -298,6 +300,8 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         radioTask = Task {
             let extended = await Task.detached { (try? core.ensureRadio()) ?? false }.value
             self.radioTask = nil
+            // A server switch during the request leaves this answering for the old server.
+            guard self.core === core else { return }
             // Surface the core's radio error (or clear it) without changing the queue.
             self.applyModes(decodeJSON((try? core.queueCommand(command: "{}")) ?? "{}"))
             guard self.wantsPlayback else { return }
@@ -510,6 +514,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         guard let core else { attentionCount = 0; return }
         Task {
             let text = await Task.detached { try? core.attentionSummary(refresh: false) }.value
+            guard self.core === core else { return }
             let total = (decodeJSON(text ?? "{}")["total"] as? NSNumber)?.intValue ?? 0
             if total != attentionCount { attentionCount = total }
         }
@@ -721,6 +726,7 @@ extension Music {
         guard let core else { return }
         Task {
             let text = await Task.detached { try? core.storageStats() }.value
+            guard self.core === core else { return }
             let bytes = decodeJSON(text ?? "{}")["readyBytes"] as? UInt64 ?? 0
             if bytes != storageBytes { storageBytes = bytes }
         }
