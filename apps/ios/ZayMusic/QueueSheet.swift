@@ -2,107 +2,250 @@ import SwiftUI
 
 /// Spotify-style play queue over the shared core's lanes. It edits the engine directly and
 /// never loads into the shared catalog, so the tab underneath keeps its page and navigation.
+///
+/// One flat list backs the whole sheet: the section headings are rows too, because `onMove`
+/// only moves inside one `ForEach`. `QueueLogic` turns a drag into the core's `moveItem`
+/// indexes. Edit mode is always on so every song row shows its drag handle; no delete
+/// controls are attached, so removal stays in the "…" menu.
 struct NativeQueueSheet: View {
     @EnvironmentObject var music: Music
     @Environment(\.dismiss) private var dismiss
     @StateObject private var catalog = Catalog(page: "Queue")
-    private var rows: [[String: Any]] { catalog.rows }
+
+    private var layout: QueueLayout { QueueLayout(rows: catalog.rows) }
 
     var body: some View {
         NavigationStack {
             List {
-                Section("Now playing") {
-                    HStack(spacing: 12) {
-                        ArtworkView(item: music.currentSong, kind: .song, size: 48)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(music.current).font(.headline).foregroundStyle(music.currentSong.isEmpty ? Color.primary : Theme.accent).lineLimit(1)
-                            if let artist = music.currentSong["artist"] as? String, !artist.isEmpty {
-                                Text(artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                        }
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("queue-now-playing")
-                    .contextMenu { SongMenu(song: music.currentSongRow) }
-                }
-                lane("priority", title: "Next in queue")
-                lane("main", title: "Main queue")
                 CatalogStatusRows(catalog: catalog)
-                if rows.isEmpty && catalog.loaded && catalog.error == nil {
-                    Text("Nothing queued").foregroundStyle(.secondary)
+                ForEach(layout.items) { item in
+                    row(item)
+                        .moveDisabled(item.entry == nil)
                 }
-                Section {
-                    Toggle("Autoplay", isOn: Binding(get: { music.autoplay }, set: { music.setAutoplay($0) })).tint(Theme.accent)
-                } footer: {
-                    if music.autoplay && !music.radioError.isEmpty {
-                        Label(music.radioError, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                            .accessibilityIdentifier("queue-radio-error")
-                    } else {
-                        Text("When the queue ends, keep playing similar songs.")
-                    }
-                }
+                .onMove(perform: move)
             }
+            .listStyle(.plain)
+            .environment(\.editMode, .constant(.active))
             .accessibilityIdentifier("queue-sheet")
             .navigationTitle("Play queue")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-                ToolbarItemGroup(placement: .bottomBar) {
-                    Button { _ = music.command(["op": "shuffle"]) } label: { Image(systemName: "shuffle") }
-                        .foregroundStyle(music.shuffleOn ? Theme.accent : Color.primary)
-                        .accessibilityLabel(music.shuffleOn ? "Shuffle on" : "Shuffle off")
-                    Spacer()
-                    Button { _ = music.command(["op": "repeat"]) } label: {
-                        Image(systemName: music.repeatMode == "one" ? "repeat.1" : "repeat")
-                    }
-                    .foregroundStyle(music.repeatMode == "off" ? Color.primary : Theme.accent)
-                    .accessibilityLabel("Repeat \(music.repeatMode)")
-                }
             }
             .catalogLifecycle(catalog)
             .overlay { CatalogPlaceholder(catalog: catalog, showsEmpty: false) }
         }
     }
 
-    @ViewBuilder func lane(_ name: String, title: String) -> some View {
-        let entries = rows.filter { $0["queueLane"] as? String == name }
-        if !entries.isEmpty {
-            Section(title) {
-                ForEach(CatalogRow.entries(entries, kind: "songs")) { item in
-                    AnyView(entry(item.value))
-                }
+    @ViewBuilder private func row(_ item: QueueSheetItem) -> some View {
+        switch item {
+        case .heading(.nowPlaying):
+            QueueHeadingRow(title: "Now playing")
+        case .nowPlaying:
+            QueueNowPlayingRow()
+        case .heading(.nextInQueue):
+            QueueHeadingRow(title: "Next in queue", clear: clearNextInQueue)
+        case .heading(.nextFrom):
+            QueueHeadingRow(title: nextFromTitle)
+        case .song(let entry):
+            if catalog.rows.indices.contains(entry.row) {
+                QueueSongRow(row: catalog.rows[entry.row], entry: entry)
             }
+        case .autoplayToggle:
+            QueueAutoplayRow()
+        case .autoplayFooter:
+            QueueAutoplayFooter(autoplay: music.autoplay, error: music.radioError)
+        case .empty:
+            QueueEmptyRow()
         }
     }
 
-    func entry(_ row: [String: Any]) -> some View {
-        let id = row["id"] as? String ?? "unknown"
-        return HStack(spacing: 12) {
-            Button { jump(row) } label: {
+    private var nextFromTitle: String {
+        let name = music.playContext["name"] as? String ?? ""
+        return name.isEmpty ? "Next up" : "Next from: \(name)"
+    }
+
+    private func move(_ indices: IndexSet, _ destination: Int) {
+        guard let from = indices.first, let move = layout.move(from: from, to: destination) else { return }
+        music.moveQueueRow(move)
+    }
+
+    private func clearNextInQueue() {
+        music.clearNextInQueue(layout.priority.map { catalog.rows[$0.row] })
+    }
+}
+
+private struct QueueHeadingRow: View {
+    let title: String
+    var clear: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            if let clear {
+                Button("Clear", action: clear)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityHint("Removes every song from Next in queue")
+            }
+        }
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 2, trailing: 16))
+    }
+}
+
+private struct QueueNowPlayingRow: View {
+    @EnvironmentObject private var music: Music
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ArtworkView(item: music.currentSong, kind: .song, size: 48)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(music.current)
+                    .font(.headline)
+                    .foregroundStyle(music.currentSong.isEmpty ? Color.secondary : Theme.accent)
+                    .lineLimit(1)
+                if let artist = music.currentSong["artist"] as? String, !artist.isEmpty {
+                    Text(artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("queue-now-playing")
+        .contextMenu { SongMenu(song: music.currentSongRow) }
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+    }
+}
+
+private struct QueueSongRow: View {
+    @EnvironmentObject private var music: Music
+    let row: [String: Any]
+    let entry: QueueEntry
+
+    private var id: String { row["id"] as? String ?? "unknown" }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button { music.jumpToQueueRow(row) } label: {
                 HStack(spacing: 12) {
-                    ArtworkView(item: row, kind: .song, size: 40)
+                    ArtworkView(item: row, kind: .song, size: 44)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(rowTitle(row)).lineLimit(1)
+                        Text(rowTitle(row)).foregroundStyle(.primary).lineLimit(1)
                         Text(row["artist"] as? String ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("queue-row-\(id)")
+            .accessibilityHint("Plays this song now")
             Menu {
-                SongMenu(song: row)
+                SongMenu(song: row, context: .init(page: "Queue"),
+                         trailingAction: .init(title: "Remove from queue") { music.removeQueueRow(entry, song: row) })
             } label: {
-                Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
+                Image(systemName: "ellipsis")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("Queue actions for \(rowTitle(row))")
             .accessibilityIdentifier("queue-actions-\(id)")
         }
-        .swipeActions(edge: .trailing) {
-            Button(role: .destructive) { music.queueAction("remove", row: row) } label: { Label("Remove from queue", systemImage: "minus.circle") }
+        .frame(minHeight: 44)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+    }
+}
+
+private struct QueueAutoplayRow: View {
+    @EnvironmentObject private var music: Music
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { music.autoplay }, set: { music.setAutoplay($0) })) {
+            Text("Autoplay")
+                .font(.headline)
+                .foregroundStyle(.primary)
         }
+        .tint(Theme.accent)
+        .frame(minHeight: 44)
+        .accessibilityIdentifier("queue-autoplay")
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 4, trailing: 16))
+    }
+}
+
+private struct QueueAutoplayFooter: View {
+    let autoplay: Bool
+    let error: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Similar songs based on what you're playing")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if autoplay && !error.isEmpty {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("queue-radio-error")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 24, trailing: 16))
+    }
+}
+
+private struct QueueEmptyRow: View {
+    var body: some View {
+        Text("Nothing queued")
+            .foregroundStyle(.secondary)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+    }
+}
+
+extension Music {
+    /// A drag in the queue sheet. The core validates both positions, so a stale drag is a no-op.
+    func moveQueueRow(_ move: QueueMove) {
+        _ = command(move.command)
     }
 
-    func jump(_ row: [String: Any]) { music.jumpToQueueRow(row) }
+    /// Removes one queued row, with Undo that puts it back where it was.
+    func removeQueueRow(_ entry: QueueEntry, song: [String: Any]) {
+        let removal: [String: Any] = entry.lane == .priority
+            ? ["op": "removeSecondary", "index": entry.queueIndex]
+            : ["op": "remove", "index": entry.queueIndex]
+        guard !command(removal).isEmpty else { return }
+        toasts.show("Removed from queue", style: .success, undo: { [weak self] in
+            self?.restoreQueueRows([song], lane: entry.lane, from: entry.position)
+        })
+    }
+
+    /// Empties "Next in queue" and offers Undo, which restores the songs in their order.
+    func clearNextInQueue(_ songs: [[String: Any]]) {
+        guard !songs.isEmpty, !command(["op": "clearSecondary"]).isEmpty else { return }
+        toasts.show("Next in queue cleared", style: .success, undo: { [weak self] in
+            self?.restoreQueueRows(songs, lane: .priority, from: 0)
+        })
+    }
+
+    /// Restores songs in display order: each one lands after the one before it.
+    func restoreQueueRows(_ songs: [[String: Any]], lane: QueueLane, from start: Int) {
+        for (offset, song) in songs.enumerated() {
+            guard !command(["op": "restore", "song": song, "lane": lane.rawValue, "to": start + offset]).isEmpty else { return }
+        }
+    }
 }
