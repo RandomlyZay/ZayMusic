@@ -17,6 +17,9 @@ pub struct Song {
     #[serde(deserialize_with = "nullable")]
     pub album: String,
     pub starred: Option<String>,
+    pub play_count: Option<u64>,
+    pub created: Option<String>,
+    pub played: Option<String>,
     pub year: Option<u32>,
     pub genre: Option<String>,
     pub album_id: Option<String>,

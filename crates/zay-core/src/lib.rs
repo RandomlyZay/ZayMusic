@@ -1,4 +1,7 @@
 mod art;
+mod artist;
+mod observer;
+pub use observer::CoreObserver;
 pub mod catalog;
 pub mod downloads;
 mod history;
@@ -37,6 +40,9 @@ fn err(message: &str) -> CoreError {
 pub struct NativeCore {
     queue: Mutex<Queue>,
     prepared: Mutex<Vec<Queue>>,
+    observer: Mutex<Option<Arc<dyn CoreObserver>>>,
+    download_event_at: Mutex<Option<std::time::Instant>>,
+    queue_revision: AtomicU64,
     generation: AtomicU64,
     playback_epoch: AtomicU64,
     listening: Mutex<history::Listening>,
@@ -118,6 +124,9 @@ impl NativeCore {
         Ok(Arc::new(Self {
             queue: Mutex::new(queue),
             prepared: Mutex::new(Vec::new()),
+            observer: Mutex::new(None),
+            download_event_at: Mutex::new(None),
+            queue_revision: AtomicU64::new(0),
             generation: AtomicU64::new(0),
             playback_epoch: AtomicU64::new(0),
             listening: Mutex::new(history::Listening::default()),
@@ -161,6 +170,8 @@ impl NativeCore {
         }
         match op {
             "set" => {
+                let context = queue::play_context(v["context"].clone())?;
+                let songs = songs()?;
                 if v["shuffleMode"] == "off" {
                     q.shuffle = false;
                 }
@@ -174,7 +185,11 @@ impl NativeCore {
                             .count()
                     })
                     .unwrap_or(selected);
-                q.set(songs()?, selected);
+                if let Some(context) = &context {
+                    self.record_context(context.to_string())?;
+                }
+                q.set(songs, selected);
+                q.context = context;
             }
             "next" => {
                 if prepared.is_empty() {
@@ -209,6 +224,22 @@ impl NativeCore {
             "jump" => q.jump(index("index")),
             "remove" => q.remove(index("index")),
             "move" => q.move_song(index("from"), index("to")),
+            "clearSecondary" => q.secondary_queue.clear(),
+            "clearMain" => {
+                q.clear_main();
+                self.radio_epoch.fetch_add(1, Ordering::SeqCst);
+            }
+            "moveItem" => q.move_item(
+                queue::lane(&v["fromLane"])?,
+                queue::position(&v["from"])?,
+                queue::lane(&v["toLane"])?,
+                queue::position(&v["to"])?,
+            )?,
+            "restore" => q.restore(
+                serde_json::from_value(v["song"].clone()).map_err(|_| err("Invalid queue song"))?,
+                queue::lane(&v["lane"])?,
+                queue::position(&v["to"])?,
+            )?,
             "updateMetadata" => {
                 let id = v["id"].as_str().unwrap_or("");
                 let update = |song: &mut Song| {
@@ -279,13 +310,15 @@ impl NativeCore {
                 q.set_woven(songs()?, fresh, dense);
             }
             "radio" => {
-                let fresh = model::fresh_radio(&q.queue, songs()?);
+                let mut fresh = model::fresh_radio(&q.queue, songs()?);
+                fresh.iter_mut().for_each(|song| song.via_radio = true);
                 q.append(fresh);
             }
             "snapshot" => {}
             _ => return Err(err("Unknown queue command")),
         }
         if op != "snapshot" {
+            self.queue_revision.fetch_add(1, Ordering::SeqCst);
             if (["set", "next", "previous", "jump", "jumpSecondary", "weave"].contains(&op)
                 && !restart)
                 || previous_id != q.current().map(|s| s.id.clone())
@@ -326,7 +359,14 @@ impl NativeCore {
         } else {
             0.
         };
-        Ok(json!({"restart":restart,"resumePosition":resume_position,"playbackEpoch":self.playback_epoch.load(Ordering::SeqCst),"state":*q,"current":q.current(),"upcoming":upcoming,"volume":self.volume(),"gain":q.current().map(Song::gain).unwrap_or(1.0)*self.volume(),"continue":playing,"generation":self.generation.load(Ordering::SeqCst),"autoplay":self.autoplay.load(Ordering::SeqCst),"radioLoading":radio.running,"radioError":radio.error}).to_string())
+        let result = json!({"context":q.context,"restart":restart,"resumePosition":resume_position,"playbackEpoch":self.playback_epoch.load(Ordering::SeqCst),"state":*q,"current":q.current(),"upcoming":upcoming,"volume":self.volume(),"gain":q.current().map(Song::gain).unwrap_or(1.0)*self.volume(),"continue":playing,"generation":self.generation.load(Ordering::SeqCst),"autoplay":self.autoplay.load(Ordering::SeqCst),"radioLoading":radio.running,"radioError":radio.error}).to_string();
+        drop(radio);
+        drop(prepared);
+        drop(q);
+        if op != "snapshot" {
+            self.notify("queue");
+        }
+        Ok(result)
     }
     pub fn api(
         &self,

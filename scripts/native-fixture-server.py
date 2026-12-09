@@ -206,6 +206,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = {'album': album and dict(album, song=[s for s in SONGS if s['albumId'] == album['id']])}
             elif endpoint == 'getArtist':
                 result = {'artist': dict(ARTISTS[0], album=ALBUMS)}
+            elif endpoint == 'getTopSongs':
+                result = {'topSongs': {'song': [song for song in SONGS if song['artist'] == field('artist')][:10]}}
             elif endpoint == 'search3':
                 query = field('query').lower()
                 result = {'searchResult3': {'song': [s for s in SONGS if query in s['title'].lower()], 'album': [], 'artist': []}}

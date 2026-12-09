@@ -74,7 +74,99 @@ pub fn preview(candidate: &Value) -> Value {
     json!({"id":format!("yt:{video}"),"title":candidate["title"].as_str().unwrap_or(""),"artist":candidate["channel"].as_str().unwrap_or(""),"album":candidate["album"].as_str().unwrap_or(""),"track":candidate["track"],"duration":candidate["durationSec"].as_f64().unwrap_or(0.),"previewUrl":format!("/api/fetch/preview/{video}?{}",params.finish()),"artworkUrl":candidate["thumbnails"].as_array().and_then(|t|t.last()).and_then(|t|t["url"].as_str()),"candidate":candidate})
 }
 
+/// Keep catalog fan-out bounded while returning results in the input order.
+pub(crate) fn parallel_lookup<T: Sync, U: Send>(
+    items: &[T],
+    lookup: impl Fn(&T) -> U + Sync,
+) -> Vec<U> {
+    items
+        .chunks(6)
+        .flat_map(|batch| {
+            std::thread::scope(|scope| {
+                let work: Vec<_> = batch
+                    .iter()
+                    .map(|item| scope.spawn(|| lookup(item)))
+                    .collect();
+                work.into_iter()
+                    .map(|task| task.join().expect("catalog lookup panicked"))
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect()
+}
+
+fn shelf(id: &str, title: &str, kind: &str, items: Vec<Value>) -> Value {
+    json!({"id":id,"title":title,"kind":kind,"items":items})
+}
+
 impl NativeCore {
+    pub(crate) fn catalog_get(
+        &self,
+        service: &str,
+        endpoint: &str,
+        params: Value,
+    ) -> Result<Value> {
+        serde_json::from_str(&self.api(
+            service.into(),
+            endpoint.into(),
+            "GET".into(),
+            params.to_string(),
+        )?)
+        .map_err(|_| err("Invalid catalog response"))
+    }
+
+    fn home(&self, query: &str) -> Result<Value> {
+        let old: Value = serde_json::from_str(
+            &self.setting(format!("browse:{}", json!(["Home", query])), None)?,
+        )
+        .unwrap_or_default();
+        let (discovery, newest) = std::thread::scope(|scope| {
+            let newest = scope.spawn(|| {
+                self.catalog_get("rest", "getAlbumList2", json!({"type":"newest","size":12}))
+            });
+            let discovery = self.catalog_get("fetch", "home", json!({}));
+            (discovery, newest.join().expect("new album lookup panicked"))
+        });
+        let offline = discovery.is_err() && newest.is_err();
+        let mut page = json!({"title":"Home","kind":"songs","rows":[],"extra":{"sections":[],"shelves":[]},"offline":offline});
+        for (id, title, field) in [
+            ("topSongs", "Your top songs", "topSongs"),
+            ("rediscover", "Rediscover", "rediscover"),
+        ] {
+            let songs = match &discovery {
+                Ok(data) => list(&data[field]),
+                Err(_) => home_items(&old, id, title),
+            };
+            if !songs.is_empty() {
+                let start = page["rows"].as_array().unwrap().len();
+                page["extra"]["sections"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"title":title,"start":start,"count":songs.len()}));
+                page["rows"].as_array_mut().unwrap().extend(songs);
+            }
+        }
+        let albums = match newest {
+            Ok(value) => list(&value["albumList2"]["album"])
+                .into_iter()
+                .take(12)
+                .map(|mut album| {
+                    album["browseKind"] = json!("albums");
+                    album
+                })
+                .collect(),
+            Err(_) => home_items(&old, "recentlyAddedAlbums", "Recently added albums"),
+        };
+        page["extra"]["shelves"] = json!([shelf(
+            "recentlyAddedAlbums",
+            "Recently added albums",
+            "collections",
+            albums
+        )]);
+        self.refresh_home_local(&mut page, !offline)?;
+        Ok(page)
+    }
+
     // Server shelves can be cached; listening history and shortcuts are always local/current.
     fn refresh_home_local(&self, page: &mut Value, online: bool) -> Result<()> {
         let old_rows = list(&page["rows"]);
@@ -83,6 +175,7 @@ impl NativeCore {
             &serde_json::from_str::<Value>(&self.recent_songs()?)
                 .map_err(|_| err("Invalid history"))?,
         );
+        let recent_songs = rows.clone();
         let mut sections = vec![];
         if !rows.is_empty() {
             sections.push(json!({"title":"Recently played","start":0,"count":rows.len()}));
@@ -104,6 +197,15 @@ impl NativeCore {
             &serde_json::from_str::<Value>(&self.recent_contexts()?)
                 .map_err(|_| err("Invalid contexts"))?,
         );
+        let recent_collections = contexts
+            .iter()
+            .take(12)
+            .cloned()
+            .map(|mut item| {
+                item["browseKind"] = item["kind"].clone();
+                item
+            })
+            .collect();
         contexts.truncate(8);
         if contexts.len() < 8 && !contexts.iter().any(|c| c["kind"] == "liked") {
             contexts.push(json!({"id":"liked","kind":"liked","name":"Liked Songs"}));
@@ -128,6 +230,31 @@ impl NativeCore {
                 }
             }
         }
+        let newest = home_items(page, "recentlyAddedAlbums", "Recently added albums");
+        let top = home_items(page, "topSongs", "Your top songs");
+        let rediscover = home_items(page, "rediscover", "Rediscover");
+        page["extra"]["shelves"] = json!([
+            shelf(
+                "recentlyPlayedCollections",
+                "Recently played collections",
+                "collections",
+                recent_collections
+            ),
+            shelf(
+                "recentlyAddedAlbums",
+                "Recently added albums",
+                "collections",
+                newest
+            ),
+            shelf("topSongs", "Your top songs", "songs", top),
+            shelf("rediscover", "Rediscover", "songs", rediscover),
+            shelf(
+                "recentlyPlayedSongs",
+                "Recently played songs",
+                "songs",
+                recent_songs
+            )
+        ]);
         page["rows"] = json!(rows);
         page["extra"]["sections"] = json!(sections);
         page["extra"]["contexts"] = json!(contexts);
@@ -135,11 +262,67 @@ impl NativeCore {
     }
 }
 
+fn home_items(page: &Value, id: &str, title: &str) -> Vec<Value> {
+    if let Some(shelf) = list(&page["extra"]["shelves"])
+        .into_iter()
+        .find(|shelf| shelf["id"] == id)
+    {
+        return list(&shelf["items"]);
+    }
+    let Some(section) = list(&page["extra"]["sections"])
+        .into_iter()
+        .find(|section| section["title"] == title)
+    else {
+        return vec![];
+    };
+    list(&page["rows"])
+        .into_iter()
+        .skip(section["start"].as_u64().unwrap_or(0) as usize)
+        .take(section["count"].as_u64().unwrap_or(0) as usize)
+        .collect()
+}
+
 #[uniffi::export]
 impl NativeCore {
+    /// Read the last saved browse result without networking. Home refreshes local history and shortcuts.
+    pub fn cached_page(&self, page: String, query: String) -> Result<String> {
+        if page == "Settings" {
+            return Ok("null".into());
+        }
+        let mut value: Value =
+            serde_json::from_str(&self.setting(format!("browse:{}", json!([page, query])), None)?)
+                .map_err(|_| err("Invalid cached page"))?;
+        if value.is_object() {
+            if page == "Home" {
+                self.refresh_home_local(&mut value, false)?;
+            }
+            value["cached"] = json!(true);
+        }
+        Ok(value.to_string())
+    }
+
+    /// Read the last saved collection or artist page without networking.
+    pub fn cached_collection(&self, kind: String, id: String) -> Result<String> {
+        if kind == "Settings" {
+            return Ok("null".into());
+        }
+        let mut value: Value =
+            serde_json::from_str(&self.setting(format!("collection:{}", json!([kind, id])), None)?)
+                .map_err(|_| err("Invalid cached collection"))?;
+        if value.is_object() {
+            value["cached"] = json!(true);
+        }
+        Ok(value.to_string())
+    }
+
     /// A common view model for both native UIs. Successful pages are cached for offline browsing.
     pub fn browse(&self, page: String, query: String) -> Result<String> {
         let key = format!("browse:{}", json!([page, query]));
+        if page == "Home" {
+            let text = self.home(&query)?.to_string();
+            self.setting(key, Some(text.clone()))?;
+            return Ok(text);
+        }
         // Device codes and cookie/session status belong in memory, never the page cache.
         if page == "Settings" {
             self.db
@@ -149,46 +332,12 @@ impl NativeCore {
                 .map_err(|_| err("Cannot clear settings cache"))?;
         }
         let result = (|| -> Result<Value> {
-            let call = |service: &str, endpoint: &str, p: Value| -> Result<Value> {
-                serde_json::from_str(&self.api(
-                    service.into(),
-                    endpoint.into(),
-                    "GET".into(),
-                    p.to_string(),
-                )?)
-                .map_err(|_| err("Invalid catalog response"))
+            let call = |service: &str, endpoint: &str, params: Value| {
+                self.catalog_get(service, endpoint, params)
             };
             let mut kind = "songs";
             let mut extra = json!({});
             let rows = match page.as_str() {
-                "Home" => {
-                    let v = call("fetch", "home", json!({}))?;
-                    let mut rows = vec![];
-                    let mut sections = vec![];
-                    let recent = list(
-                        &serde_json::from_str::<Value>(&self.recent_songs()?)
-                            .map_err(|_| err("Invalid listening history"))?,
-                    );
-                    if !recent.is_empty() {
-                        sections.push(
-                            json!({"title":"Recently played","start":0,"count":recent.len()}),
-                        );
-                        rows.extend(recent);
-                    }
-                    for (title, field) in
-                        [("Your top songs", "topSongs"), ("Rediscover", "rediscover")]
-                    {
-                        let songs = list(&v[field]);
-                        if !songs.is_empty() {
-                            sections.push(
-                                json!({"title":title,"start":rows.len(),"count":songs.len()}),
-                            );
-                            rows.extend(songs);
-                        }
-                    }
-                    extra = json!({"sections":sections,"contexts":serde_json::from_str::<Value>(&self.recent_contexts()?).map_err(|_|err("Invalid contexts"))?});
-                    rows
-                }
                 "Recent Collections" => {
                     kind = "contexts";
                     list(
@@ -288,36 +437,25 @@ impl NativeCore {
                     .collect()
                 }
                 "Queue" => {
-                    let v: Value = serde_json::from_str(&self.queue_command("{}".into())?)
-                        .map_err(|_| err("Invalid queue"))?;
+                    let queue = self.queue.lock().map_err(|_| err("Queue unavailable"))?;
                     let mut rows = vec![];
-                    let priority = list(&v["state"]["secondaryQueue"]);
-                    for (index, mut row) in priority.into_iter().enumerate() {
+                    for (index, song) in queue.secondary_queue.iter().enumerate() {
+                        let mut row = json!(song);
                         row["queueLane"] = json!("priority");
                         row["queueIndex"] = json!(index);
                         rows.push(row);
                     }
-                    let main = list(&v["state"]["queue"]);
-                    let indices: Vec<usize> = if v["state"]["shuffle"] == true {
-                        list(&v["state"]["shuffleOrder"])
-                            .into_iter()
-                            .skip((v["state"]["shufflePos"].as_i64().unwrap_or(-1) + 1).max(0)
-                                as usize)
-                            .filter_map(|i| i.as_u64().map(|i| i as usize))
-                            .collect()
-                    } else {
-                        ((v["state"]["index"].as_i64().unwrap_or(-1) + 1).max(0) as usize
-                            ..main.len())
-                            .collect()
-                    };
-                    for index in indices {
-                        if let Some(mut row) = main.get(index).cloned() {
+                    for index in queue.upcoming_indices() {
+                        if let Some(song) = queue.queue.get(index) {
+                            let mut row = json!(song);
                             row["queueLane"] = json!("main");
                             row["queueIndex"] = json!(index);
+                            if song.via_radio {
+                                row["autoplay"] = json!(true);
+                            }
                             rows.push(row);
                         }
                     }
-
                     rows
                 }
                 "Jobs" => {
@@ -386,10 +524,6 @@ impl NativeCore {
         })();
         match result {
             Ok(value) => {
-                let mut value = value;
-                if page == "Home" {
-                    self.refresh_home_local(&mut value, true)?;
-                }
                 let text = value.to_string();
                 if page != "Settings" {
                     self.setting(key, Some(text.clone()))?;
@@ -400,9 +534,6 @@ impl NativeCore {
                 let cached = self.setting(key, None)?;
                 if let Ok(mut value) = serde_json::from_str::<Value>(&cached) {
                     if value.is_object() {
-                        if page == "Home" {
-                            self.refresh_home_local(&mut value, false)?;
-                        }
                         value["offline"] = json!(true);
                         return Ok(value.to_string());
                     }
@@ -498,10 +629,14 @@ impl NativeCore {
                 .map(|r| r["artworkUrl"].clone())
                 .unwrap_or(Value::Null);
             // Header facts come only from the server response; absent fields stay null.
-            let context = json!({"kind":kind,"id":id,"name":title,"coverArt":artwork,
+            let mut context = json!({"kind":kind,"id":id,"name":title,"coverArt":artwork,
                 "artworkUrl":if artwork.is_null() { artwork_url } else { Value::Null },
                 "artist":source["artist"],"year":source["year"],"owner":source["owner"],
                 "starred":source["starred"],"songCount":rows.len(),"duration":rows.iter().filter_map(|r| r["duration"].as_f64()).sum::<f64>()});
+            if kind == "playlists" {
+                context["changed"] = source["changed"].clone();
+                context["playlistDuration"] = source["duration"].clone();
+            }
             Ok(
                 json!({"title":title,"kind":next,"rows":rows,"offline":false,"context":context})
                     .to_string(),
@@ -531,7 +666,7 @@ impl NativeCore {
             .id
             .strip_prefix("yt:")
             .ok_or_else(|| err("Song is already in the library"))?;
-        self.queue_acquisition(serde_json::from_str(&song_json).map_err(|_|err("Invalid acquisition song"))?,json!({"videoId":video,"overrides":{"title":song.title,"artist":song.artist,"album":song.album,"track":song.track,"year":song.year}}))
+        self.queue_acquisition(serde_json::from_str(&song_json).map_err(|_|err("Invalid acquisition song"))?,json!({"videoId":video,"overrides":{"title":song.title,"artist":song.artist,"album":song.album,"track":song.track,"year":song.year}}), &mut crate::observer::AttentionChange::new(self))
     }
 
     pub fn warm_upcoming(&self) -> Result<()> {

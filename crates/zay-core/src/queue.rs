@@ -1,6 +1,7 @@
-use crate::model::Song;
+use crate::{err, model::Song, Result};
 use rand::{seq::SliceRandom, RngExt};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Repeat {
@@ -22,6 +23,7 @@ pub struct Queue {
     pub shuffle_order: Vec<usize>,
     pub shuffle_pos: isize,
     pub sprinkled: Option<String>,
+    pub context: Option<Value>,
 }
 impl Default for Queue {
     fn default() -> Self {
@@ -36,6 +38,7 @@ impl Default for Queue {
             shuffle_order: vec![],
             shuffle_pos: -1,
             sprinkled: None,
+            context: None,
         }
     }
 }
@@ -55,6 +58,7 @@ impl Queue {
         };
         self.queue = songs;
         self.sprinkled = None;
+        self.context = None;
         self.secondary_queue.clear();
         self.active_song = None;
         self.history.clear();
@@ -128,10 +132,9 @@ impl Queue {
         if self.repeat == Repeat::One {
             return self.current().is_some();
         }
-        if let Some(s) = self.current().cloned() {
-            self.history.push(s);
-        }
+        let previous = self.current().cloned();
         if !self.secondary_queue.is_empty() {
+            self.history.extend(previous);
             self.active_song = Some(self.secondary_queue.remove(0));
             return true;
         }
@@ -139,7 +142,6 @@ impl Queue {
             let mut pos = self.shuffle_pos + 1;
             if pos as usize >= self.shuffle_order.len() {
                 if self.repeat != Repeat::All {
-                    self.shuffle_pos = pos;
                     return false;
                 }
                 self.rebuild();
@@ -161,6 +163,7 @@ impl Queue {
             Some(i)
         };
         if let Some(i) = index {
+            self.history.extend(previous);
             self.index = i;
             self.active_song = None;
             true
@@ -185,7 +188,7 @@ impl Queue {
             } else {
                 self.active_song = Some(last);
             }
-        } else {
+        } else if !self.queue.is_empty() {
             self.index = (self.index - if self.shuffle { 0 } else { 1 }).max(0);
         }
     }
@@ -194,15 +197,18 @@ impl Queue {
             .retain(|s| !songs.iter().any(|n| n.id == s.id));
         let old = self.queue.len();
         self.queue.extend(songs);
+        if self.shuffle {
+            self.shuffle_order.extend(old..self.queue.len());
+        }
         if self.index < 0
             && self.active_song.is_none()
             && self.secondary_queue.is_empty()
             && !self.queue.is_empty()
         {
             self.index = 0;
-        }
-        if self.shuffle {
-            self.shuffle_order.extend(old..self.queue.len());
+            if let Some(position) = self.shuffle_order.iter().position(|index| *index == 0) {
+                self.shuffle_pos = position as isize;
+            }
         }
     }
     pub fn priority(&mut self, songs: Vec<Song>, last: bool) {
@@ -261,24 +267,33 @@ impl Queue {
         if i >= self.queue.len() {
             return;
         }
+        let removed_current_index = i as isize == self.index;
         self.queue.remove(i);
         if (i as isize) < self.index {
             self.index -= 1;
         } else if i as isize == self.index {
             self.index = self.index.min(self.queue.len() as isize - 1);
         }
-        self.shuffle_order = self
-            .shuffle_order
-            .iter()
-            .filter(|v| **v != i)
-            .map(|v| if *v > i { *v - 1 } else { *v })
-            .collect();
-        self.shuffle_pos = self
-            .shuffle_order
-            .iter()
-            .position(|v| *v as isize == self.index)
-            .map(|p| p as isize)
-            .unwrap_or(self.shuffle_pos.min(self.shuffle_order.len() as isize - 1));
+        if let Some(pos) = self.shuffle_order.iter().position(|v| *v == i) {
+            self.shuffle_order.remove(pos);
+            if pos as isize <= self.shuffle_pos {
+                self.shuffle_pos -= 1;
+            }
+        }
+        for index in &mut self.shuffle_order {
+            if *index > i {
+                *index -= 1;
+            }
+        }
+        if self.shuffle && removed_current_index {
+            if let Some(pos) = self
+                .shuffle_order
+                .iter()
+                .position(|index| *index as isize == self.index)
+            {
+                self.shuffle_pos = pos as isize;
+            }
+        }
     }
     pub fn move_song(&mut self, from: usize, to: usize) {
         if from >= self.queue.len() || to >= self.queue.len() {
@@ -302,6 +317,154 @@ impl Queue {
         }
         self.shuffle_order = self.shuffle_order.iter().map(|i| remap(*i)).collect();
     }
+    pub(crate) fn upcoming_indices(&self) -> Vec<usize> {
+        if self.shuffle {
+            self.shuffle_order
+                .iter()
+                .skip((self.shuffle_pos + 1).max(0) as usize)
+                .copied()
+                .collect()
+        } else {
+            ((self.index + 1).max(0) as usize..self.queue.len()).collect()
+        }
+    }
+
+    pub(crate) fn clear_main(&mut self) {
+        let upcoming = self.upcoming_indices();
+        if !self.shuffle {
+            self.queue.truncate((self.index + 1).max(0) as usize);
+            return;
+        }
+
+        let mut keep = vec![true; self.queue.len()];
+        for index in upcoming {
+            keep[index] = false;
+        }
+        let mut remap = vec![0; keep.len()];
+        let mut next = 0;
+        for (index, retain) in keep.iter().enumerate() {
+            remap[index] = next;
+            next += usize::from(*retain);
+        }
+        let mut index = 0;
+        self.queue.retain(|_| {
+            let retain = keep[index];
+            index += 1;
+            retain
+        });
+        self.shuffle_order.retain(|index| keep[*index]);
+        self.shuffle_pos = self.shuffle_pos.min(self.shuffle_order.len() as isize - 1);
+        self.shuffle_order
+            .iter_mut()
+            .for_each(|index| *index = remap[*index]);
+        if let Ok(index) = usize::try_from(self.index) {
+            self.index = remap
+                .get(index)
+                .map_or(-1, |next| *next as isize - isize::from(!keep[index]));
+        }
+    }
+
+    pub(crate) fn move_item(
+        &mut self,
+        from_lane: Lane,
+        from: usize,
+        to_lane: Lane,
+        to: usize,
+    ) -> Result<()> {
+        let upcoming = self.upcoming_indices();
+        let from_pos = match from_lane {
+            Lane::Priority => (from < self.secondary_queue.len()).then_some(from),
+            Lane::Main => upcoming.iter().position(|index| *index == from),
+        }
+        .ok_or_else(|| err("Queue changed. Refresh it before editing."))?;
+        let destination_len = match to_lane {
+            Lane::Priority => self.secondary_queue.len(),
+            Lane::Main => upcoming.len(),
+        } - usize::from(from_lane == to_lane);
+        if to > destination_len {
+            return Err(err("Invalid queue position"));
+        }
+        if from_lane == Lane::Main && to_lane == Lane::Main {
+            if self.shuffle {
+                let start = (self.shuffle_pos + 1).max(0) as usize;
+                self.shuffle_order.remove(start + from_pos);
+                self.shuffle_order.insert(start + to, from);
+            } else {
+                let start = (self.index + 1).max(0) as usize;
+                self.move_song(from, start + to);
+            }
+            return Ok(());
+        }
+        let song = match from_lane {
+            Lane::Priority => self.secondary_queue.remove(from),
+            Lane::Main => {
+                let song = self.queue[from].clone();
+                let cursor = self.shuffle_pos;
+                self.remove(from);
+                // The row is upcoming, even if the physical index was a priority track's anchor.
+                self.shuffle_pos = cursor;
+                song
+            }
+        };
+        self.restore(song, to_lane, to)
+    }
+
+    pub(crate) fn restore(&mut self, song: Song, lane: Lane, to: usize) -> Result<()> {
+        if song.id.is_empty() {
+            return Err(err("Invalid queue song"));
+        }
+        match lane {
+            Lane::Priority if to <= self.secondary_queue.len() => {
+                self.secondary_queue.insert(to, song)
+            }
+            Lane::Main if to <= self.upcoming_indices().len() => {
+                if self.shuffle {
+                    let index = self.queue.len();
+                    self.queue.push(song);
+                    let start =
+                        ((self.shuffle_pos + 1).max(0) as usize).min(self.shuffle_order.len());
+                    self.shuffle_order.insert(start + to, index);
+                    self.shuffle_pos = start as isize - 1;
+                } else {
+                    let start = ((self.index + 1).max(0) as usize).min(self.queue.len());
+                    self.queue.insert(start + to, song);
+                }
+            }
+            _ => return Err(err("Invalid queue position")),
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Lane {
+    Priority,
+    Main,
+}
+
+pub(crate) fn lane(value: &Value) -> Result<Lane> {
+    match value.as_str() {
+        Some("priority") => Ok(Lane::Priority),
+        Some("main") => Ok(Lane::Main),
+        _ => Err(err("Invalid queue lane")),
+    }
+}
+
+pub(crate) fn position(value: &Value) -> Result<usize> {
+    value
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| err("Invalid queue position"))
+}
+
+pub(crate) fn play_context(value: Value) -> Result<Option<Value>> {
+    if value.is_null() || value.as_object().is_some_and(|context| context.is_empty()) {
+        return Ok(None);
+    }
+    if !value.is_object() {
+        return Err(err("Invalid play context"));
+    }
+    Ok(Some(value))
 }
 pub fn weave(mut songs: Vec<Song>, fresh: Vec<Song>, dense: bool) -> Vec<Song> {
     let mut rng = rand::rng();

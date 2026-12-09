@@ -338,7 +338,10 @@ fn attention_summary_refreshes_server_failures_without_opening_jobs() {
     let first: Value = serde_json::from_str(&core.attention_summary(false).unwrap()).unwrap();
     assert_eq!(first["total"], 0);
     let fresh: Value = serde_json::from_str(&core.attention_summary(true).unwrap()).unwrap();
-    assert_eq!((fresh["server"].as_u64(), fresh["total"].as_u64()), (Some(2), Some(2)));
+    assert_eq!(
+        (fresh["server"].as_u64(), fresh["total"].as_u64()),
+        (Some(2), Some(2))
+    );
     worker.join().unwrap();
     // The server is now gone: the last known count stays rather than dropping to zero.
     let offline: Value = serde_json::from_str(&core.attention_summary(true).unwrap()).unwrap();

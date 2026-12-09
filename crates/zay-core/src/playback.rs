@@ -81,8 +81,7 @@ impl NativeCore {
             serde_json::from_str(&songs_json).map_err(|_| err("Invalid song list"))?;
         let context: Value =
             serde_json::from_str(&context_json).map_err(|_| err("Invalid context"))?;
-        self.record_context(context.to_string())?;
-        let mut command = json!({"op":"set","songs":songs,"index":index});
+        let mut command = json!({"op":"set","songs":songs,"index":index,"context":context});
         if ["albums", "newAlbums"].contains(&context["kind"].as_str().unwrap_or("")) {
             command["shuffleMode"] = json!("off");
         }
@@ -91,9 +90,8 @@ impl NativeCore {
     pub fn play_collection(&self, songs_json: String, context_json: String) -> Result<String> {
         let context: Value =
             serde_json::from_str(&context_json).map_err(|_| err("Invalid context"))?;
-        self.record_context(context.to_string())?;
         if ["playlists", "liked"].contains(&context["kind"].as_str().unwrap_or("")) {
-            self.start_shuffle(songs_json, "off".into())?;
+            self.start_shuffle_in(songs_json, "off".into(), Some(context_json))?;
             self.queue_command("{}".into())
         } else {
             self.play_rows(songs_json, 0, context_json)
@@ -102,6 +100,12 @@ impl NativeCore {
     pub fn play_context(&self, context_json: String) -> Result<String> {
         let context: Value =
             serde_json::from_str(&context_json).map_err(|_| err("Invalid context"))?;
+        if context["kind"] == "artists" {
+            return self.play_collection(
+                self.artist_songs(context["id"].as_str().unwrap_or("").into())?,
+                context_json,
+            );
+        }
         let page = if context["kind"] == "liked" {
             self.browse("Liked Songs".into(), String::new())?
         } else {
