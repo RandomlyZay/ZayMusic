@@ -177,3 +177,24 @@ are historical where they describe a supported web client or hosted Linux CI.
   own packaging isn't used because the app needs no signing, assets or extensions.
 - No simulator exists on Linux. Simulator suites stay compiling for the manual workflow;
   logic moves to Foundation-only files so it can run in the local tests.
+
+## iPhone UX overhaul
+
+- The owner kept "Play shuffles playlists and Liked Songs" and chose no separate Shuffle
+  button there. Albums play in order. Turning shuffle off in the player and tapping the
+  first song plays a playlist in order.
+- The app is dark only, with a green accent. This supersedes the white global tint.
+- Every screen owns its data and is pushed onto its tab's real navigation stack. This
+  supersedes the per-tab catalog snapshots.
+- A page with a saved copy shows it at once and refreshes behind it. Search, queue, downloads
+  and server jobs are live and never show a saved copy.
+- The core tells the app when the queue, downloads or library change, so those screens don't
+  poll. Jobs and imports still poll while visible, because the server can't notify the app.
+- Download state comes only from the core's catalog. Each request carries its own cellular
+  permission; a background session that refuses cellular overrules its requests and can't be
+  changed until relaunch.
+- Each server owns a data directory. The server configured when switching first shipped keeps
+  the original directory. Switching closes the background session on its command queue first,
+  because starting a task on a closed session raises an exception.
+- iOS hides swipe actions while a list shows drag handles, so queue rows are removed from
+  their "…" menu.

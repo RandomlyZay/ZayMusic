@@ -32,7 +32,7 @@ is the reference for layout, tokens and component choices; DECISIONS.md records 
 | Secondary text | Linux `alpha(white, .62–.70)`; iOS `.secondary` |
 | Type | System font (Adwaita Sans/Cantarell; SF Pro). Hero 44 px/800 on Linux, `.title2.bold` on iPhone; track title 600 weight/`.body`; meta caption/`.subheadline` |
 | Art radius | 4 px rows, 8 px large tiles, circle for artists |
-| Art sizes | Linux 32 sidebar, 40 track, 52 browse, 56 player, 192 hero. iPhone 40 mini player, 48 rows, 52 library, 220 hero, up to 360 Now Playing |
+| Art sizes | Linux 32 sidebar, 40 track, 52 browse, 56 player, 192 hero. iPhone 40 mini player, 48 rows, 52 library, 220 hero, full width in Now Playing |
 
 **Placeholders:** a diagonal gradient chosen from eight muted hue pairs by a hash of
 the item name, with a white symbolic glyph for the kind (note, disc, person, list,
@@ -71,26 +71,33 @@ clients use the same palette.
 
 ## iPhone (SwiftUI, iOS 17)
 
-- `TabView`: Home, Search, Library, Settings, each in its own `NavigationStack` with
-  the mini player as a bottom `safeAreaInset` above the tab bar. Global tint is
-  white; green only where listed above.
-- Lists use `.plain` style without separators. Song rows: 48 pt art, title (green
-  when playing), "PREVIEW" chip / downloaded glyph, artist; `.contextMenu` for every
-  action and a leading swipe for Play next. Home and Queue use section headers.
-- Collections and Liked Songs: inline navigation title plus a centred 220 pt cover,
-  title, meta and a row with Download, Shuffle and a green circular Play.
-- Library: plain list of destinations with icon tiles and one-line descriptions,
-  grouped into Collections, Browse and ZayFetch.
-- Search: segmented Library/New music picker and a rounded search field.
-- Empty states use `ContentUnavailableView`; loading uses `ProgressView`.
-- Mini player: rounded elevated bar with art, title/artist, play/pause and next
-  (44 pt targets) and a thin progress line. It opens Now Playing.
-- Now Playing: a native sheet with drag indicator: close, AirPlay route picker,
-  large art, title/artist, a seek `Slider` with elapsed/remaining time, and
-  shuffle/previous/play/next/repeat. The lock screen receives artist, album,
-  duration and artwork.
-- Collection actions remain a standard 44 pt toolbar button presenting a bottom
-  sheet; Add to playlist remains an item-presented sheet showing the selected song.
+- `TabView`: Home, Search, Library, each with its own `NavigationStack(path:)`. Settings
+  is a gear on Home. Re-tapping a tab returns to its first page. The tint is the green
+  accent; text stays white or secondary.
+- Song rows: 48 pt art (the track number on album pages), title, artist, download mark and
+  a trailing "…" with the same grouped menu as a long press. Leading swipe is Add to queue,
+  trailing is Like. YouTube songs show a "+" that adds them to the server. The playing row
+  is green with a small animated indicator.
+- Words: "Save to Your Library" stars an album or artist. "Add to server" downloads a YouTube
+  song or album to the server. There are two queue verbs: Play next and Add to queue.
+- Home: greeting, shortcut tiles, then horizontal shelves.
+- Library: filter chips and a sort menu, Liked Songs pinned, then playlists, albums and
+  artists. "+" creates a playlist.
+- Collections: cover, title, meta, a download toggle (arrow, ring, green arrow), one "…"
+  menu and a green circular Play. Play shuffles playlists and Liked Songs. Artists show
+  Popular, albums, then singles. Edit order uses drag handles and saves once.
+- Search: the stock search bar, one row of chips, recent searches and genres when empty.
+- Add to playlist: the sheet stays open. Each tap saves at once and ticks; a second tap
+  removes. Creating a playlist adds the song and keeps the sheet open.
+- Mini player: hidden until a song is loaded; previous, play/pause, next.
+- Now Playing: "Playing from …" header, full-width art, a background from the cover's colour,
+  seek, and transport. AirPlay is bottom left and Queue bottom right. There is no volume
+  slider: the hardware buttons are the volume.
+- Queue: one sheet, opened from Now Playing. Drag handles reorder across Next in queue, Next
+  from and Autoplay.
+- Feedback: a short toast above the mini player and inside sheets, with Undo where it helps.
+  Never insert a message as a list row.
+- Each empty page says what belongs there and offers the next step.
 
 ## Accessibility and test hooks
 

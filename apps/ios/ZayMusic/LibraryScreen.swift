@@ -72,7 +72,7 @@ struct LibraryScreen: View {
         }
         .overlay {
             if catalog.rows.isEmpty, catalog.error != nil {
-                CatalogPlaceholder(catalog: catalog, showsEmpty: false)
+                CatalogPlaceholder(catalog: catalog)
             }
         }
     }

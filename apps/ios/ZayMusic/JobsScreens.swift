@@ -41,7 +41,7 @@ struct JobsScreen: View {
         .navigationTitle(catalog.title)
         .catalogLifecycle(catalog)
         .overlay {
-            CatalogPlaceholder(catalog: catalog, showsEmpty: false,
+            CatalogPlaceholder(catalog: catalog,
                                connectionWarning: connectionWarning.isEmpty ? nil : connectionWarning)
         }
         .task { await checkConnection() }

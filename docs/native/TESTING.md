@@ -57,7 +57,12 @@ belong in native settings or test command lines.
    keys while another application has keyboard focus.
 7. Check calls, Bluetooth/headphone removal, ReplayGain, failed imports, retries,
    large/concurrently edited playlists and downloads while suspended.
-8. On iOS 27 check the glass tabs, mini-player touch targets, collection sheets and
+8. Reorder the queue and a playlist by dragging, and use Undo after removing a song.
+9. Turn off "Download using cellular" during a download on cellular: it should wait for
+   Wi-Fi, then continue when the switch goes back on.
+10. Connect to another server and back in Settings → Connection. Downloads and history for
+   each server should still be there.
+11. On iOS 27 check the glass tabs, mini-player touch targets, collection sheets and
    Now Playing at the phone's display/text sizes.
 
 ## Local validation

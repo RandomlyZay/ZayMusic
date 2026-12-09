@@ -33,7 +33,7 @@ struct NativeQueueSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
             .catalogLifecycle(catalog)
-            .overlay { CatalogPlaceholder(catalog: catalog, showsEmpty: false) }
+            .overlay { CatalogPlaceholder(catalog: catalog) }
         }
     }
 

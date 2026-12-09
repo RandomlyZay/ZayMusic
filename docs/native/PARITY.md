@@ -5,11 +5,14 @@ Audit of the native clients against the retired web client (historical source:
 Every web feature is implemented in both native clients. No feature was declared
 impossible. Evidence levels used below:
 
-- **Core test**: a Rust regression in `crates/zay-core/tests` (114 pass).
+- **Core test**: a Rust regression in `crates/zay-core/tests`.
 - **Linux driver**: an Xvfb GTK driver that clicks real controls (`scripts/native-linux-*.sh`),
   or the live dev-gateway smoke.
 - **Simulator**: XCTest/XCUITest on the macOS run (18 unit, 4 UI tests) plus reviewed screenshots.
 - **Code audit**: wired end to end in source but not exercised by an automated test.
+  The simulator can't run locally, so this evidence predates the iPhone UX overhaul. The
+  suites still compile; the screens they drove have changed.
+- **Logic test**: `apps/ios/ZayMusicTests/Logic`, which runs on Linux in every local check.
 - **Device**: needs the owner's iPhone under LiveContainer or mypc hardware (TESTING.md).
 
 | Web feature | Shared core | Linux | iPhone |
@@ -26,7 +29,7 @@ impossible. Evidence levels used below:
 | Liked Songs, like/unlike song/album/artist | Core test (metadata survives queue/history) | Linux driver (unlike, save, follow) | Simulator (Liked Songs) and current-song like unit test |
 | Playlist browse/play/create/rename/delete/add/remove/reorder | Seven core tests; live dev CRUD | Linux driver (full CRUD and reorder) | Simulator (full CRUD, restoration) |
 | Play/pause, previous/next, seek | Shared queue; core test | Handoff driver and MPRIS smoke | Simulator unit tests; lock screen on device pending |
-| Volume, persisted and combined with ReplayGain | Core test | Handoff driver (MPRIS volume × gain) | Code audit; slider in simulator |
+| Volume, persisted and combined with ReplayGain | Core test | Handoff driver (MPRIS volume × gain) | No in-app volume by design: the hardware buttons control it, and a saved level is reset |
 | Queue, history and position persisted, restored paused | Stale-clock and resume core tests | Code audit (restore on launch) | Unit test (saved position resumes same track only) |
 | Shuffle off/random; repeat off/all/one | Core test | Linux driver (shuffle) | Unit test (track taps keep shuffle except albums) |
 | Priority play next/play last/append | Core test | Linux driver (play next into priority lane) | Unit test (queue edits) |

@@ -314,7 +314,7 @@ private struct SearchResults: View {
         if selecting {
             EmptyView()
         } else if catalog.loading || !catalog.loaded || catalog.error != nil {
-            CatalogPlaceholder(catalog: catalog, showsEmpty: false)
+            CatalogPlaceholder(catalog: catalog)
         } else if shown.rows.isEmpty {
             if catalog.offline {
                 ContentUnavailableView("You're offline", systemImage: "icloud.slash",

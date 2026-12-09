@@ -23,7 +23,7 @@ struct CatalogListScreen: View {
         .listStyle(.plain)
         .navigationTitle(catalog.title)
         .catalogLifecycle(catalog)
-        .overlay { CatalogPlaceholder(catalog: catalog, showsEmpty: false) }
+        .overlay { CatalogPlaceholder(catalog: catalog) }
     }
 }
 
@@ -98,7 +98,6 @@ struct CatalogStatusRows: View {
 struct CatalogPlaceholder: View {
     @ObservedObject var catalog: Catalog
     var hasContent = false
-    var showsEmpty = true
     var connectionWarning: String?
 
     var body: some View {
@@ -119,8 +118,8 @@ struct CatalogPlaceholder: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(uiColor: .systemBackground))
             } else if !hasContent {
+                // Each screen says in its own words what an empty page means.
                 if catalog.loading || !catalog.loaded { ProgressView() }
-                else if showsEmpty && !catalog.offline { ContentUnavailableView("Nothing here yet", systemImage: "music.note.list") }
             }
         }
     }

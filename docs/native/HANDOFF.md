@@ -17,18 +17,19 @@
 
 ## Verified
 
-- 114 Rust core tests, 15 gateway tests plus nine fixture checks, Swift/UniFFI bridge,
-  304 Python tests. Linux Clippy/release, handoff, playlist and management drivers
-  pass (build/attention-*.log). Linux release installed on mypc, SHA-256 matched.
-- Apple run 40991220776 at 98ab134 (archive repo; same tree as the squashed commit): 18 unit and 4 UI tests passed. All 26 screenshots
-  were reviewed (build/ci-98ab134/). IPA verified and published:
-  https://devbox.tailfc5dc.ts.net:8445/native-downloads/ZayMusic-98ab134.ipa
+- `./scripts/native-local-checks.sh` passes: core, Swift bridge, the app's logic tests,
+  the app and both test bundles against the iOS SDK, gateway and ZayFetch.
+- The iPhone app's UX overhaul (tabs, navigation, Library, Search, player, queue, downloads,
+  playlist sheet, settings) is on `main`. DESIGN.md describes it.
+- Linux release installed on mypc, SHA-256 matched. The client is paused (AGENTS.md).
+- Apple run 40991220776 at 98ab134 (archive repo; same tree as the squashed commit): 18 unit and 4 UI tests passed.
+  That was the last simulator run, and it predates the UX overhaul.
 - PARITY.md is fully audited: every web feature is implemented on both clients, with
   its evidence level. TESTING.md lists the device checklist and known risks.
 
 ## Remaining
 
-Only owner device checks remain (TESTING.md): LiveContainer background pause over
+Only owner device checks remain (TESTING.md): the overhauled screens, LiveContainer background pause over
 30 s, locked auto-next, audible gapless playback, airplane-mode offline, Tailscale
 on Wi-Fi/cellular, and mypc hardware media keys. Fix whatever those checks reveal.
 The tag-edit endpoint is deployed on devbox only.
