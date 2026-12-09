@@ -5,7 +5,8 @@ import SwiftUI
 struct NativeQueueSheet: View {
     @EnvironmentObject var music: Music
     @Environment(\.dismiss) private var dismiss
-    @State private var rows: [[String: Any]] = []
+    @StateObject private var catalog = Catalog(page: "Queue")
+    private var rows: [[String: Any]] { catalog.rows }
 
     var body: some View {
         NavigationStack {
@@ -22,10 +23,12 @@ struct NativeQueueSheet: View {
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("queue-now-playing")
+                    .contextMenu { SongMenu(song: music.currentSongRow) }
                 }
                 lane("priority", title: "Next in queue")
                 lane("main", title: "Main queue")
-                if rows.isEmpty {
+                CatalogStatusRows(catalog: catalog)
+                if rows.isEmpty && catalog.loaded && catalog.error == nil {
                     Text("Nothing queued").foregroundStyle(.secondary)
                 }
                 Section {
@@ -45,26 +48,19 @@ struct NativeQueueSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 ToolbarItemGroup(placement: .bottomBar) {
-                    Button { _ = music.command(["op": "shuffle"]); reload() } label: { Image(systemName: "shuffle") }
+                    Button { _ = music.command(["op": "shuffle"]) } label: { Image(systemName: "shuffle") }
                         .foregroundStyle(music.shuffleOn ? Theme.accent : Color.primary)
                         .accessibilityLabel(music.shuffleOn ? "Shuffle on" : "Shuffle off")
                     Spacer()
-                    Button { _ = music.command(["op": "repeat"]); reload() } label: {
+                    Button { _ = music.command(["op": "repeat"]) } label: {
                         Image(systemName: music.repeatMode == "one" ? "repeat.1" : "repeat")
                     }
                     .foregroundStyle(music.repeatMode == "off" ? Color.primary : Theme.accent)
                     .accessibilityLabel("Repeat \(music.repeatMode)")
                 }
             }
-            // Radio top-ups arrive without a notification, so a slow refresh keeps the lanes current.
-            .task {
-                reload()
-                while !Task.isCancelled {
-                    do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { break }
-                    reload()
-                }
-            }
-            .onChange(of: music.current) { reload() }
+            .catalogLifecycle(catalog)
+            .overlay { CatalogPlaceholder(catalog: catalog, showsEmpty: false) }
         }
     }
 
@@ -72,8 +68,8 @@ struct NativeQueueSheet: View {
         let entries = rows.filter { $0["queueLane"] as? String == name }
         if !entries.isEmpty {
             Section(title) {
-                ForEach(Array(entries.enumerated()), id: \.offset) { position, row in
-                    entry(row, first: position == 0, last: position == entries.count - 1)
+                ForEach(CatalogRow.entries(entries, kind: "songs")) { item in
+                    AnyView(entry(item.value, first: item.index == 0, last: item.index == entries.count - 1))
                 }
             }
         }
@@ -96,9 +92,8 @@ struct NativeQueueSheet: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("queue-row-\(id)")
             Menu {
-                Button { edit("move", row, -1) } label: { Label("Move up", systemImage: "arrow.up") }.disabled(first)
-                Button { edit("move", row, 1) } label: { Label("Move down", systemImage: "arrow.down") }.disabled(last)
-                Button(role: .destructive) { edit("remove", row, 0) } label: { Label("Remove from queue", systemImage: "minus.circle") }
+                QueueRowActions(song: row, first: first, last: last)
+                SongMenu(song: row)
             } label: {
                 Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
             }
@@ -106,16 +101,9 @@ struct NativeQueueSheet: View {
             .accessibilityIdentifier("queue-actions-\(id)")
         }
         .swipeActions(edge: .trailing) {
-            Button(role: .destructive) { edit("remove", row, 0) } label: { Label("Remove from queue", systemImage: "minus.circle") }
+            Button(role: .destructive) { music.queueAction("remove", row: row) } label: { Label("Remove from queue", systemImage: "minus.circle") }
         }
     }
 
-    func reload() {
-        guard let core = music.core else { rows = []; return }
-        rows = decodeJSON((try? core.browse(page: "Queue", query: "")) ?? "{}")["rows"] as? [[String: Any]] ?? []
-        music.applyModes(decodeJSON((try? core.queueCommand(command: "{}")) ?? "{}"))
-    }
-    func edit(_ op: String, _ row: [String: Any], _ delta: Int) { music.queueAction(op, row: row, delta: delta); reload() }
-    /// Queue rows are songs whatever page the tab underneath shows.
-    func jump(_ row: [String: Any]) { var song = row; song["browseKind"] = "songs"; music.select(song); reload() }
+    func jump(_ row: [String: Any]) { music.jumpToQueueRow(row) }
 }

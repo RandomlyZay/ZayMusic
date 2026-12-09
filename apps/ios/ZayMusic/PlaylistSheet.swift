@@ -1,33 +1,5 @@
 import SwiftUI
 
-extension Music {
-    /// Returns the core's result, or nil when the edit failed.
-    @discardableResult
-    func mutatePlaylist(_ command: [String: Any], refresh: Bool) async -> [String: Any]? {
-        guard let core else { return nil }
-        let generation = loadGeneration
-        do {
-            let value = decodeJSON(try await Task.detached { try core.playlistCommand(command: encodeJSON(command)) }.value)
-            guard generation == loadGeneration else { return value }
-            if refresh {
-                if page == "Collection", command["op"] as? String != "delete", let id = collectionContext["id"] as? String {
-                    let text = try await Task.detached { try core.openCollection(kind: "playlists", id: id) }.value
-                    guard generation == loadGeneration else { return value }
-                    applyCatalog(decodeJSON(text))
-                } else { await load("Playlists") }
-            }
-            notice = value["warning"] as? String ?? ((value["queued"] as? Int ?? 0) > 0 ? "Queued for download and playlist." : "Playlist updated.")
-            return value
-        } catch { if generation == loadGeneration { self.error = "Playlist could not be updated. Refresh and try again." }; return nil }
-    }
-    func editPlaylistTrack(_ operation: String, row: [String: Any], delta: Int = 0) async {
-        let index = row["playlistIndex"] as? Int ?? 0
-        var command: [String: Any] = ["op": operation, "id": row["playlistId"] ?? "", "songId": row["id"] ?? "", "index": index]
-        if operation == "move" { command["from"] = index; command["to"] = max(0, min(rows.count - 1, index + delta)) }
-        await mutatePlaylist(command, refresh: true)
-    }
-}
-
 /// What the picker adds: one song, a bulk selection, or an album saved through the core.
 struct PlaylistSelection: Identifiable {
     let id = UUID()
@@ -68,14 +40,14 @@ struct PlaylistPickerSheet: View {
                     Text("The album is added to your library, then its songs join the playlist as they finish downloading.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                if !music.error.isEmpty { Text(music.error).foregroundStyle(.orange) }
                 Section("Create playlist") {
                     TextField("New playlist name", text: $name)
                     Button("Create and add") { Task { await create() } }
                         .disabled(busy || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 Section("Your playlists") {
-                    ForEach(Array(choices.enumerated()), id: \.offset) { _, playlist in
+                    ForEach(CatalogRow.entries(choices, kind: "playlists")) { entry in
+                        let playlist = entry.value
                         let name = playlist["name"] as? String ?? "Playlist"
                         Button {
                             Task { await add(to: playlist["id"] as? String ?? "") }
@@ -103,18 +75,18 @@ struct PlaylistPickerSheet: View {
                     do {
                         let text = try await Task.detached { try core.browse(page: "Playlists", query: "") }.value
                         choices = decodeJSON(text)["rows"] as? [[String: Any]] ?? []
-                    } catch { music.error = "Could not load playlists." }
+                    } catch { music.toasts.show("Could not load playlists.", style: .error) }
                 }
         }.presentationDetents([.medium, .large])
     }
     func create() async {
         busy = true; defer { busy = false }
         guard let album = selection.album else {
-            if await music.mutatePlaylist(["op": "create", "name": name, "songs": selection.songs], refresh: false) != nil { dismiss() }
+            if await music.mutatePlaylist(["op": "create", "name": name, "songs": selection.songs]) != nil { dismiss() }
             return
         }
         // Albums are acquired by the core; create the empty target first, then save into it.
-        guard let created = await music.mutatePlaylist(["op": "create", "name": name, "songs": [] as [Any]], refresh: false),
+        guard let created = await music.mutatePlaylist(["op": "create", "name": name, "songs": [] as [Any]]),
               let id = (created["playlist"] as? [String: Any])?["id"] as? String else { return }
         if await music.library("acquireAlbum", item: album, kind: "newAlbums", extra: ["playlistId": id]) { dismiss() }
     }
@@ -122,7 +94,7 @@ struct PlaylistPickerSheet: View {
         busy = true; defer { busy = false }
         if let album = selection.album {
             if await music.library("acquireAlbum", item: album, kind: "newAlbums", extra: ["playlistId": id]) { dismiss() }
-        } else if await music.mutatePlaylist(["op": "add", "id": id, "songs": selection.songs], refresh: false) != nil {
+        } else if await music.mutatePlaylist(["op": "add", "id": id, "songs": selection.songs]) != nil {
             dismiss()
         }
     }

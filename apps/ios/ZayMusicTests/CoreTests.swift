@@ -192,40 +192,60 @@ final class NativeCatalogTests: XCTestCase {
     }
     func testMixedSearchSelectionQueuesOnlyItsSongs() throws {
         let (music, core) = try makeMusic()
-        music.page = "Omnibar"; music.kind = "songs"
-        music.rows = [["id": "s1", "title": "One"], ["id": "s2", "title": "Two"],
-                      ["id": "al", "title": "Album", "browseKind": "albums"], ["id": "ar", "title": "Artist", "browseKind": "artists"]]
-        music.sections = [["title": "In your library", "start": 0, "count": 2], ["title": "Albums", "start": 2, "count": 1], ["title": "Artists", "start": 3, "count": 1]]
-        music.select(music.rows[1], at: 1)
+        let rows: [[String: Any]] = [["id": "s1", "title": "One"], ["id": "s2", "title": "Two"],
+                                    ["id": "al", "title": "Album", "browseKind": "albums"],
+                                    ["id": "ar", "title": "Artist", "browseKind": "artists"]]
+        music.playRows(rows, sections: [0..<2, 2..<3, 3..<4], at: 1, context: [:])
         XCTAssertEqual(try queueIds(core), ["s1", "s2"])
         XCTAssertEqual(music.currentSong["id"] as? String, "s2")
-        XCTAssertEqual(music.downloadable.count, 2, "Album and artist rows must never be downloaded as songs")
+        XCTAssertEqual(downloadableRows(rows).count, 2, "Album and artist rows must never be downloaded as songs")
         music.pause()
     }
-    func testCollectionsOpenInPlaceAndBackRestoresResults() throws {
-        let (music, _) = try makeMusic()
-        music.page = "Omnibar"; music.kind = "songs"; music.searchQuery = "fixture"
-        music.rows = [["id": "s1", "title": "One"], ["id": "ar", "title": "Artist", "browseKind": "artists"]]
-        music.select(music.rows[1], at: 1)
-        XCTAssertEqual(music.page, "Collection")
-        XCTAssertEqual(music.headerTitle, "Artist")
-        XCTAssertEqual(music.kind, "albums", "An artist page lists albums")
-        XCTAssertEqual(music.trail.count, 1)
-        XCTAssertEqual((music.captureCatalog()["trail"] as? [[String: Any]])?.count, 1, "Tabs keep their trail across switches")
-        music.back()
-        XCTAssertEqual(music.page, "Omnibar")
-        XCTAssertEqual(music.searchQuery, "fixture")
-        XCTAssertEqual(music.rows.count, 2)
-        XCTAssertTrue(music.trail.isEmpty)
+    func testTabStacksSurviveSwitchingAndReselectPopsToRoot() throws {
+        let router = Router()
+        let collection = try XCTUnwrap(CollectionRef(kind: "artists", row: ["id": "ar", "name": "Artist"]))
+        let screen = Catalog(collection: collection)
+        XCTAssertEqual(screen.title, "Artist")
+        XCTAssertEqual(screen.kind, "albums", "An artist page lists albums")
+        router.open(.settings)
+        router.select(.search)
+        router.showsPlayer = true
+        router.showsQueue = true
+        router.open(.collection(collection))
+        XCTAssertFalse(router.showsPlayer)
+        XCTAssertFalse(router.showsQueue)
+        XCTAssertEqual(router.searchPath, [.collection(collection)])
+        router.select(.home)
+        XCTAssertEqual(router.homePath, [.settings])
+        router.select(.search)
+        XCTAssertEqual(router.searchPath, [.collection(collection)])
+        router.select(.search)
+        XCTAssertTrue(router.searchPath.isEmpty)
+        XCTAssertEqual(router.homePath, [.settings])
+    }
+    func testDeletingPlaylistRemovesItsDestinationsOnEveryTab() throws {
+        let router = Router()
+        let original = try XCTUnwrap(CollectionRef(kind: "playlists", row: ["id": "p", "name": "Original"]))
+        let renamed = try XCTUnwrap(CollectionRef(kind: "playlists", row: ["id": "p", "name": "Renamed"]))
+        XCTAssertEqual(original, renamed)
+        router.homePath = [.settings, .imports, .collection(original), .page("Albums")]
+        router.libraryPath = [.page("Playlists"), .collection(renamed)]
+        router.searchPath = [.page("Liked Songs")]
+        router.playlistDeleted("p")
+        XCTAssertEqual(router.homePath, [.settings, .imports])
+        XCTAssertEqual(router.libraryPath, [.page("Playlists")])
+        XCTAssertEqual(router.searchPath, [.page("Liked Songs")])
     }
     func testQueueEditsLeaveTheVisibleCatalogUntouched() throws {
         let (music, core) = try makeMusic()
         _ = try core.queueCommand(command: encodeJSON(["op": "set", "songs": [["id": "a", "title": "A"], ["id": "b", "title": "B"], ["id": "c", "title": "C"]]]))
-        music.page = "Albums"; music.kind = "albums"; music.rows = [["id": "album", "name": "Album"]]
+        let catalog = Catalog(page: "Albums")
+        catalog.connect(to: music)
+        catalog.apply(["kind": "albums", "rows": [["id": "album", "name": "Album"]]])
         music.queueAction("remove", row: ["id": "b", "queueLane": "main", "queueIndex": 1])
         XCTAssertEqual(try queueIds(core), ["a", "c"])
-        XCTAssertEqual(music.page, "Albums")
-        XCTAssertEqual(music.rows.first?["id"] as? String, "album")
+        XCTAssertEqual(catalog.title, "Albums")
+        XCTAssertEqual(catalog.rows.first?["id"] as? String, "album")
     }
     func testTrackTapsKeepShuffleExceptAlbums() throws {
         let (music, core) = try makeMusic()
@@ -233,31 +253,14 @@ final class NativeCatalogTests: XCTestCase {
         _ = try core.queueCommand(command: encodeJSON(["op": "set", "songs": songs]))
         _ = music.command(["op": "shuffle"])
         XCTAssertTrue(music.shuffleOn)
-        music.page = "Home"; music.kind = "songs"; music.rows = songs
-        music.select(songs[2], at: 2)
+        music.playRows(songs, sections: [], at: 2, context: [:])
         XCTAssertTrue(music.shuffleOn, "Home and search taps keep the listener's shuffle")
         XCTAssertEqual(music.currentSong["id"] as? String, "s3")
-        music.page = "Collection"; music.collectionContext = ["kind": "albums", "id": "fake-album", "name": "Fake album"]
-        music.select(songs[0], at: 0)
+        music.playRows(songs, sections: [], at: 0, context: ["kind": "albums", "id": "fake-album", "name": "Fake album"])
         XCTAssertFalse(music.shuffleOn, "Albums play in order")
         XCTAssertEqual(try queueIds(core), ["s1", "s2", "s3", "s4"])
         XCTAssertEqual(music.currentSong["id"] as? String, "s1")
         music.pause()
-    }
-    func testSearchChipSurvivesCollectionAndBack() throws {
-        let (music, _) = try makeMusic()
-        music.page = "Omnibar"; music.searchQuery = "fake"
-        music.applyCatalog(["kind": "songs", "rows": [["id": "s1", "title": "One"], ["id": "al", "title": "Album", "browseKind": "albums"]],
-                            "extra": ["sections": [["title": "In your library", "start": 0, "count": 1], ["title": "Albums", "start": 1, "count": 1]]]])
-        music.setSearchFilter("albums")
-        XCTAssertEqual(music.rows.compactMap { $0["id"] as? String }, ["al"])
-        music.select(music.rows[0], at: 0)
-        XCTAssertEqual(music.page, "Collection")
-        music.back()
-        XCTAssertEqual(music.searchFilter, "albums")
-        XCTAssertEqual(music.rows.compactMap { $0["id"] as? String }, ["al"])
-        music.setSearchFilter("all")
-        XCTAssertEqual(music.rows.count, 2, "The full results come back when the chip is cleared")
     }
     func testLikesRefreshTheCurrentSongInPlace() throws {
         let (music, core) = try makeMusic()
