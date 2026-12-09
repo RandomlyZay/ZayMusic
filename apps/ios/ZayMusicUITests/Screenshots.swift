@@ -64,11 +64,32 @@ final class Screenshots: XCTestCase {
         XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10))
     }
     func openSettings(app: XCUIApplication) {
-        select("Home", title: "Home", app: app)
+        selectHome(app)
         let gear = app.navigationBars.buttons["open-settings"]
         XCTAssertTrue(gear.waitForExistence(timeout: 10))
         gear.tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
+    }
+    /// Home's title is a greeting by time of day, so match any of the three instead of a fixed title.
+    let homeGreetings = ["Good morning", "Good afternoon", "Good evening"]
+    func homeBar(_ app: XCUIApplication) -> XCUIElement {
+        app.navigationBars.matching(NSPredicate(format: "identifier IN %@", homeGreetings)).firstMatch
+    }
+    func selectHome(_ app: XCUIApplication) {
+        let button = app.tabBars.buttons["Home"]
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        XCTAssertTrue(button.isHittable, "The mini player must not cover the tab bar")
+        button.tap()
+        XCTAssertTrue(homeBar(app).waitForExistence(timeout: 10), "Home greets by time of day")
+        let settled = NSPredicate(format: "selected == true")
+        expectation(for: settled, evaluatedWith: button)
+        waitForExpectations(timeout: 10)
+    }
+    func tapBackToHome(_ app: XCUIApplication) {
+        let back = app.navigationBars.buttons.firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 10), "A pushed screen must offer system Back")
+        back.tap()
+        XCTAssertTrue(homeBar(app).waitForExistence(timeout: 10))
     }
     func openQueueSheet(app: XCUIApplication) {
         let miniPlayer = app.buttons["mini-player"]
@@ -81,7 +102,7 @@ final class Screenshots: XCTestCase {
     }
     func testCollectionNavigationAndSearch() {
         let app = launchFixtures()
-        select("Home", title: "Home", app: app)
+        selectHome(app)
         let shortcut = app.buttons["shortcut-fixture-album-1"]
         XCTAssertTrue(shortcut.waitForExistence(timeout: 10), "Home must offer recent collection shortcuts")
         XCTAssertTrue(app.buttons["shortcut-play-fixture-album-1"].exists, "Home tiles play without opening")
@@ -90,9 +111,8 @@ final class Screenshots: XCTestCase {
         XCTAssertTrue(app.buttons["row-fixture-1"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["album-save"].exists, "Albums offer Save to Your Library")
         capture("AlbumCollection", app: app)
-        tapBack(to: "Home", app: app)
-        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["row-fixture-1"].waitForExistence(timeout: 10), "Back must restore Home's shelves")
+        tapBackToHome(app)
+        reveal(app.buttons["row-fixture-1"], app: app)
 
         select("Library", title: "Your Library", app: app)
         app.staticTexts["Artists"].tap()
@@ -250,7 +270,7 @@ final class Screenshots: XCTestCase {
     }
     func testQueueSheetPreservesUnderlyingTab() {
         let app = launchFixtures()
-        select("Home", title: "Home", app: app)
+        selectHome(app)
         let shortcut = app.buttons["shortcut-fixture-album-1"]
         XCTAssertTrue(shortcut.waitForExistence(timeout: 10))
         shortcut.tap()
@@ -277,11 +297,11 @@ final class Screenshots: XCTestCase {
         waitForExpectations(timeout: 10)
         XCTAssertTrue(app.navigationBars["Fixture album 1"].exists, "Queue edits must not replace the tab's collection")
         XCTAssertTrue(app.buttons["row-fixture-2"].exists, "The album still lists the song removed from the queue")
-        tapBack(to: "Home", app: app)
+        tapBackToHome(app)
     }
     func testQueueAlbumLinkStaysOnTheActiveTab() {
         let app = launchFixtures()
-        select("Home", title: "Home", app: app)
+        selectHome(app)
         let shortcut = app.buttons["shortcut-fixture-album-1"]
         XCTAssertTrue(shortcut.waitForExistence(timeout: 10))
         shortcut.tap()
@@ -310,8 +330,8 @@ final class Screenshots: XCTestCase {
         app.launchArguments = ["--fixtures"]
         app.launchEnvironment["ZAY_FIXTURE_SERVER"] = "http://127.0.0.1:18765"
         app.launch()
-        select("Home", title: "Home", app: app)
-        XCTAssertTrue(app.staticTexts["Fixture song 1"].waitForExistence(timeout: 10))
+        selectHome(app)
+        XCTAssertTrue(app.buttons["shortcut-fixture-album-1"].waitForExistence(timeout: 10), "Home shows recent shortcuts")
         capture("Home", app: app)
         // Target the row that owns the context menu, rather than its text child.
         let songForPlaylist = app.buttons["row-fixture-4"]
@@ -377,9 +397,9 @@ final class Screenshots: XCTestCase {
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: playlistTrack)
         waitForExpectations(timeout: 10)
         capture("PlaylistTracks", app: app)
-        select("Home", title: "Home", app: app)
+        selectHome(app)
         XCTAssertFalse(app.navigationBars["Fixture playlist"].exists, "A collection header must not leak into Home")
-        XCTAssertTrue(app.buttons["row-fixture-1"].waitForExistence(timeout: 10))
+        reveal(app.buttons["row-fixture-1"], app: app)
         capture("HomeRestored", app: app)
         select("Library", title: "Fixture playlist", app: app)
         XCTAssertTrue(app.buttons["row-fixture-4"].waitForExistence(timeout: 10), "Returning to Library must preserve its edited playlist")
@@ -414,9 +434,9 @@ final class Screenshots: XCTestCase {
         openSettings(app: app)
         XCTAssertTrue(app.switches["Autoplay"].waitForExistence(timeout: 10))
         capture("Settings", app: app)
-        tapBack(to: "Home", app: app)
+        tapBackToHome(app)
         let firstSong = app.buttons["row-fixture-1"]
-        XCTAssertTrue(firstSong.waitForExistence(timeout: 10))
+        reveal(firstSong, app: app)
         firstSong.tap()
         let miniPlayer = app.buttons["mini-player"]
         XCTAssertTrue(miniPlayer.waitForExistence(timeout: 10))
