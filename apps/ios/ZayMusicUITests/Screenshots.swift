@@ -121,7 +121,7 @@ final class Screenshots: XCTestCase {
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.buttons["Unfollow"])
         waitForExpectations(timeout: 10)
         select("Search", title: "Search", app: app)
-        let field = app.textFields["Search or paste a YouTube URL"]
+        let field = app.searchFields["Songs, artists or a YouTube link"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("Fixture\n")
@@ -330,7 +330,7 @@ final class Screenshots: XCTestCase {
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.navigationBars["Add to playlist"])
         waitForExpectations(timeout: 10)
         select("Search", title: "Search", app: app)
-        XCTAssertTrue(app.textFields["Search or paste a YouTube URL"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.searchFields["Songs, artists or a YouTube link"].waitForExistence(timeout: 10))
         capture("Search", app: app)
         select("Library", title: "Your Library", app: app)
         XCTAssertTrue(app.buttons["Liked Songs"].exists || app.staticTexts["Liked Songs"].exists)
