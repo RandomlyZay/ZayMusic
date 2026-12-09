@@ -6,9 +6,10 @@
   native-ios-linux.py swift-bin   print the directory of the Swift toolchain it uses
 
 Needs a Swift toolchain at least as new as the SDK and an Apple SDK unpacked by
-`xtool sdk install` (https://github.com/xtool-org/xtool), plus Rust, clang and zip.
+`xtool sdk install` (https://github.com/xtool-org/xtool), plus Rust and clang.
 Defaults can be overridden with ZAY_SWIFT_BIN (directory holding swiftc) and
-ZAY_DARWIN_SDK (the darwin.xtoolsdk directory).
+ZAY_DARWIN_SDK (the darwin.xtoolsdk directory). ZAY_BUILD labels the build in the
+app's About section; it defaults to the current commit.
 """
 import os
 from pathlib import Path
@@ -120,8 +121,13 @@ def info_plist(tools):
     """The same metadata XcodeGen and Xcode produce, from the same project.yml."""
     project = yaml.safe_load((IOS / 'project.yml').read_text())
     info = dict(project['targets'][APP]['info']['properties'])
+    build = os.environ.get('ZAY_BUILD')
+    if not build:
+        described = subprocess.run(['git', 'describe', '--always', '--dirty', '--exclude=*'], cwd=ROOT, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, text=True)
+        build = described.stdout.strip() or 'local'
     info.update(
-        CFBundleDevelopmentRegion='en', CFBundleExecutable=APP, CFBundleInfoDictionaryVersion='6.0',
+        ZayBuild=build, CFBundleDevelopmentRegion='en', CFBundleExecutable=APP, CFBundleInfoDictionaryVersion='6.0',
         CFBundleIdentifier=f"{project['options']['bundleIdPrefix']}.{APP}", CFBundleName=APP,
         CFBundlePackageType='APPL', CFBundleShortVersionString='1.0', CFBundleVersion='1',
         CFBundleSupportedPlatforms=['iPhoneOS'], MinimumOSVersion=tools.minimum, LSRequiresIPhoneOS=True,
