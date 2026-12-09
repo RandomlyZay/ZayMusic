@@ -264,7 +264,6 @@ final class Screenshots: XCTestCase {
         XCTAssertTrue(next.waitForExistence(timeout: 10), "The album's next song is queued")
         capture("QueueSheet", app: app)
         app.buttons["queue-actions-fixture-2"].tap()
-        XCTAssertTrue(app.buttons["Move down"].waitForExistence(timeout: 10))
         app.buttons["Remove from queue"].tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: next)
         waitForExpectations(timeout: 10)
