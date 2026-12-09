@@ -565,15 +565,10 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         switch op {
         case "download":
             if isLibrarySong(row) { downloadSongs([row]) }
-        case "cancelDownload", "removeDownload":
-            guard !id.isEmpty, let downloads else { return }
-            Task {
-                do {
-                    if op == "cancelDownload" { try await downloads.cancel(id) }
-                    else { try await downloads.remove(id) }
-                    toasts.show(op == "cancelDownload" ? "Download cancelled" : "Download removed", style: .success)
-                } catch { toasts.show("Download could not be updated.", style: .error) }
-            }
+        case "cancelDownload":
+            cancelDownload(row)
+        case "removeDownload":
+            removeDownload(row)
         case "acquire":
             guard isSongRow(row), id.hasPrefix("yt:") else { return }
             guard let core else {
@@ -750,6 +745,37 @@ extension Music {
         Task { await enqueueDownloads(songs) }
     }
 
+    /// Saves a single download back into the catalog, used by Retry and by Undo.
+    func retryDownload(_ song: [String: Any]) {
+        guard isLibrarySong(song) else { return }
+        downloadSongs([song])
+    }
+
+    func cancelDownload(_ song: [String: Any]) {
+        guard let id = song["id"] as? String, !id.isEmpty else { return }
+        guard let downloads else { toasts.show("Downloads are unavailable.", style: .error); return }
+        Task {
+            do {
+                try await downloads.cancel(id)
+                toasts.show("Download cancelled", style: .info)
+            } catch { toasts.show("Couldn't cancel this download. Try again.", style: .error) }
+        }
+    }
+
+    /// Removing a single song offers Undo, which downloads it again.
+    func removeDownload(_ song: [String: Any]) {
+        guard let id = song["id"] as? String, !id.isEmpty else { return }
+        guard let downloads else { toasts.show("Downloads are unavailable.", style: .error); return }
+        Task {
+            do {
+                try await downloads.remove(id)
+                toasts.show("Download removed", style: .success) {
+                    self.downloadSongs([song])
+                }
+            } catch { toasts.show("Couldn't remove this download. Try again.", style: .error) }
+        }
+    }
+
     func downloadCollection(_ kind: String, row: [String: Any]) {
         guard let id = row["id"] as? String, !id.isEmpty else { return }
         Task {
@@ -785,12 +811,13 @@ extension Music {
     }
 
     func removeAllDownloads() {
-        guard let downloads else { return }
+        guard let downloads else { toasts.show("Downloads are unavailable.", style: .error); return }
+        let freed = storageBytes
         Task {
             do {
                 try await downloads.removeAll()
-                toasts.show("Downloads removed", style: .success)
-            } catch { toasts.show("Could not remove all downloads.", style: .error) }
+                toasts.show(freed > 0 ? "All downloads removed. \(ByteCountFormatter.string(fromByteCount: Int64(freed), countStyle: .file)) freed." : "All downloads removed.", style: .success)
+            } catch { toasts.show("Couldn't remove all downloads. Try again.", style: .error) }
         }
     }
 }
