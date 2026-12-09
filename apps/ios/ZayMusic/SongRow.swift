@@ -17,7 +17,6 @@ struct SongRow: View {
     private var id: String { song["id"] as? String ?? "unknown" }
     private var preview: Bool { id.hasPrefix("yt:") }
     private var current: Bool { id == music.currentSong["id"] as? String }
-    private var removal: TrailingAction? { trailingAction ?? context.removal(for: song, music: music) }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -43,9 +42,9 @@ struct SongRow: View {
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button { music.action("playLast", song) } label: { Label("Add to queue", systemImage: "text.append") }
                 .tint(.blue)
-            if let removal {
-                Button(role: .destructive, action: removal.action) {
-                    Label(removal.title, systemImage: "minus.circle")
+            if let trailingAction {
+                Button(role: .destructive, action: trailingAction.action) {
+                    Label(trailingAction.title, systemImage: "minus.circle")
                 }
             } else if !preview {
                 SongLikeButton(song: song, context: context).tint(Theme.accent)

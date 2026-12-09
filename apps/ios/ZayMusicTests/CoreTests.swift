@@ -189,7 +189,8 @@ final class NativeCatalogTests: XCTestCase {
         let catalog = Catalog(page: "Albums")
         catalog.connect(to: music)
         catalog.apply(["kind": "albums", "rows": [["id": "album", "name": "Album"]]])
-        music.queueAction("remove", row: ["id": "b", "queueLane": "main", "queueIndex": 1])
+        let row: [String: Any] = ["id": "b", "queueLane": "main", "queueIndex": 1]
+        music.removeQueueRow(try XCTUnwrap(QueueLayout(rows: [row]).main.first), song: row)
         XCTAssertEqual(try queueIds(core), ["a", "c"])
         XCTAssertEqual(catalog.title, "Albums")
         XCTAssertEqual(catalog.rows.first?["id"] as? String, "album")

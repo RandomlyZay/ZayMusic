@@ -173,7 +173,7 @@ private struct CollectionTrackRows: View {
         let removal = catalog.ownsPlaylist && !catalog.offline && !editingOrder
             ? SongRow.TrailingAction(title: "Remove from this playlist") { catalog.removePlaylistTrack(entry.value) } : nil
         return AnyView(SongRow(song: entry.value, context: SongMenu.Context(page: catalog.page, collection: catalog.collection),
-                               trackNumber: album ? entry.value["track"] as? Int ?? entry.index + 1 : nil, trailingAction: removal) {
+                               trackNumber: album ? (entry.value["track"] as? Int).flatMap { $0 > 0 ? $0 : nil } ?? entry.index + 1 : nil, trailingAction: removal) {
             guard !editingOrder else { return }
             music.playRows(songs, sections: [], at: entry.index, context: catalog.playContext)
         })

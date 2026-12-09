@@ -3,21 +3,7 @@ import SwiftUI
 struct SongMenu: View {
     struct Context {
         var page = ""
-        var playlistCount: Int?
         var collection: CollectionRef?
-
-        @MainActor
-        func removal(for song: [String: Any], music: Music) -> SongRow.TrailingAction? {
-            if song["queueLane"] != nil {
-                return .init(title: "Remove from queue") { music.queueAction("remove", row: song) }
-            }
-            if let count = playlistCount, song["playlistId"] != nil {
-                return .init(title: "Remove from this playlist") {
-                    Task { await music.editPlaylistTrack("remove", row: song, count: count) }
-                }
-            }
-            return nil
-        }
     }
 
     @EnvironmentObject private var music: Music
@@ -35,7 +21,7 @@ struct SongMenu: View {
             Section { queueActions }
             Section { libraryActions }
             Section { destinations }
-            if let action = trailingAction ?? context.removal(for: song, music: music) {
+            if let action = trailingAction {
                 Section {
                     Button(role: .destructive, action: action.action) {
                         Label(action.title, systemImage: "minus.circle")

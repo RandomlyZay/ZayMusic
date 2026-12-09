@@ -343,23 +343,6 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             } catch { self.reportPlaybackFailure("Could not prepare shuffle.") }
         }
     }
-    /// Edits one queue lane without changing the screen underneath.
-    func queueAction(_ operation: String, row: [String: Any], delta: Int = 0) {
-        guard let lane = row["queueLane"] as? String, let index = row["queueIndex"] as? Int else { return }
-        let value: [String: Any]
-        switch (operation, lane == "priority") {
-        case ("remove", true): value = ["op": "removeSecondary", "index": index]
-        case ("remove", false): value = ["op": "remove", "index": index]
-        case ("move", true): value = ["op": "moveSecondary", "from": index, "to": max(0, index + delta)]
-        case ("move", false): value = ["op": "moveUpcoming", "from": index, "direction": delta]
-        default: return
-        }
-        let before = (command([:])["current"] as? [String: Any])?["id"] as? String
-        let snapshot = command(value)
-        guard !snapshot.isEmpty else { return }
-        let after = (snapshot["current"] as? [String: Any])?["id"] as? String
-        if before != after { rebuild(start: wantsPlayback) }
-    }
     func refreshUpcoming() {
         guard let core, let currentItem = player.currentItem else { return }
         for item in player.items() where item !== currentItem { player.remove(item) }
@@ -717,16 +700,6 @@ extension Music {
             toasts.show("Playlist could not be updated. Refresh and try again.", style: .error)
             return nil
         }
-    }
-
-    func editPlaylistTrack(_ operation: String, row: [String: Any], count: Int, delta: Int = 0) async {
-        guard let index = row["playlistIndex"] as? Int, let id = row["playlistId"] as? String else { return }
-        var command: [String: Any] = ["op": operation, "id": id, "songId": row["id"] ?? "", "index": index]
-        if operation == "move" {
-            command["from"] = index
-            command["to"] = max(0, min(count - 1, index + delta))
-        }
-        await mutatePlaylist(command)
     }
 
     func downloadsChanged() {
