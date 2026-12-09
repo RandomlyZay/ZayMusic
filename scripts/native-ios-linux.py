@@ -2,6 +2,7 @@
 """Build the iPhone app on Linux, without Xcode, a Mac or hosted CI.
 
   native-ios-linux.py typecheck   compile-check the app and its tests against the real iOS SDK
+  native-ios-linux.py test        run the unit tests of the app's Foundation-only logic
   native-ios-linux.py ipa         build build/ZayMusic-unsigned.ipa
   native-ios-linux.py swift-bin   print the directory of the Swift toolchain it uses
 
@@ -181,6 +182,11 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['swift-bin']:
         print(swift_bin())
         raise SystemExit
+    if sys.argv[1:] == ['test']:
+        # The default build system can't read GNU ld's version output on Linux.
+        raise SystemExit(subprocess.run(
+            ['swift', 'test', '--build-system', 'native', '--package-path', 'apps/ios', '--scratch-path', 'build/swift-logic'],
+            cwd=ROOT, env=dict(os.environ, PATH=f"{swift_bin()}:{os.environ['PATH']}")).returncode)
     if len(sys.argv) != 2 or sys.argv[1] not in modes:
         raise SystemExit(__doc__)
     WORK.mkdir(parents=True, exist_ok=True)

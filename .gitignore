@@ -32,3 +32,5 @@ coverage/
 /apps/ios/Info.plist
 
 /apps/ios/Headers/
+/apps/ios/.build/
+/apps/ios/Package.resolved

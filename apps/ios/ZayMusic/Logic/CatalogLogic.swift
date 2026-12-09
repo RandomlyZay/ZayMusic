@@ -15,15 +15,6 @@ func encodeJSON(_ value: Any, sorted: Bool = false) -> String {
     return String(decoding: data, as: UTF8.self)
 }
 
-/// A server address that is safe to persist: HTTP(S) with a host and no credentials,
-/// query or fragment. Mirrors the shared core's `set_preference` validation.
-func validatedServerAddress(_ text: String) -> String? {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let parts = URLComponents(string: trimmed), let scheme = parts.scheme?.lowercased(),
-          ["http", "https"].contains(scheme), let host = parts.host, !host.isEmpty,
-          parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil else { return nil }
-    return trimmed
-}
 
 /// JSON `null` arrives as NSNull; treat it, and empty strings, as an absent value.
 func present(_ value: Any?) -> Bool {

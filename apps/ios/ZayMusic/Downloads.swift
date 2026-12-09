@@ -12,16 +12,9 @@ final class NativeEnvironment {
     let downloads: BackgroundDownloads?
     private init() {
         let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("ZayMusic")
-        let server = nativeFixtureMode() ? (ProcessInfo.processInfo.environment["ZAY_FIXTURE_SERVER"] ?? "https://example.invalid") : Self.configuredServer()
+        let server = nativeFixtureMode() ? (ProcessInfo.processInfo.environment["ZAY_FIXTURE_SERVER"] ?? "https://example.invalid") : configuredServer()
         core = try? NativeCore(server: server, directory: directory.path)
         downloads = core.map { BackgroundDownloads(core: $0) }
-    }
-    /// Older builds could store any text. Never keep an address carrying credentials.
-    static func configuredServer(_ defaults: UserDefaults = .standard) -> String {
-        guard let stored = defaults.string(forKey: "server") else { return defaultServerAddress }
-        if let valid = validatedServerAddress(stored) { return valid }
-        defaults.removeObject(forKey: "server")
-        return defaultServerAddress
     }
 }
 final class BackgroundSessionEvents: @unchecked Sendable {

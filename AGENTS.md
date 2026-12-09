@@ -14,8 +14,9 @@ before, so development must not depend on them.
   `typecheck` compile-checks the app and both test bundles in seconds. Run
   `python3 scripts/native-ios-linux.py` for the toolchain it needs.
 - There is no local iPhone simulator. `ZayMusicTests` and `ZayMusicUITests` must keep
-  compiling, but only the Foundation-only logic in `apps/ios/ZayMusic/Logic` runs in the
-  local tests, so put new logic there. In reports, say plainly what only a real iPhone
+  compiling, but only the Foundation-only logic in `apps/ios/ZayMusic/Logic` runs locally
+  (`python3 scripts/native-ios-linux.py test`), so put new logic there with a test in
+  `apps/ios/ZayMusicTests/Logic`. In reports, say plainly what only a real iPhone
   can prove.
 
 ## Client priority
