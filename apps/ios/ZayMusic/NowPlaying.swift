@@ -3,7 +3,7 @@ import AVKit
 import UIKit
 
 /// The system AirPlay / output route picker.
-struct AirPlayButton: UIViewRepresentable {
+private struct AirPlayButton: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
         view.tintColor = .white
@@ -13,85 +13,144 @@ struct AirPlayButton: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
-private struct NativeGlassButton: ViewModifier {
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.buttonStyle(.glass).buttonBorderShape(.circle)
-        } else {
-            content.buttonStyle(.borderless)
+struct NowPlayingView: View {
+    @EnvironmentObject private var router: Router
+
+    var body: some View {
+        PlayerLayout()
+            .foregroundStyle(.white)
+            .background { PlayerBackground() }
+            .presentationDragIndicator(.visible)
+            .sheet(isPresented: $router.showsQueue) {
+                NativeQueueSheet()
+                    .toastOverlay()
+                    .appPresentations(.queue)
+            }
+    }
+}
+
+private struct PlayerLayout: View {
+    var body: some View {
+        VStack(spacing: 8) {
+            PlayerHeader()
+            PlayerArtworkAndDetails()
+            PlayerControls()
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 12)
+        .padding(.bottom, 4)
+    }
+}
+
+private struct PlayerHeader: View {
+    @EnvironmentObject private var router: Router
+    @EnvironmentObject private var music: Music
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let context = music.playContext
+        let header = playerHeaderText(context: context, viaRadio: music.currentSong["viaRadio"] as? Bool == true)
+        HStack(spacing: 8) {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.down")
+                    .font(.title3.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Close player")
+
+            if let kind = header.collectionKind {
+                Button { router.openCollection(kind, row: context) } label: {
+                    PlayerHeaderLabel(header: header)
+                }
+                .accessibilityIdentifier("now-playing-source")
+            } else {
+                PlayerHeaderLabel(header: header)
+            }
+            PlayerSongMenu()
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct PlayerHeaderLabel: View {
+    let header: PlayerHeaderText
+
+    var body: some View {
+        VStack(spacing: 2) {
+            if let caption = header.caption {
+                Text(caption)
+                    .font(.caption2.weight(.semibold))
+                    .lineLimit(2)
+                    .foregroundStyle(.white.opacity(0.82))
+            }
+            Text(header.title)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(2)
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct PlayerSongMenu: View {
+    @EnvironmentObject private var music: Music
+
+    var body: some View {
+        Menu {
+            SongMenu(song: music.currentSongRow)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.title3.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .disabled(!music.hasCurrentSong)
+        .accessibilityLabel("Song actions")
+        .accessibilityIdentifier("now-playing-actions")
+    }
+}
+
+private struct PlayerArtworkAndDetails: View {
+    @EnvironmentObject private var music: Music
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let compact = min(width, proxy.size.height * 0.68)
+            if music.hasCurrentSong {
+                ViewThatFits(in: .vertical) {
+                    PlayerTrack(artworkSize: width)
+                    PlayerTrack(artworkSize: compact)
+                    ScrollView {
+                        PlayerTrack(artworkSize: min(width, max(140, compact)))
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            } else {
+                ContentUnavailableView("Nothing playing", systemImage: "music.note", description: Text("Choose a song to start listening."))
+            }
         }
     }
 }
 
-/// Full-screen player presented as a native sheet.
-struct NowPlayingView: View {
-    @EnvironmentObject private var router: Router
-    @EnvironmentObject var music: Music
-    @Environment(\.dismiss) var dismiss
-    @Environment(\.dynamicTypeSize) private var typeSize
+private struct PlayerTrack: View {
+    @EnvironmentObject private var music: Music
+
+    let artworkSize: CGFloat
 
     var body: some View {
-        let tint = Theme.placeholder(for: rowTitle(music.currentSong)).0
-        GeometryReader { proxy in
-            let artworkSize = max(0, min(proxy.size.width - 48, proxy.size.height * 0.4, 360))
-            if typeSize.isAccessibilitySize {
-                ScrollView { player(artworkSize: artworkSize).frame(minHeight: proxy.size.height) }
-            } else {
-                player(artworkSize: artworkSize)
-            }
-        }
-        .foregroundStyle(.white)
-        .background(LinearGradient(colors: [tint.opacity(0.9), .black], startPoint: .top, endPoint: .center).ignoresSafeArea())
-        .presentationDragIndicator(.visible)
-        .sheet(isPresented: $router.showsQueue) {
-            NativeQueueSheet()
-                .toastOverlay()
-                .appPresentations(.queue)
-        }
-    }
-
-    private func player(artworkSize: CGFloat) -> some View {
-        VStack(spacing: 16) {
-            header
-            Spacer(minLength: 0)
+        VStack(spacing: 12) {
             ArtworkView(item: music.currentSong, kind: .song, size: artworkSize)
-                .shadow(color: .black.opacity(0.5), radius: 24, y: 12)
-            Spacer(minLength: 0)
+                .shadow(color: .black.opacity(0.3), radius: 16, y: 8)
             PlayerDetails()
-            PlaybackScrubber()
-            PlayerTransport()
-            PlayerOutputControls()
-            Spacer(minLength: 12)
+            PlayerPlaybackMessage()
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 8)
-    }
-
-    private var header: some View {
-        HStack {
-            Button { dismiss() } label: {
-                Image(systemName: "chevron.down").font(.title3.weight(.semibold)).frame(width: 44, height: 44)
-            }
-            .accessibilityLabel("Close player")
-            .modifier(NativeGlassButton())
-            Spacer()
-            Text("Now Playing").font(.subheadline.weight(.semibold))
-            Spacer()
-            songMenu
-        }
-    }
-
-    /// The playing song's actions, like a track row's menu.
-    var songMenu: some View {
-        let song = music.currentSongRow
-        return Menu {
-            SongMenu(song: song)
-        } label: {
-            Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 44, height: 44)
-        }
-        .disabled(song.isEmpty)
-        .accessibilityLabel("Song actions")
-        .accessibilityIdentifier("now-playing-actions")
+        .frame(maxWidth: .infinity)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -99,27 +158,109 @@ private struct PlayerDetails: View {
     @EnvironmentObject private var music: Music
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(music.current).font(.title2.bold()).lineLimit(1)
-                    Text(music.currentSong["artist"] as? String ?? " ").font(.body).foregroundStyle(.secondary).lineLimit(1)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 0) {
+                PlayerTrackText(value: music.current, font: .title2.bold(), kind: "albums", row: albumLink(music.currentSong))
+                if let artist = music.currentSong["artist"] as? String, !artist.isEmpty {
+                    PlayerTrackText(value: artist, font: .body, kind: "artists", row: artistLink(music.currentSong))
                 }
-                Spacer()
-                CurrentSongSaveButton(size: .title2)
             }
-            if !music.playbackError.isEmpty {
-                Label(music.playbackError, systemImage: "exclamationmark.triangle.fill")
-                    .font(.footnote).foregroundStyle(.orange)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("playback-error")
-            } else if music.autoplay && !music.radioError.isEmpty {
-                Label(music.radioError, systemImage: "dot.radiowaves.left.and.right")
-                    .font(.footnote).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("radio-error")
-            }
+            CurrentSongSaveButton()
         }
+    }
+}
+
+private struct PlayerTrackText: View {
+    @EnvironmentObject private var router: Router
+    let value: String
+    let font: Font
+    let kind: String
+    let row: [String: Any]?
+
+    var body: some View {
+        if let row {
+            Button { router.openCollection(kind, row: row) } label: {
+                title
+                    .frame(minHeight: 44, alignment: kind == "albums" ? .bottomLeading : .topLeading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(value))
+            .accessibilityHint(kind == "albums" ? "Opens the album" : "Opens the artist")
+            .accessibilityIdentifier(kind == "albums" ? "now-playing-album" : "now-playing-artist")
+        } else {
+            title
+        }
+    }
+
+    private var title: some View {
+        PlayerMarquee(value: value, font: font)
+            .foregroundStyle(kind == "albums" ? .white : .white.opacity(0.82))
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct PlayerPlaybackMessage: View {
+    @EnvironmentObject private var music: Music
+
+    var body: some View {
+        if !music.playbackError.isEmpty {
+            Label(music.playbackError, systemImage: "exclamationmark.triangle.fill")
+                .accessibilityIdentifier("playback-error")
+                .modifier(PlayerMessageStyle())
+        } else if music.autoplay && !music.radioError.isEmpty {
+            Label(music.radioError, systemImage: "dot.radiowaves.left.and.right")
+                .accessibilityIdentifier("radio-error")
+                .modifier(PlayerMessageStyle())
+        }
+    }
+}
+
+private struct PlayerMessageStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .font(.footnote)
+            .foregroundStyle(.white.opacity(0.82))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct CurrentSongSaveButton: View {
+    @EnvironmentObject private var music: Music
+
+    var body: some View {
+        let song = music.currentSongRow
+        let id = song["id"] as? String ?? ""
+        if id.hasPrefix("yt:") {
+            PreviewAddButton(song: song, size: .title2)
+                .accessibilityIdentifier("current-acquire")
+        } else if !id.isEmpty {
+            let liked = present(song["starred"])
+            Button { Task { await music.library(liked ? "unsave" : "save", item: song, kind: "songs") } } label: {
+                Image(systemName: liked ? "heart.fill" : "heart")
+                    .font(.title2)
+                    .foregroundStyle(liked ? Theme.accent : .white)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(liked ? "Unlike" : "Like")
+            .accessibilityIdentifier("current-like")
+        }
+    }
+}
+
+private struct PlayerControls: View {
+    @EnvironmentObject private var music: Music
+
+    var body: some View {
+        VStack(spacing: 6) {
+            PlaybackScrubber()
+            PlayerTransport()
+            PlayerOutputControls()
+        }
+        .disabled(!music.hasCurrentSong)
     }
 }
 
@@ -129,23 +270,43 @@ private struct PlaybackScrubber: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-            let duration = max(music.duration, 1)
-            VStack(spacing: 4) {
-                Slider(value: Binding(get: { scrub ?? min(music.elapsed, duration) }, set: { scrub = $0 }), in: 0...duration, onEditingChanged: { editing in
-                    if !editing, let target = scrub { music.seek(to: target); scrub = nil }
-                })
-                .tint(.white)
-                .accessibilityLabel("Playback position")
-                .accessibilityValue(clockText(scrub ?? music.elapsed))
+            let duration = max(music.duration, 0)
+            let position = min(scrub ?? music.elapsed, duration)
+            VStack(spacing: 2) {
+                Slider(value: Binding(get: { position }, set: { scrub = $0 }),
+                       in: 0...(duration > 0 ? duration : 1), onEditingChanged: finishScrubbing)
+                    .frame(minHeight: 44)
+                    .tint(.white)
+                    .disabled(duration == 0)
+                    .accessibilityRepresentation {
+                        Text("Playback position")
+                            .accessibilityValue(clockText(position))
+                            .accessibilityAdjustableAction { direction in
+                                switch direction {
+                                case .increment: music.seek(to: min(position + 15, duration))
+                                case .decrement: music.seek(to: max(position - 15, 0))
+                                @unknown default: break
+                                }
+                            }
+                            .accessibilityIdentifier("playback-position")
+                    }
                 HStack {
-                    Text(clockText(scrub ?? music.elapsed))
+                    Text(clockText(position))
                     Spacer()
-                    Text("-" + clockText(max(0, music.duration - (scrub ?? music.elapsed))))
+                    Text("-" + clockText(duration - position))
                 }
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.white.opacity(0.82))
+                .accessibilityHidden(true)
             }
         }
+        .onChange(of: music.playbackEpoch) { _, _ in scrub = nil }
+    }
+
+    private func finishScrubbing(_ editing: Bool) {
+        guard !editing, let target = scrub else { return }
+        music.seek(to: min(target, music.duration))
+        scrub = nil
     }
 }
 
@@ -153,51 +314,64 @@ private struct PlayerTransport: View {
     @EnvironmentObject private var music: Music
 
     var body: some View {
-        HStack {
-            Button { _ = music.command(["op": "shuffle"]) } label: {
-                Image(systemName: "shuffle").font(.title3)
+        HStack(spacing: 0) {
+            PlayerModeButton(symbol: "shuffle", label: "Shuffle", value: music.shuffleOn ? "On" : "Off", isOn: music.shuffleOn) {
+                _ = music.command(["op": "shuffle"])
             }
-            .foregroundStyle(music.shuffleOn ? Theme.accent : .white)
-            .accessibilityLabel(music.shuffleOn ? "Shuffle on" : "Shuffle off")
-            Spacer()
-            Button { music.previous() } label: { Image(systemName: "backward.fill").font(.title) }
-                .accessibilityLabel("Previous track")
-            Spacer()
-            Button { music.playing ? music.pause() : music.resume() } label: {
-                Image(systemName: music.playing ? "pause.fill" : "play.fill")
-                    .font(.title.weight(.bold))
-                    .foregroundStyle(.black)
-                    .frame(width: 68, height: 68)
-                    .background(.white, in: Circle())
+            Spacer(minLength: 0)
+            TrackSkipButton(direction: .previous, font: .title)
+            Spacer(minLength: 0)
+            PlaybackToggleButton(fullSize: true)
+            Spacer(minLength: 0)
+            TrackSkipButton(direction: .next, font: .title)
+            Spacer(minLength: 0)
+            PlayerModeButton(symbol: music.repeatMode == "one" ? "repeat.1" : "repeat", label: "Repeat",
+                             value: music.repeatMode == "one" ? "One track" : (music.repeatMode == "all" ? "All tracks" : "Off"),
+                             isOn: music.repeatMode != "off") {
+                _ = music.command(["op": "repeat"])
             }
-            .accessibilityLabel(music.playing ? "Pause" : "Play")
-            Spacer()
-            Button { music.advance() } label: { Image(systemName: "forward.fill").font(.title) }
-                .accessibilityLabel("Next track")
-            Spacer()
-            Button { _ = music.command(["op": "repeat"]) } label: {
-                Image(systemName: music.repeatMode == "one" ? "repeat.1" : "repeat").font(.title3)
-            }
-            .foregroundStyle(music.repeatMode == "off" ? .white : Theme.accent)
-            .accessibilityLabel("Repeat \(music.repeatMode)")
+        }
+    }
+}
+
+private struct PlayerModeButton: View {
+    let symbol: String
+    let label: String
+    let value: String
+    let isOn: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.title3)
+                .foregroundStyle(isOn ? Theme.accent : .white)
+                .frame(width: 44, height: 44)
+                .overlay(alignment: .bottom) {
+                    if isOn {
+                        Circle().fill(Theme.accent).frame(width: 4, height: 4).padding(.bottom, 2)
+                    }
+                }
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(value)
     }
 }
 
 private struct PlayerOutputControls: View {
-    @EnvironmentObject private var music: Music
     @EnvironmentObject private var router: Router
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "speaker.fill").font(.footnote).foregroundStyle(.secondary).accessibilityHidden(true)
-            Slider(value: Binding(get: { music.volume }, set: { music.setVolume($0) }), in: 0...1)
-                .tint(.white)
-                .accessibilityLabel("Volume")
+        HStack {
             AirPlayButton().frame(width: 44, height: 44).accessibilityLabel("Audio output")
+            Spacer()
             Button { router.showsQueue = true } label: {
-                Image(systemName: "list.bullet").font(.title3).frame(width: 44, height: 44)
+                Image(systemName: "list.bullet")
+                    .font(.title3)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Play queue")

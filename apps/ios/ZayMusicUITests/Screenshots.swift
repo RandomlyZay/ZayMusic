@@ -421,12 +421,18 @@ final class Screenshots: XCTestCase {
         let miniPlayer = app.buttons["mini-player"]
         XCTAssertTrue(miniPlayer.waitForExistence(timeout: 10))
         XCTAssertTrue(miniPlayer.isHittable, "The mini player must open the player sheet")
+        XCTAssertTrue(app.buttons["Previous track"].isHittable)
+        XCTAssertTrue(app.buttons["Next track"].isHittable)
+        XCTAssertFalse(app.buttons["current-like"].exists)
         miniPlayer.tap()
         let closePlayer = app.buttons["Close player"]
         XCTAssertTrue(closePlayer.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Fixture song 1"].waitForExistence(timeout: 10))
+        let albumLink = app.buttons["now-playing-album"]
+        XCTAssertTrue(albumLink.waitForExistence(timeout: 10))
+        XCTAssertEqual(albumLink.label, "Fixture song 1")
         XCTAssertTrue(app.buttons["current-like"].exists, "Library songs can be liked from the player")
         XCTAssertTrue(app.buttons["now-playing-actions"].exists)
+        XCTAssertFalse(app.sliders["Volume"].exists)
         capture("NowPlaying", app: app)
         closePlayer.tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: closePlayer)
