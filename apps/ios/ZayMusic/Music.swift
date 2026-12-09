@@ -20,9 +20,12 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     @Published var playbackError = ""
     @Published var radioError = ""
     @Published var attentionCount = 0
+    /// The collection the queue was started from; empty for search results and shelves.
+    @Published var playContext: [String: Any] = [:]
     @Published var storageBytes: UInt64 = 0
     let changes = PassthroughSubject<CatalogChange, Never>()
     let toasts: Toasts
+    let downloadStates = DownloadStates()
     let artCache = NSCache<NSString, UIImage>()
     var nowPlayingArt: UIImage?
     var wantsPlayback = false
@@ -68,6 +71,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             Task { @MainActor in self?.itemFailed(notification.object as? AVPlayerItem, error: error) }
         })
+        observeCore()
         downloadsChanged()
     }
     private func observePlaybackClock() {
@@ -146,10 +150,9 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         do {
             let result = decodeJSON(try core.queueCommand(command: encodeJSON(value)))
             applyModes(result)
-            if let op = value["op"] as? String, ["shuffle", "repeat", "playNext", "playLast", "append", "remove", "move", "removeSecondary", "moveSecondary", "moveUpcoming"].contains(op) {
+            if let op = value["op"] as? String, ["shuffle", "repeat", "playNext", "playLast", "append", "remove", "move", "removeSecondary", "moveSecondary", "moveUpcoming", "moveItem", "clearSecondary", "clearMain", "restore"].contains(op) {
                 refreshUpcoming()
             }
-            if value["op"] != nil { changes.send(.queue) }
             return result
         } catch {
             toasts.show("Queue could not be updated.", style: .error)
@@ -162,6 +165,8 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         let radio = snapshot["radioError"] as? String ?? ""
         if radio != radioError { radioError = radio }
         guard let state = snapshot["state"] as? [String: Any] else { return }
+        let context = snapshot["context"] as? [String: Any] ?? [:]
+        if !(context as NSDictionary).isEqual(to: playContext) { playContext = context }
         let shuffle = state["shuffle"] as? Bool ?? false
         let repeatValue = state["repeat"] as? String ?? "off"
         if shuffle != shuffleOn { shuffleOn = shuffle }
@@ -271,7 +276,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             if self.resumeAfterRadio && extended {
                 self.resumeAfterRadio = false
                 if self.command(["op": "next"])["continue"] as? Bool == true { self.rebuild() }
-            } else if extended { self.topUpUpcoming(); self.changes.send(.queue) }
+            } else if extended { self.topUpUpcoming() }
         }
     }
     func setAutoplay(_ enabled: Bool) {
@@ -296,14 +301,12 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     func shuffle(_ density: String, songs: [[String: Any]], context: [String: Any]) {
         guard let core, !songs.isEmpty else { return }
         let source = encodeJSON(songs)
-        if !context.isEmpty {
-            try? core.recordContext(contextJson: encodeJSON(context))
-            changes.send(.recentContexts)
-        }
+        let contextJson = context.isEmpty ? nil : encodeJSON(context)
         wantsPlayback = true
         Task {
             do {
-                let result = decodeJSON(try await Task.detached { try core.startShuffle(songsJson: source, density: density) }.value)
+                let result = decodeJSON(try await Task.detached { try core.startShuffleIn(songsJson: source, density: density, contextJson: contextJson) }.value)
+                if contextJson != nil { self.changes.send(.recentContexts) }
                 let snapshot = decodeJSON(try core.queueCommand(command: "{}"))
                 if result["applied"] as? Bool == true, result["generation"] as? UInt64 == snapshot["generation"] as? UInt64 {
                     if let warning = result["warning"] as? String, !warning.isEmpty { toasts.show(warning, style: .info) }
@@ -383,7 +386,6 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         nowPlaying()
     }
     func rebuild(start: Bool = true) {
-        defer { changes.send(.queue) }
         wantsPlayback = start
         resumeAfterRadio = false
         playbackError = ""
@@ -465,8 +467,11 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     }
     func refreshAttention() {
         guard let core else { attentionCount = 0; return }
-        let total = (decodeJSON((try? core.attentionSummary(refresh: false)) ?? "{}")["total"] as? NSNumber)?.intValue ?? 0
-        if total != attentionCount { attentionCount = total }
+        Task {
+            let text = await Task.detached { try? core.attentionSummary(refresh: false) }.value
+            let total = (decodeJSON(text ?? "{}")["total"] as? NSNumber)?.intValue ?? 0
+            if total != attentionCount { attentionCount = total }
+        }
     }
     /// Re-reads failed server jobs, so the badge never waits for Jobs to open.
     func checkServerAttention() async {
@@ -515,10 +520,9 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
                     changes.send(.management)
                 } catch { toasts.show("Could not add song to your library.", style: .error) }
             }
-        case "playNext", "playLast", "append":
-            guard isSongRow(row), !id.isEmpty, !command(["op": op, "songs": [row]]).isEmpty else { return }
-            let message = op == "append" ? "Added to queue" : op == "playNext" ? "Playing next" : "Added to Next in queue"
-            toasts.show(message, style: .success)
+        case "playNext", "playLast":
+            guard isSongRow(row), !id.isEmpty else { return }
+            enqueue([row], last: op == "playLast")
         default: break
         }
     }
@@ -658,12 +662,14 @@ extension Music {
     }
 
     func downloadsChanged() {
-        if let core, let text = try? core.storageStats() {
-            let bytes = decodeJSON(text)["readyBytes"] as? UInt64 ?? 0
+        downloadStates.refresh(core)
+        changes.send(.downloads)
+        guard let core else { return }
+        Task {
+            let text = await Task.detached { try? core.storageStats() }.value
+            let bytes = decodeJSON(text ?? "{}")["readyBytes"] as? UInt64 ?? 0
             if bytes != storageBytes { storageBytes = bytes }
         }
-        changes.send(.downloads)
-        refreshAttention()
     }
 
     func downloadSongs(_ songs: [[String: Any]]) {
@@ -672,11 +678,10 @@ extension Music {
     }
 
     func downloadCollection(_ kind: String, row: [String: Any]) {
-        guard let core, let id = row["id"] as? String, !id.isEmpty else { return }
+        guard let id = row["id"] as? String, !id.isEmpty else { return }
         Task {
             do {
-                let value = decodeJSON(try await Task.detached { try core.openCollection(kind: kind, id: id) }.value)
-                let songs = downloadableRows(value["rows"] as? [[String: Any]] ?? [])
+                let songs = downloadableRows(try await collectionSongs(kind, id: id))
                 if songs.isEmpty { toasts.show("Nothing to download.", style: .info) }
                 else { await enqueueDownloads(songs) }
             } catch { toasts.show("Could not download this collection.", style: .error) }

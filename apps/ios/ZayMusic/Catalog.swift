@@ -54,6 +54,11 @@ enum CatalogChange {
     static let searchPages: Set<String> = ["Omnibar", "Search", "New music"]
     static let managementPages: Set<String> = ["Jobs", "Imports", "YouTube Playlists"]
 
+    /// Pages with a saved copy show it at once and refresh behind it. Local and live pages don't need one.
+    static func showsSavedCopy(_ page: String) -> Bool {
+        !searchPages.contains(page) && !managementPages.contains(page) && !["Queue", "Downloads"].contains(page)
+    }
+
     var playable: [[String: Any]] { kind == "songs" ? playableRows(rows) : [] }
     var downloadable: [[String: Any]] { kind == "songs" ? downloadableRows(rows) : [] }
     var playContext: [String: Any] { playContextValue(page: page, collection: context) }
@@ -136,6 +141,13 @@ enum CatalogChange {
             let needsFixture = music.fixture && (page == "Downloads" || (page == "Queue" && seedQueueFixture))
                 && Self.seededFixturePages.insert(page).inserted
             let ref = collection
+            if !loaded && rows.isEmpty && Self.showsSavedCopy(page), !music.fixture {
+                let saved = await Task.detached {
+                    decodeJSON((try? ref.map { try core.cachedCollection(kind: $0.kind, id: $0.id) } ?? core.cachedPage(page: page, query: query)) ?? "{}")
+                }.value
+                guard generation == request else { return }
+                if !saved.isEmpty { apply(saved, keepRecentContexts: recentRequest != contextsGeneration) }
+            }
             let text = try await Task.detached {
                 if needsFixture { Self.seedFixture(page, core: core) }
                 if let ref { return try core.openCollection(kind: ref.kind, id: ref.id) }

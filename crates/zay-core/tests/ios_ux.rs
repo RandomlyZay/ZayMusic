@@ -379,6 +379,8 @@ fn observer_reenters_queue_and_download_reads_and_states_match_requested_ids() {
     core.fail_download("song".into(), ticket, "http".into())
         .unwrap();
     let states = parse(&core.download_states(json!(["song"]).to_string()).unwrap());
+    let all = parse(&core.download_states("[]".into()).unwrap());
+    assert_eq!(all["song"], states["song"], "An empty list reads every download");
     assert_eq!(states["song"]["state"], "failed");
     assert_eq!(states["song"]["error"], "Server rejected the download.");
     assert_eq!(

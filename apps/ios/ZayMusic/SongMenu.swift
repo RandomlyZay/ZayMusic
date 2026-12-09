@@ -33,7 +33,7 @@ struct SongMenu: View {
             if let artist = artistLink(song) {
                 Button { router.openCollection("artists", row: artist) } label: { Label("Go to artist", systemImage: "person.crop.circle") }
             }
-            Button { music.action("append", song) } label: { Label("Add to queue", systemImage: "text.append") }
+            Button { music.action("playLast", song) } label: { Label("Add to queue", systemImage: "text.append") }
             if context.page == "Queue" { QueueRowActions(song: song) }
             if preview {
                 Button { music.action("acquire", song) } label: { Label("Add to library", systemImage: "plus.circle") }

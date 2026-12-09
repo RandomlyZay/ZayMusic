@@ -95,12 +95,13 @@ fn owned_path(path: &str) -> bool {
 #[uniffi::export]
 impl NativeCore {
     /// Read the state, progress and error for matching download IDs in one catalog query.
+    /// An empty list returns every download.
     pub fn download_states(&self, song_ids_json: String) -> Result<String> {
         let ids: Vec<String> =
             serde_json::from_str(&song_ids_json).map_err(|_| err("Invalid song list"))?;
         let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
         let mut statement = db.prepare(
-            "SELECT id,state,progress,error FROM downloads WHERE id IN (SELECT value FROM json_each(?1))"
+            "SELECT id,state,progress,error FROM downloads WHERE json_array_length(?1)=0 OR id IN (SELECT value FROM json_each(?1))"
         ).map_err(|_| err("Cannot read downloads"))?;
         let rows = statement
             .query_map([json!(ids).to_string()], |row| {
