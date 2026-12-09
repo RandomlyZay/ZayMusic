@@ -153,7 +153,7 @@ final class NativeCatalogTests: XCTestCase {
         let collection = try XCTUnwrap(CollectionRef(kind: "artists", row: ["id": "ar", "name": "Artist"]))
         let screen = Catalog(collection: collection)
         XCTAssertEqual(screen.title, "Artist")
-        XCTAssertEqual(screen.kind, "albums", "An artist page lists albums")
+        XCTAssertEqual(screen.kind, "songs", "An artist page's primary rows are popular songs")
         router.open(.settings)
         router.select(.search)
         router.showsPlayer = true

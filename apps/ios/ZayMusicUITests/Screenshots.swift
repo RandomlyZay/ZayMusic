@@ -21,7 +21,7 @@ final class Screenshots: XCTestCase {
         waitForExpectations(timeout: 10)
     }
     func openCollectionActions(app: XCUIApplication, menuAction: String? = nil) {
-        let actions = app.navigationBars.buttons["collection-actions"]
+        let actions = app.buttons["collection-actions"]
         XCTAssertTrue(actions.waitForExistence(timeout: 10))
         XCTAssertTrue(actions.isHittable, "Collection actions must expose a hittable toolbar control")
         actions.tap()
@@ -106,9 +106,14 @@ final class Screenshots: XCTestCase {
         artist.tap()
         XCTAssertTrue(app.navigationBars["ZayMusic"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["artist-follow"].waitForExistence(timeout: 10))
-        let album = app.buttons["row-fixture-album-1"]
-        XCTAssertTrue(album.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["collection-play"].exists)
         capture("ArtistCollection", app: app)
+        let seeMore = app.buttons["See more popular songs"]
+        reveal(seeMore, app: app)
+        seeMore.tap()
+        reveal(app.buttons["row-fixture-6"], app: app)
+        let album = app.buttons["card-fixture-album-1"]
+        reveal(album, app: app)
         album.tap()
         XCTAssertTrue(app.navigationBars["Fixture album 1"].waitForExistence(timeout: 10))
         tapBack(to: "ZayMusic", app: app)
@@ -370,12 +375,36 @@ final class Screenshots: XCTestCase {
         app.staticTexts["Fixture playlist"].tap()
         XCTAssertTrue(app.navigationBars["Fixture playlist"].waitForExistence(timeout: 10))
         let playlistTrack = app.buttons["row-fixture-2"]
-        XCTAssertTrue(playlistTrack.waitForExistence(timeout: 10))
-        playlistTrack.press(forDuration: 1)
+        let playlistActions = app.buttons["collection-actions"]
+        XCTAssertTrue(playlistActions.waitForExistence(timeout: 10))
+        playlistActions.tap()
+        let editOrder = app.buttons["Edit order"]
+        XCTAssertTrue(editOrder.waitForExistence(timeout: 10))
+        editOrder.tap()
+        let done = app.navigationBars.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        reveal(playlistTrack, app: app)
+        let firstTrack = app.buttons["row-fixture-1"]
+        let window = app.windows.firstMatch
+        let trailingX = window.frame.width - 34
+        let origin = window.coordinate(withNormalizedOffset: .zero)
+        let handle = origin.withOffset(CGVector(dx: trailingX, dy: playlistTrack.frame.midY - window.frame.minY))
+        let destination = origin.withOffset(CGVector(dx: trailingX, dy: firstTrack.frame.midY - window.frame.minY - 12))
+        handle.press(forDuration: 0.2, thenDragTo: destination)
+        expectation(for: NSPredicate(format: "value == %@", "Playlist position 1"), evaluatedWith: playlistTrack)
+        waitForExpectations(timeout: 10)
+        done.tap()
+        reveal(playlistTrack, app: app)
+        playlistTrack.swipeLeft()
         app.buttons["Remove from this playlist"].tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: playlistTrack)
         waitForExpectations(timeout: 10)
         capture("PlaylistTracks", app: app)
+        let undo = app.buttons["Undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        undo.tap()
+        reveal(playlistTrack, app: app)
+        XCTAssertEqual(playlistTrack.value as? String, "Playlist position 1")
         select("Home", title: "Home", app: app)
         XCTAssertFalse(app.navigationBars["Fixture playlist"].exists, "A collection header must not leak into Home")
         XCTAssertTrue(app.buttons["row-fixture-1"].waitForExistence(timeout: 10))
@@ -383,10 +412,10 @@ final class Screenshots: XCTestCase {
         select("Library", title: "Fixture playlist", app: app)
         XCTAssertTrue(app.buttons["row-fixture-4"].waitForExistence(timeout: 10), "Returning to Library must preserve its edited playlist")
         capture("PlaylistRestored", app: app)
-        openCollectionActions(app: app, menuAction: "Rename playlist")
+        playlistActions.tap()
+        XCTAssertTrue(app.buttons["Edit order"].waitForExistence(timeout: 10))
         capture("CollectionActions", app: app)
-        app.buttons["Rename playlist"].tap()
-        app.alerts.buttons["Cancel"].tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).tap()
         tapBack(to: "Playlists", app: app)
         openCollectionActions(app: app)
         app.buttons["New playlist"].tap()

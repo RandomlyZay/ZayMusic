@@ -13,9 +13,9 @@ import wave
 import zlib
 from pathlib import Path
 
-ALBUMS = [{"id": f"fixture-album-{n}", "name": f"Fixture album {n}", "artist": "ZayMusic", "artistId": "fixture-artist", "coverArt": f"al-fixture-{n}", "songCount": 2, "year": 2026} for n in range(1, 5)]
-SONGS = [{"id": f"fixture-{i}", "title": f"Fixture song {i}", "artist": "ZayMusic", "album": f"Fixture album {(i + 1) // 2}", "albumId": f"fixture-album-{(i + 1) // 2}", "coverArt": f"al-fixture-{(i + 1) // 2}", "duration": 120 + i * 17} for i in range(1, 9)]
-PLAYLISTS = {"fixture-playlist": {"id": "fixture-playlist", "name": "Fixture playlist", "coverArt": "pl-fixture-playlist", "entry": SONGS[:3].copy()}}
+ALBUMS = [{"id": f"fixture-album-{n}", "name": f"Fixture album {n}", "artist": "ZayMusic", "artistId": "fixture-artist", "coverArt": f"al-fixture-{n}", "songCount": 2, "year": 2026, "releaseTypes": ["single" if n == 4 else "album"]} for n in range(1, 5)]
+SONGS = [{"id": f"fixture-{i}", "title": f"Fixture song {i}", "artist": "ZayMusic", "album": f"Fixture album {(i + 1) // 2}", "albumId": f"fixture-album-{(i + 1) // 2}", "coverArt": f"al-fixture-{(i + 1) // 2}", "duration": 120 + i * 17, "track": (i - 1) % 2 + 1} for i in range(1, 9)]
+PLAYLISTS = {"fixture-playlist": {"id": "fixture-playlist", "name": "Fixture playlist", "coverArt": "pl-fixture-playlist", "entry": SONGS[:3].copy(), "readonly": False}}
 ARTISTS = [{"id": "fixture-artist", "name": "ZayMusic", "coverArt": "ar-fixture-artist", "albumCount": len(ALBUMS)}]
 # Fixed palette so generated covers are recognisably artwork, not app placeholders.
 PALETTE = [((236, 72, 99), (64, 24, 120)), ((255, 170, 60), (180, 40, 60)), ((40, 200, 180), (20, 60, 140)), ((120, 110, 255), (20, 20, 60)), ((240, 240, 230), (40, 120, 90))]
@@ -223,7 +223,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not playlist_id:
                     playlist_id = f'created-{NEXT}'
                     NEXT += 1
-                    PLAYLISTS[playlist_id] = {'id': playlist_id, 'name': field('name'), 'entry': []}
+                    PLAYLISTS[playlist_id] = {'id': playlist_id, 'name': field('name'), 'entry': [], 'readonly': False}
                 playlist = PLAYLISTS[playlist_id]
                 playlist['entry'] = [dict(next((s for s in SONGS if s['id'] == key), {'id': key, 'title': key})) for key in params.get('songId', [])]
                 result = {'playlist': dict(playlist, songCount=len(playlist['entry']))}

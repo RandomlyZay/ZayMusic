@@ -82,7 +82,7 @@ struct CollectionMenu: View {
                     Label(saved ? "Unfollow" : "Follow", systemImage: saved ? "person.badge.minus" : "person.badge.plus")
                 }
             }
-        } else if kind == "playlists" {
+        } else if kind == "playlists", item["readonly"] as? Bool != true {
             Button { presenter.editPlaylist(id: id, name: rowTitle(item), from: host) } label: {
                 Label("Rename playlist", systemImage: "pencil")
             }

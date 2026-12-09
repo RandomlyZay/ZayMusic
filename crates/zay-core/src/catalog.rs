@@ -301,13 +301,18 @@ impl NativeCore {
         Ok(value.to_string())
     }
 
-    /// Read the last saved collection or artist page without networking.
+    /// Read the last saved collection, artist page or artist songs without networking.
     pub fn cached_collection(&self, kind: String, id: String) -> Result<String> {
         if kind == "Settings" {
             return Ok("null".into());
         }
+        let key = if kind == "artistSongs" {
+            format!("artistSongs:{id}")
+        } else {
+            format!("collection:{}", json!([kind, id]))
+        };
         let mut value: Value =
-            serde_json::from_str(&self.setting(format!("collection:{}", json!([kind, id])), None)?)
+            serde_json::from_str(&self.setting(key, None)?)
                 .map_err(|_| err("Invalid cached collection"))?;
         if value.is_object() {
             value["cached"] = json!(true);
@@ -636,6 +641,7 @@ impl NativeCore {
             if kind == "playlists" {
                 context["changed"] = source["changed"].clone();
                 context["playlistDuration"] = source["duration"].clone();
+                context["readonly"] = source["readonly"].clone();
             }
             Ok(
                 json!({"title":title,"kind":next,"rows":rows,"offline":false,"context":context})

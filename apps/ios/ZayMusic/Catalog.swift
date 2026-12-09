@@ -22,6 +22,8 @@ enum CatalogChange {
     @Published private(set) var loaded = false
     @Published private(set) var error: String?
     @Published private(set) var offline = false
+    @Published private(set) var hasCollectionCopy = false
+    @Published private(set) var savingPlaylist = false
     private(set) var page: String
     private(set) var query = ""
     let collection: CollectionRef?
@@ -33,6 +35,7 @@ enum CatalogChange {
     private var contextsGeneration = 0
     private var refreshAfterLoad = false
     private var deleted = false
+    private var playlistWrite: Task<Void, Never>?
     private static var seededFixturePages: Set<String> = []
 
     init(page: String, seedQueueFixture: Bool = false) {
@@ -48,7 +51,6 @@ enum CatalogChange {
         self.page = "Collection"
         self.title = rowTitle(collection.seed)
         self.context = collection.seed
-        self.kind = collection.kind == "artists" ? "albums" : "songs"
     }
 
     static let searchPages: Set<String> = ["Omnibar", "Search", "New music"]
@@ -63,6 +65,16 @@ enum CatalogChange {
     var downloadable: [[String: Any]] { kind == "songs" ? downloadableRows(rows) : [] }
     var playContext: [String: Any] { playContextValue(page: page, collection: context) }
     var recentContexts: [[String: Any]] { extra["contexts"] as? [[String: Any]] ?? [] }
+    var collectionKind: String { page == "Liked Songs" ? "liked" : collection?.kind ?? "" }
+    var artistAlbums: [[String: Any]] { extra["artistAlbums"] as? [[String: Any]] ?? [] }
+    var artistSingles: [[String: Any]] { extra["artistSingles"] as? [[String: Any]] ?? [] }
+    var collectionTracks: [[String: Any]] {
+        collectionKind == "artists" ? extra["artistSongs"] as? [[String: Any]] ?? [] : playable
+    }
+    var ownsPlaylist: Bool { collectionKind == "playlists" && context["readonly"] as? Bool == false }
+    var showsCollectionActions: Bool {
+        hasCollectionCopy && (!["liked", "genres"].contains(collectionKind) || !collectionTracks.isEmpty)
+    }
 
     func connect(to music: Music) {
         guard observation == nil else { return }
@@ -90,7 +102,7 @@ enum CatalogChange {
     }
 
     func refresh() async {
-        guard !loading else { return }
+        guard !loading, !savingPlaylist else { return }
         await read()
     }
 
@@ -143,24 +155,44 @@ enum CatalogChange {
             let ref = collection
             if !loaded && rows.isEmpty && Self.showsSavedCopy(page), !music.fixture {
                 let saved = await Task.detached {
-                    decodeJSON((try? ref.map { try core.cachedCollection(kind: $0.kind, id: $0.id) } ?? core.cachedPage(page: page, query: query)) ?? "{}")
+                    if let ref { return (try? Self.readCollection(ref, core: core, cached: true)) ?? [:] }
+                    return decodeJSON((try? core.cachedPage(page: page, query: query)) ?? "{}")
                 }.value
                 guard generation == request else { return }
                 if !saved.isEmpty { apply(saved, keepRecentContexts: recentRequest != contextsGeneration) }
             }
-            let text = try await Task.detached {
+            let value = try await Task.detached {
                 if needsFixture { Self.seedFixture(page, core: core) }
-                if let ref { return try core.openCollection(kind: ref.kind, id: ref.id) }
-                return try core.browse(page: page, query: query)
+                if let ref { return try Self.readCollection(ref, core: core, cached: false) }
+                return decodeJSON(try core.browse(page: page, query: query))
             }.value
             guard generation == request else { return }
-            apply(decodeJSON(text), keepRecentContexts: recentRequest != contextsGeneration)
+            apply(value, keepRecentContexts: recentRequest != contextsGeneration)
             if kind == "jobs" { music.refreshAttention() }
         } catch {
             guard generation == request else { return }
             // Recent listening is optional on an empty search.
             self.error = emptySearch ? nil : (collection == nil ? "Could not load \(title.lowercased()). Check your connection." : "Could not open this collection. Check your connection.")
         }
+    }
+
+    nonisolated private static func readCollection(_ ref: CollectionRef, core: NativeCore, cached: Bool) throws -> [String: Any] {
+        guard ref.kind == "artists" else {
+            return decodeJSON(cached
+                ? try core.cachedCollection(kind: ref.kind, id: ref.id)
+                : try core.openCollection(kind: ref.kind, id: ref.id))
+        }
+        var page = decodeJSON(cached
+            ? try core.cachedCollection(kind: "artistPage", id: ref.id)
+            : try core.artistPage(id: ref.id))
+        guard !page.isEmpty else { return [:] }
+        page["rows"] = page["topSongs"]
+        page["extra"] = [
+            "artistAlbums": page["albums"] as? [[String: Any]] ?? [],
+            "artistSingles": page["singles"] as? [[String: Any]] ?? [],
+            "artistSongs": decodeRows((try? core.cachedCollection(kind: "artistSongs", id: ref.id)) ?? "[]"),
+        ]
+        return page
     }
 
     func apply(_ value: [String: Any], keepRecentContexts: Bool = false) {
@@ -173,7 +205,81 @@ enum CatalogChange {
         if keepRecentContexts { extras["contexts"] = extra["contexts"] }
         extra = extras
         sections = extras["sections"] as? [[String: Any]] ?? []
+        if !collectionKind.isEmpty { hasCollectionCopy = true }
         error = nil
+    }
+
+    func movePlaylistTrack(from: Int, destination: Int) {
+        guard let target = playlistMoveTarget(from: from, destination: destination, count: rows.count),
+              let songId = rows[from]["id"] as? String else { return }
+        var updated = rows
+        let song = updated.remove(at: from)
+        updated.insert(song, at: target)
+        savePlaylist(["op": "move", "from": from, "to": target, "songId": songId],
+                     rows: updated, failure: "Could not save the playlist order.")
+    }
+
+    func removePlaylistTrack(_ song: [String: Any]) {
+        guard let index = song["playlistIndex"] as? Int, rows.indices.contains(index),
+              let songId = song["id"] as? String, rows[index]["id"] as? String == songId else { return }
+        var updated = rows
+        updated.remove(at: index)
+        savePlaylist(["op": "remove", "index": index, "songId": songId],
+                     rows: updated, failure: "Could not remove the song.") { music in
+            let core = music.core
+            music.toasts.show("Removed from \(self.title)", style: .success) {
+                Task {
+                    await self.playlistWrite?.value
+                    guard self.music?.core === core else { return }
+                    self.restorePlaylistTrack(song, at: index, id: songId)
+                }
+            }
+        }
+    }
+
+    private func restorePlaylistTrack(_ song: [String: Any], at index: Int, id songId: String) {
+        guard index <= rows.count else {
+            music?.toasts.show("Could not restore the song. The playlist changed.", style: .error)
+            return
+        }
+        var updated = rows
+        updated.insert(song, at: index)
+        savePlaylist(["op": "insert", "index": index, "songId": songId],
+                     rows: updated, failure: "Could not restore the song.", isUndo: true)
+    }
+
+    private func savePlaylist(_ command: [String: Any], rows updated: [[String: Any]], failure: String,
+                              isUndo: Bool = false, onSuccess: ((Music) -> Void)? = nil) {
+        guard !savingPlaylist, !deleted, ownsPlaylist, let id = collection?.id, let music, let core = music.core,
+              isUndo || !offline else { return }
+        let before = rows
+        let envelope = encodeJSON(command.merging(["id": id]) { _, id in id })
+        // An in-flight catalog response can predate this write. Read again once it finishes.
+        generation += 1
+        loading = false
+        loaded = true
+        refreshAfterLoad = false
+        savingPlaylist = true
+        rows = updated.enumerated().map { index, row in
+            var row = row
+            row["playlistIndex"] = index
+            return row
+        }
+        playlistWrite = Task {
+            let result = await Task.detached { try? core.playlistCommand(command: envelope) }.value
+            savingPlaylist = false
+            playlistWrite = nil
+            guard !deleted, music.core === core else { return }
+            if result != nil {
+                music.changes.send(.playlists(id: id, deleted: false))
+                onSuccess?(music)
+                if isUndo { music.toasts.show("Song restored", style: .success) }
+            } else {
+                rows = before
+                music.toasts.show(failure, style: .error)
+                await refresh()
+            }
+        }
     }
 
     private func catalogChanged(_ change: CatalogChange) {
