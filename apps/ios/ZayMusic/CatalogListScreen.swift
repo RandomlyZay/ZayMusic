@@ -30,18 +30,10 @@ struct CatalogListScreen: View {
 struct CatalogRows: View {
     @EnvironmentObject private var music: Music
     @ObservedObject var catalog: Catalog
-    var filteredRows: [[String: Any]]?
-    var filteredSections: [[String: Any]]?
-    var selectedIDs: Set<String>?
-    var toggleSelection: ((String) -> Void)?
-
-    private var rows: [[String: Any]] { filteredRows ?? catalog.rows }
-    private var sections: [CatalogSection] {
-        CatalogSection.make(filteredSections ?? catalog.sections, rowCount: rows.count)
-    }
 
     var body: some View {
-        let groups = sections
+        let rows = catalog.rows
+        let groups = CatalogSection.make(catalog.sections, rowCount: rows.count)
         ForEach(groups) { section in
             Section {
                 ForEach(CatalogRow.entries(Array(rows[section.range]), kind: catalog.kind, startingAt: section.range.lowerBound)) { entry in
@@ -59,11 +51,8 @@ struct CatalogRows: View {
         if kind != "songs" {
             return AnyView(CollectionRow(item: item, kind: kind, page: catalog.page))
         }
-        let id = entry.id.item
-        let context = SongMenu.Context(page: catalog.page)
-        return AnyView(SongRow(song: item, context: context, selected: selectedIDs.map { $0.contains(id) }) {
-            if let toggleSelection { toggleSelection(id) }
-            else { music.playRows(rows, sections: ranges, at: entry.index, context: catalog.playContext) }
+        return AnyView(SongRow(song: item, context: SongMenu.Context(page: catalog.page)) {
+            music.playRows(catalog.rows, sections: ranges, at: entry.index, context: catalog.playContext)
         })
     }
 }

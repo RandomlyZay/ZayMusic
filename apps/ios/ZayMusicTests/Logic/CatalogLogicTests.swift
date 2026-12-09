@@ -82,9 +82,5 @@ final class LogicTests: XCTestCase {
         XCTAssertNil(albumLink(["id": "yt:v", "albumId": "al1"]), "Previews have no library album")
         XCTAssertEqual(playContextValue(page: "Liked Songs", collection: [:])["kind"] as? String, "liked")
         XCTAssertTrue(playContextValue(page: "Home", collection: ["kind": "albums"]).isEmpty, "Home shelves have no collection")
-        let edits = tagEdits(title: " Fake ", artist: "A", album: "B", track: "", year: "2020", genre: "Pop")
-        XCTAssertEqual(edits["title"] as? String, "Fake")
-        XCTAssertTrue(edits["track"] is NSNull, "A blank number clears the tag")
-        XCTAssertEqual(edits["year"] as? Int, 2020)
     }
 }

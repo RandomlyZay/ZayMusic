@@ -136,13 +136,6 @@ func artistLink(_ song: [String: Any]) -> [String: Any]? {
     return ["id": id, "name": song["artist"] as? String ?? "Artist"]
 }
 
-/// Tag edits for the core's `editTags`: blank numbers clear the field, text is trimmed.
-func tagEdits(title: String, artist: String, album: String, track: String, year: String, genre: String) -> [String: Any] {
-    func text(_ value: String) -> String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
-    func number(_ value: String) -> Any { Int(text(value)).flatMap { $0 > 0 ? $0 : nil } ?? NSNull() }
-    return ["title": text(title), "artist": text(artist), "album": text(album), "track": number(track), "year": number(year), "genre": text(genre)]
-}
-
 func rowTitle(_ row: [String: Any]) -> String {
     row["title"] as? String ?? row["name"] as? String ?? row["value"] as? String ?? "Untitled"
 }
