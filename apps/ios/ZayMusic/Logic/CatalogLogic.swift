@@ -57,6 +57,7 @@ func filterSearch(_ rows: [[String: Any]], sections: [[String: Any]], filter: St
         switch filter {
         case "songs": return kind == "songs"
         case "albums": return kind == "albums" || kind == "newAlbums"
+        case "artists": return kind == "artists"
         case "library": return kind != "newAlbums" && !preview
         default: return true
         }

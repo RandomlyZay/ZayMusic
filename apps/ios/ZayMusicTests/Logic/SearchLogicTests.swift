@@ -1,0 +1,87 @@
+import Foundation
+import XCTest
+@testable import ZayMusic
+
+final class SearchLogicTests: XCTestCase {
+    func testRecentSearchesKeepTheNewestTen() {
+        var searches = RecentSearches()
+        for index in 1...12 { searches.record("query \(index)") }
+        XCTAssertEqual(searches.terms.count, RecentSearches.limit)
+        XCTAssertEqual(searches.terms.first, "query 12")
+        XCTAssertEqual(searches.terms.last, "query 3")
+    }
+
+    func testRepeatingASearchMovesItToTheFrontWithoutADuplicate() {
+        var searches = RecentSearches()
+        searches.record("Daft Punk")
+        searches.record("Boards of Canada")
+        searches.record("  daft punk ")
+        XCTAssertEqual(searches.terms, ["daft punk", "Boards of Canada"], "The newest spelling wins")
+    }
+
+    func testRecentSearchesSkipBlanksLinksAndOverlongText() {
+        var searches = RecentSearches()
+        searches.record("   ")
+        searches.record("\n\t")
+        searches.record("https://www.youtube.com/watch?v=abc123")
+        searches.record("youtu.be/abc123")
+        searches.record(String(repeating: "a", count: RecentSearches.maximumLength + 1))
+        XCTAssertTrue(searches.isEmpty, "Nothing worth repeating is stored")
+        searches.record(String(repeating: "a", count: RecentSearches.maximumLength))
+        XCTAssertEqual(searches.terms.count, 1, "The limit itself is allowed")
+    }
+
+    func testRemoveAndClear() {
+        var searches = RecentSearches(["One", "Two"])
+        searches.remove("one")
+        XCTAssertEqual(searches.terms, ["Two"])
+        searches.clear()
+        XCTAssertTrue(searches.isEmpty)
+    }
+
+    func testStoredSearchesRoundTripAndDiscardJunk() throws {
+        let suite = "recent-search-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["  Daft Punk ", "", "https://youtu.be/x", "Aphex Twin", " daft punk "],
+                     forKey: RecentSearchStore.key)
+        let loaded = RecentSearchStore.load(defaults)
+        XCTAssertEqual(loaded.terms, ["Daft Punk", "Aphex Twin"], "Stored junk is dropped and repeats collapse")
+        RecentSearchStore.save(loaded, to: defaults)
+        XCTAssertEqual(RecentSearchStore.load(defaults), loaded, "Reading never reorders what was saved")
+    }
+
+    func testSearchChipsChooseTheCorePageThatAnswersThem() {
+        XCTAssertEqual(SearchChip.all.page, "Omnibar")
+        XCTAssertEqual(SearchChip.songs.page, "Omnibar")
+        XCTAssertEqual(SearchChip.albums.page, "Omnibar")
+        XCTAssertEqual(SearchChip.artists.page, "Omnibar")
+        XCTAssertEqual(SearchChip.library.page, "Search", "In my library is the library-only page")
+        XCTAssertEqual(SearchChip.youtube.page, "New music", "From YouTube is the fetch-only page")
+        XCTAssertEqual(SearchChip.allCases.filter(\.narrowsResults).map(\.rawValue), ["songs", "albums", "artists"])
+    }
+
+    func testArtistsChipKeepsOnlyArtists() {
+        let rows: [[String: Any]] = [["id": "s1"], ["id": "al", "browseKind": "albums"], ["id": "ar", "browseKind": "artists"],
+                                     ["id": "yt:v"], ["id": "na", "browseKind": "newAlbums"]]
+        let sections: [[String: Any]] = [["title": "In your library", "start": 0, "count": 1], ["title": "Albums", "start": 1, "count": 1],
+                                         ["title": "Artists", "start": 2, "count": 1], ["title": "New music", "start": 3, "count": 1],
+                                         ["title": "New albums", "start": 4, "count": 1]]
+        let shown = filterSearch(rows, sections: sections, filter: SearchChip.artists.rawValue)
+        XCTAssertEqual(shown.rows.compactMap { $0["id"] as? String }, ["ar"])
+        XCTAssertEqual(shown.sections.compactMap { $0["title"] as? String }, ["Artists"])
+        XCTAssertEqual(shown.sections.compactMap { $0["start"] as? Int }, [0], "Filtered sections index the filtered rows")
+    }
+
+    func testYouTubeLinksAreResolvedInsteadOfSearched() {
+        for link in ["https://www.youtube.com/watch?v=abc123", "youtu.be/abc123", "youtube.com/shorts/xyz",
+                     "https://music.youtube.com/playlist?list=PL1", "https://www.youtube.com/playlist?list=PL2",
+                     "https://music.youtube.com/browse/MPRE1", " youtube.com/watch?v=abc "] {
+            XCTAssertTrue(isYouTubeLink(link), link)
+        }
+        for text in ["", "   ", "Daft Punk", "youtube.com/feed/trending", "https://www.youtube.com/watch?v=",
+                     "https://example.invalid/watch?v=abc", "https://www.youtube.com", "mailto:someone@example.invalid"] {
+            XCTAssertFalse(isYouTubeLink(text), text)
+        }
+    }
+}
