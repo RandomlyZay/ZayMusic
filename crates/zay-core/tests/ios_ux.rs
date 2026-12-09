@@ -143,6 +143,10 @@ fn artist_ranks_library_tracks_and_preserves_release_types_and_offline_cache() {
             .unwrap(),
     );
     assert_eq!(cached["cached"], true);
+    let tracks = core
+        .cached_collection("artistSongs".into(), "artist".into())
+        .unwrap();
+    assert_eq!(ids(&parse(&tracks)), ["a1", "a2", "b1", "compilation", "z1"]);
     assert!(server.take().is_empty());
     drop(server);
     let offline = parse(&core.artist_page("artist".into()).unwrap());
@@ -253,12 +257,12 @@ fn playlist_membership_reuses_revisions_and_edits_fresh_positions() {
                     {"id":"p","name":"Edited","songCount":entries.len(),"changed":changed}
                 ]}}))),
                 "/rest/getPlaylist" if request.param("id") == Some("q") => Some(rest(
-                    json!({"playlist":{"id":"q","name":"Unchanged","duration":3,"entry":[{"id":"b"}]}}),
+                    json!({"playlist":{"id":"q","name":"Unchanged","duration":3,"readonly":true,"entry":[{"id":"b"}]}}),
                 )),
                 "/rest/getPlaylist" => {
                     let songs: Vec<_> = entries.iter().map(|id| json!({"id":id})).collect();
                     Some(rest(
-                        json!({"playlist":{"id":"p","name":"Edited","changed":changed,"entry":songs}}),
+                        json!({"playlist":{"id":"p","name":"Edited","changed":changed,"readonly":false,"entry":songs}}),
                     ))
                 }
                 "/rest/updatePlaylist" => {
@@ -292,6 +296,10 @@ fn playlist_membership_reuses_revisions_and_edits_fresh_positions() {
     assert_eq!(ids(&first["playlists"]), ["p", "q"]);
     assert_eq!(first["playlists"][0]["contains"], 2);
     assert_eq!(first["playlists"][1]["contains"], 1);
+    for (id, readonly) in [("p", false), ("q", true)] {
+        let cached = core.cached_collection("playlists".into(), id.into()).unwrap();
+        assert_eq!(parse(&cached)["context"]["readonly"], readonly);
+    }
     server.take();
     assert_eq!(membership(), first);
     assert_eq!(server.routes(), ["GET /rest/getPlaylists"]);

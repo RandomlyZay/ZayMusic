@@ -2,136 +2,272 @@ import SwiftUI
 
 struct CollectionScreen: View {
     @StateObject private var catalog: Catalog
+    @AppStorage private var sort: CollectionSongSort
+    @State private var query = ""
+    @State private var editMode = EditMode.inactive
 
     init(collection: CollectionRef? = nil) {
         _catalog = StateObject(wrappedValue: collection.map { Catalog(collection: $0) } ?? Catalog(page: "Liked Songs"))
+        let key = collection.map { "\($0.kind).\($0.id)" } ?? "liked"
+        _sort = AppStorage(wrappedValue: collection == nil ? .recentlyAdded : .custom, "collectionSort.\(key)")
+    }
+
+    private var sortOptions: [CollectionSongSort] {
+        switch catalog.collectionKind {
+        case "liked": return CollectionSongSort.allCases.filter { $0 != .custom }
+        case "playlists": return CollectionSongSort.allCases
+        default: return []
+        }
+    }
+
+    private var entries: [CatalogRow] {
+        let order: CollectionSongSort = editMode.isEditing || sortOptions.isEmpty ? .custom : sort
+        return order.entries(catalog.playable, matching: editMode.isEditing ? "" : query, liked: catalog.collectionKind == "liked")
     }
 
     var body: some View {
-        Group {
-            if catalog.rows.isEmpty && catalog.error != nil {
-                CatalogPlaceholder(catalog: catalog)
-            } else {
-                List {
-                    CollectionHero(catalog: catalog)
-                    CatalogStatusRows(catalog: catalog)
-                    if catalog.rows.isEmpty && (catalog.loading || !catalog.loaded) {
-                        ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden)
+        CollectionPageList(catalog: catalog, entries: entries, editingOrder: editMode.isEditing, editOrder: beginEditing)
+            .modifier(CollectionSearch(query: $query, enabled: !sortOptions.isEmpty && !editMode.isEditing))
+            .environment(\.editMode, $editMode)
+            .navigationTitle(catalog.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if editMode.isEditing {
+                    ToolbarItem(placement: .topBarTrailing) { Button("Done") { editMode = .inactive } }
+                } else if catalog.hasCollectionCopy {
+                    if !sortOptions.isEmpty {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            CollectionSortMenu(sort: $sort, options: sortOptions)
+                        }
                     }
-                    CatalogRows(catalog: catalog)
+                    if catalog.showsCollectionActions {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            CollectionPageMenu(catalog: catalog, editOrder: beginEditing, identifier: "collection-actions")
+                        }
+                    }
                 }
-                .listStyle(.plain)
             }
-        }
-        .navigationTitle(catalog.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if catalog.collection?.kind == "playlists" || !catalog.playable.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) { CollectionActionsButton(catalog: catalog) }
-            }
-        }
-        .catalogLifecycle(catalog)
+            .catalogLifecycle(catalog)
+    }
+
+    private func beginEditing() {
+        query = ""
+        editMode = .active
     }
 }
 
-private struct CollectionHero: View {
-    @EnvironmentObject private var music: Music
-    @EnvironmentObject private var presenter: Presenter
-    @Environment(\.presentationHost) private var host
-    @ObservedObject var catalog: Catalog
+private struct CollectionSearch: ViewModifier {
+    @Binding var query: String
+    let enabled: Bool
 
-    var heroSource: String { catalog.page == "Liked Songs" ? "liked" : catalog.context["kind"] as? String ?? "" }
-    var heroSaved: Bool { present(catalog.context["starred"]) }
-
-    var heroMeta: String {
-        let context = catalog.context
-        var parts: [String] = []
-        for key in ["owner", "artist"] {
-            if let value = context[key] as? String, !value.isEmpty, value != catalog.title { parts.append(value) }
+    func body(content: Content) -> some View {
+        if enabled {
+            content.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Find songs")
+        } else {
+            content
         }
-        if let year = context["year"] as? Int, year > 0 { parts.append(String(year)) }
-        let count = catalog.rows.count
-        let noun = catalog.kind == "albums" ? "album" : "song"
-        var total = "\(count) \(noun)\(count == 1 ? "" : "s")"
-        let seconds = (context["duration"] as? NSNumber)?.doubleValue ?? 0
-        if catalog.kind == "songs", seconds > 0 { total += ", \(Int((seconds / 60).rounded())) min" }
-        if catalog.loaded, catalog.error == nil { parts.append(total) }
-        return parts.joined(separator: " · ")
+    }
+}
+
+private struct CollectionSortMenu: View {
+    @Binding var sort: CollectionSongSort
+    let options: [CollectionSongSort]
+
+    var body: some View {
+        Menu {
+            Picker("Sort by", selection: $sort) {
+                ForEach(options) { option in Text(option.label).tag(option) }
+            }
+        } label: {
+            Image(systemName: "arrow.up.arrow.down").frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel("Sort")
+        .accessibilityValue(sort.label)
+        .accessibilityIdentifier("collection-sort")
+    }
+}
+
+private struct CollectionPageList: View {
+    @ObservedObject var catalog: Catalog
+    let entries: [CatalogRow]
+    let editingOrder: Bool
+    let editOrder: () -> Void
+
+    var body: some View {
+        if !catalog.hasCollectionCopy && catalog.error != nil {
+            CatalogPlaceholder(catalog: catalog)
+        } else {
+            List {
+                if !editingOrder {
+                    CollectionHero(catalog: catalog, entries: entries, editOrder: editOrder)
+                }
+                CatalogStatusRows(catalog: catalog, hasContent: catalog.hasCollectionCopy)
+                contentRows
+            }
+            .listStyle(.plain)
+        }
+    }
+
+    @ViewBuilder private var contentRows: some View {
+        if !catalog.hasCollectionCopy {
+            ProgressView().frame(maxWidth: .infinity, minHeight: 56)
+                .listRowSeparator(.hidden)
+                .accessibilityLabel("Loading songs")
+        } else if catalog.collectionKind == "artists" {
+            ArtistCollectionSections(catalog: catalog)
+        } else if entries.isEmpty {
+            CollectionEmptyRows(kind: catalog.collectionKind, noMatches: !catalog.rows.isEmpty)
+        } else {
+            CollectionTrackRows(catalog: catalog, entries: entries, editingOrder: editingOrder)
+        }
+    }
+}
+
+private struct CollectionEmptyRows: View {
+    @EnvironmentObject private var router: Router
+    let kind: String
+    var noMatches = false
+
+    private var title: String {
+        if noMatches { return "No matching songs" }
+        if kind == "liked" { return "Songs you like appear here" }
+        if kind == "artists" { return "No releases or songs yet" }
+        return "No songs yet"
     }
 
     var body: some View {
-        let context = catalog.context
-        let source = heroSource
-        return VStack(spacing: 14) {
-            ArtworkView(item: source == "liked" ? ["name": "Liked Songs"] : context, kind: source == "liked" ? .liked : ArtKind(catalogKind: source), size: 220)
-                .shadow(color: .black.opacity(0.5), radius: 20, y: 10)
-            VStack(spacing: 4) {
-                Text(catalog.title).font(.title2.bold()).multilineTextAlignment(.center)
-                Text(heroMeta).font(.subheadline).foregroundStyle(.secondary)
+        VStack(spacing: 4) {
+            Text(title).font(.headline).multilineTextAlignment(.center)
+            if kind == "playlists" && !noMatches {
+                Button {
+                    router.searchPath.removeAll()
+                    router.select(.search)
+                } label: {
+                    Text("Find songs").frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
             }
-            HStack(spacing: 20) {
-                if ["albums", "playlists", "genres", "liked"].contains(source) {
-                    Button { music.downloadSongs(catalog.downloadable) } label: {
-                        Image(systemName: "arrow.down.circle").font(.title2)
-                    }
-                    .accessibilityLabel("Download all")
-                    .disabled(catalog.downloadable.isEmpty)
-                }
-                if source == "albums" {
-                    Button { Task { await music.library(heroSaved ? "unsave" : "save", item: context, kind: "albums") } } label: {
-                        Image(systemName: heroSaved ? "checkmark.circle.fill" : "plus.circle").font(.title2)
-                            .foregroundStyle(heroSaved ? Theme.accent : Color.white)
-                    }
-                    .accessibilityLabel(heroSaved ? "Remove from Your Library" : "Save to Your Library")
-                    .accessibilityIdentifier("album-save")
-                }
-                if source == "artists" {
-                    Button(heroSaved ? "Following" : "Follow") {
-                        Task { await music.library(heroSaved ? "unsave" : "save", item: context, kind: "artists") }
-                    }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .accessibilityHint(heroSaved ? "Unfollows this artist" : "Adds this artist to Your Library")
-                    .accessibilityIdentifier("artist-follow")
-                }
-                if source == "newAlbums" {
-                    Button { Task { await music.library("acquireAlbum", item: context, kind: "newAlbums") } } label: {
-                        Label("Add to library", systemImage: "plus.circle")
-                    }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .accessibilityIdentifier("album-acquire")
-                    Button { presenter.present(.playlist(PlaylistSelection(album: context)), from: host) } label: {
-                        Image(systemName: "text.badge.plus").font(.title2)
-                    }
-                    .accessibilityLabel("Add album to playlist")
-                    .accessibilityIdentifier("album-acquire-playlist")
-                }
-                Spacer()
-                if catalog.kind == "songs" {
-                    Button { music.shuffle("off", songs: catalog.playable, context: catalog.playContext) } label: {
-                        Image(systemName: "shuffle").font(.title2)
-                    }
-                    .accessibilityLabel("Shuffle play")
-                    .disabled(catalog.playable.isEmpty)
-                    // Playlists and Liked Songs start shuffled; albums play from the first track.
-                    Button { music.playCollection(catalog.playable, context: catalog.playContext) } label: {
-                        Image(systemName: "play.fill")
-                            .font(.title2)
-                            .foregroundStyle(.black)
-                            .frame(width: 56, height: 56)
-                            .background(Theme.accent, in: Circle())
-                    }
-                    .accessibilityLabel("Play \(catalog.title)")
-                    .disabled(catalog.playable.isEmpty)
-                }
-            }
-            .buttonStyle(.borderless)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 8)
+        .padding(.vertical, 24)
         .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+    }
+}
+
+private struct CollectionTrackRows: View {
+    @EnvironmentObject private var music: Music
+    @ObservedObject var catalog: Catalog
+    let entries: [CatalogRow]
+    var editingOrder = false
+
+    var body: some View {
+        let songs = entries.map(\.value)
+        let editing = editingOrder && catalog.ownsPlaylist && !catalog.offline
+        ForEach(entries) { entry in
+            row(entry, songs: songs)
+                .moveDisabled(!editing || catalog.savingPlaylist)
+                .deleteDisabled(!editing || catalog.savingPlaylist)
+        }
+        .onMove(perform: editing ? move : nil)
+        .onDelete(perform: editing ? remove : nil)
     }
 
+    private func row(_ entry: CatalogRow, songs: [[String: Any]]) -> AnyView {
+        // lane A: pass the album track-number style and the owned playlist's removePlaylistTrack callback here.
+        AnyView(SongRow(song: entry.value, context: SongMenu.Context(page: catalog.page)) {
+            guard !editingOrder else { return }
+            music.playDisplayedCollectionTracks(songs, at: entry.index, context: catalog.playContext)
+        })
+    }
+
+    private func move(_ offsets: IndexSet, _ destination: Int) {
+        guard offsets.count == 1, let from = offsets.first else { return }
+        catalog.movePlaylistTrack(from: from, destination: destination)
+    }
+
+    private func remove(_ offsets: IndexSet) {
+        // Each stock delete control belongs to one playlist occurrence.
+        guard offsets.count == 1, let index = offsets.first, entries.indices.contains(index) else { return }
+        catalog.removePlaylistTrack(entries[index].value)
+    }
+}
+
+private struct ArtistCollectionSections: View {
+    @ObservedObject var catalog: Catalog
+    @State private var showMoreSongs = false
+
+    var body: some View {
+        if !catalog.rows.isEmpty {
+            Section {
+                let songs = Array(catalog.rows.prefix(showMoreSongs ? 10 : 5))
+                CollectionTrackRows(catalog: catalog, entries: CatalogRow.entries(songs, kind: "songs"))
+                if catalog.rows.count > 5 {
+                    Button { showMoreSongs.toggle() } label: {
+                        Text(showMoreSongs ? "See less" : "See more")
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(showMoreSongs ? "See fewer popular songs" : "See more popular songs")
+                    .listRowSeparator(.hidden)
+                }
+            } header: {
+                Text("Popular").font(.title2.bold()).foregroundStyle(.primary).textCase(nil)
+                    .accessibilityAddTraits(.isHeader)
+            }
+        }
+        ArtistReleaseSection(title: "Albums", releases: catalog.artistAlbums)
+        ArtistReleaseSection(title: "Singles and EPs", releases: catalog.artistSingles)
+        if catalog.rows.isEmpty && catalog.artistAlbums.isEmpty && catalog.artistSingles.isEmpty {
+            CollectionEmptyRows(kind: "artists")
+        }
+    }
+}
+
+private struct ArtistReleaseSection: View {
+    let title: String
+    let releases: [[String: Any]]
+    @State private var expanded = false
+    private let shelfLimit = 8
+
+    var body: some View {
+        if expanded && releases.count > shelfLimit {
+            Section {
+                ForEach(CatalogRow.entries(releases, kind: "albums")) { entry in
+                    AnyView(CollectionRow(item: entry.value, kind: "albums", page: "Collection"))
+                }
+                Button { expanded = false } label: {
+                    Text("See less").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("See fewer \(title.lowercased())")
+                .listRowSeparator(.hidden)
+            } header: {
+                Text(title).font(.title2.bold()).foregroundStyle(.primary).textCase(nil)
+                    .accessibilityAddTraits(.isHeader)
+            }
+        } else if !releases.isEmpty {
+            CollectionShelf(title: title, items: Array(releases.prefix(shelfLimit)), kind: "albums",
+                            seeAll: releases.count > shelfLimit ? { expanded = true } : nil)
+                .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0))
+                .listRowSeparator(.hidden)
+        }
+    }
+}
+
+extension Music {
+    func playDisplayedCollectionTracks(_ songs: [[String: Any]], at index: Int, context: [String: Any]) {
+        guard let selection = playbackContext(songs, sections: [], selected: index), let core else { return }
+        let command = encodeJSON([
+            "op": "set", "songs": selection.songs, "index": selection.index, "context": context, "shuffleMode": "off",
+        ])
+        Task {
+            do {
+                _ = try await Task.detached { try core.queueCommand(command: command) }.value
+                guard self.core === core else { return }
+                changes.send(.recentContexts)
+                rebuild()
+            } catch { reportPlaybackFailure("Could not start playback.") }
+        }
+    }
 }
