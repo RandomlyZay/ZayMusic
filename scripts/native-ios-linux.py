@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the iPhone app on Linux, without Xcode, a Mac or hosted CI.
 
-  native-ios-linux.py typecheck   compile-check the app against the real iOS SDK
+  native-ios-linux.py typecheck   compile-check the app and its tests against the real iOS SDK
   native-ios-linux.py ipa         build build/ZayMusic-unsigned.ipa
 
 Needs a Swift toolchain at least as new as the SDK and an Apple SDK unpacked by
@@ -93,8 +93,14 @@ def sources():
 
 def typecheck(tools):
     bindings()
-    run([*tools.swiftc(), '-typecheck', *sources()])
-    print(f'App compiles against iOS SDK {tools.sdk_version} (minimum iOS {tools.minimum})')
+    run([*tools.swiftc(), '-enable-testing', '-emit-module', '-emit-module-path', WORK / f'{APP}.swiftmodule', *sources()])
+    # The test bundles only run in a simulator, but they can always be kept compiling.
+    platform = tools.sdk.parents[1]
+    for bundle in (f'{APP}Tests', f'{APP}UITests'):
+        command = [bundle if argument == APP else argument for argument in tools.swiftc()]
+        run([*command, '-typecheck', '-I', WORK, '-I', platform / 'usr/lib', '-F', platform / 'Library/Frameworks',
+             *sorted((IOS / bundle).rglob('*.swift'))])
+    print(f'App and tests compile against iOS SDK {tools.sdk_version} (minimum iOS {tools.minimum})')
 
 
 def rust_library(tools, target):
