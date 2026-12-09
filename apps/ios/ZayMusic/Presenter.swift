@@ -85,7 +85,7 @@ private struct AppPresentations: ViewModifier {
         content
             .environment(\.presentationHost, host)
             .sheet(item: sheet) { request in
-                sheetContent(request.content).toastOverlay()
+                sheetContent(request.content)
             }
             .alert(presenter.playlistID == nil ? "New playlist" : "Rename playlist",
                    isPresented: prompt({ presenter.editingPlaylist }, dismiss: { presenter.editingPlaylist = false })) {
@@ -114,7 +114,7 @@ private struct AppPresentations: ViewModifier {
     private func sheetContent(_ content: Presenter.Sheet) -> AnyView {
         switch content {
         case .playlist(let selection): return AnyView(PlaylistPickerSheet(selection: selection))
-        case .tags(let row): return AnyView(TagEditorSheet(song: row))
+        case .tags(let row): return AnyView(TagEditorSheet(song: row).toastOverlay())
         }
     }
 }

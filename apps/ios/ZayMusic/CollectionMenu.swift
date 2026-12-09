@@ -63,9 +63,7 @@ struct CollectionMenu: View {
             }
             if album || kind == "playlists" {
                 Button {
-                    withSongs { songs in
-                        presenter.present(.playlist(PlaylistSelection(songs: songs)), from: host)
-                    }
+                    presenter.present(.playlist(PlaylistSelection(collection: collection, kind: kind)), from: host)
                 } label: { Label("Add to playlist", systemImage: "text.badge.plus") }
                 .disabled(songs?.isEmpty == true)
             }
