@@ -12,8 +12,8 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
 @MainActor final class Music: ObservableObject {
     @Published var current = "Nothing playing"
     @Published var playing = false
+    @Published private(set) var buffering = false
     @Published var autoplay = true
-    @Published var volume: Double = 1
     @Published var currentSong: [String: Any] = [:]
     @Published var shuffleOn = false
     @Published var repeatMode = "off"
@@ -23,6 +23,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     /// The collection the queue was started from; empty for search results and shelves.
     @Published var playContext: [String: Any] = [:]
     @Published var storageBytes: UInt64 = 0
+    @Published var previewAcquisitions: [String: PreviewAcquisition] = [:]
     let changes = PassthroughSubject<CatalogChange, Never>()
     let toasts: Toasts
     let downloadStates = DownloadStates()
@@ -32,10 +33,15 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     var resumeAfterRadio = false
     var radioTask: Task<Void, Never>?
     var timeObserver: Any?
+    private var playbackStatusObserver: NSKeyValueObservation?
     var playbackEpoch: UInt64 = 0
     var downloadObserver: NSObjectProtocol?
     var player = AVQueuePlayer()
-    var core: NativeCore?
+    var core: NativeCore? {
+        didSet {
+            if oldValue !== core { previewAcquisitions.removeAll() }
+        }
+    }
     var audioObservers: [NSObjectProtocol] = []
     var resumeAfterInterruption = false
     var observer: NSObjectProtocol?
@@ -60,6 +66,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             Task { @MainActor in self?.downloadsChanged() }
         }
         observePlaybackClock()
+        if let core { Task { await resetSavedVolume(for: core) } }
         // The session is activated when playback starts, so opening the app never stops other audio.
         do { try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default) } catch { self.playbackError = "Audio session unavailable" }
         configureRemoteCommands()
@@ -78,6 +85,29 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 600), queue: .main) { [weak self] _ in
             Task { @MainActor in self?.reportProgress(); self?.savePositionWhilePlaying(); self?.nowPlaying(); self?.requestRadio() }
         }
+        playbackStatusObserver = player.observe(\.timeControlStatus, options: [.new]) { [weak self] observedPlayer, _ in
+            Task { @MainActor in
+                guard let self, self.player === observedPlayer else { return }
+                self.updatePlaybackStatus()
+            }
+        }
+    }
+    private func updatePlaybackStatus() {
+        let waiting = playing && player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        if buffering != waiting { buffering = waiting }
+        nowPlaying()
+    }
+    func resetSavedVolume(for core: NativeCore) async {
+        let snapshot = await Task.detached(priority: .utility) {
+            guard core.volume() != 1 else { return [String: Any]() }
+            do {
+                try core.setVolume(volume: 1)
+                return decodeJSON(try core.queueCommand(command: "{}"))
+            } catch { return [:] }
+        }.value
+        guard self.core === core, (snapshot["playbackEpoch"] as? NSNumber)?.uint64Value == playbackEpoch,
+              let gain = (snapshot["gain"] as? NSNumber)?.floatValue else { return }
+        player.volume = gain
     }
     private func configureRemoteCommands() {
         let commands = MPRemoteCommandCenter.shared()
@@ -121,11 +151,11 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             resumeAfterInterruption = wantsPlayback
             reportProgress()
             savePosition()
-            player.pause(); playing = false; nowPlaying()
+            player.pause(); playing = false; updatePlaybackStatus()
         } else {
             let restart = resumeAfterInterruption && shouldResume
             resumeAfterInterruption = false
-            if restart { resume() } else if !playing { wantsPlayback = false; nowPlaying() }
+            if restart { resume() } else if !playing { wantsPlayback = false; updatePlaybackStatus() }
         }
     }
     /// The rebuilt item resumes from the saved position, so recovery never restarts the song.
@@ -133,6 +163,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         savePosition()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
+        playbackStatusObserver?.invalidate()
         player.pause()
         forgetItems()
         player.removeAllItems()
@@ -160,7 +191,6 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         }
     }
     func applyModes(_ snapshot: [String: Any]) {
-        volume = (snapshot["volume"] as? NSNumber)?.doubleValue ?? 1
         playbackEpoch = (snapshot["playbackEpoch"] as? NSNumber)?.uint64Value ?? 0
         let radio = snapshot["radioError"] as? String ?? ""
         if radio != radioError { radioError = radio }
@@ -383,16 +413,22 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         player.pause()
         playing = false; wantsPlayback = false; resumeAfterRadio = false
         playbackError = playbackFailureMessage(error, preview: preview, local: local)
-        nowPlaying()
+        updatePlaybackStatus()
     }
     func rebuild(start: Bool = true) {
         wantsPlayback = start
         resumeAfterRadio = false
         playbackError = ""
         player.pause(); forgetItems(); player.removeAllItems()
-        guard let core else { return }
+        guard let core else {
+            playing = false
+            wantsPlayback = false
+            setCurrent(nil)
+            updatePlaybackStatus()
+            return
+        }
         let snapshot = command([:])
-        guard let song = snapshot["current"] as? [String: Any] else { playing = false; wantsPlayback = false; setCurrent(nil); nowPlaying(); return }
+        guard let song = snapshot["current"] as? [String: Any] else { playing = false; wantsPlayback = false; setCurrent(nil); updatePlaybackStatus(); return }
         do {
             let url = try core.mediaUrl(songJson: encodeJSON(song), download: false)
             guard let url = URL(string: url) else { throw CocoaError(.fileReadInvalidFileName) }
@@ -412,12 +448,12 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             }
             player.volume = (snapshot["gain"] as? NSNumber)?.floatValue ?? 1
             Task.detached { try? core.warmUpcoming() }
-            if start { resume() } else { playing = false; nowPlaying() }
+            if start { resume() } else { playing = false; updatePlaybackStatus() }
         } catch {
             playing = false; wantsPlayback = false
             if player.currentItem == nil { setCurrent(song) }
             playbackError = (song["id"] as? String)?.hasPrefix("yt:") == true ? "This preview can't be played right now." : "This song can't be played right now. Check the connection and retry."
-            nowPlaying()
+            updatePlaybackStatus()
         }
     }
     func didFinish(_ item: AVPlayerItem?) {
@@ -428,7 +464,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         reportProgress(position: end, duration: end, finished: true)
         let advanced = command(["op": "next"])
         if advanced["continue"] as? Bool != true {
-            playing = false; resumeAfterRadio = wantsPlayback; nowPlaying(); requestRadio(); return
+            playing = false; resumeAfterRadio = wantsPlayback; updatePlaybackStatus(); requestRadio(); return
         }
         // A dropped preload leaves AVFoundation without a next item; rebuild from the core.
         if player.currentItem == nil { rebuild(start: wantsPlayback); return }
@@ -439,18 +475,42 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
            let text = try? core.mediaUrl(songJson: encodeJSON(upcoming[1]), download: false), let url = URL(string: text) {
             player.insert(makeItem(url), after: player.items().last)
         }
-        nowPlaying()
+        updatePlaybackStatus()
         requestRadio()
     }
     func resume() {
         if player.currentItem == nil || player.currentItem?.status == .failed { rebuild(); return }
         try? AVAudioSession.sharedInstance().setActive(true)
         playbackError = ""
-        player.play(); playing = true; wantsPlayback = true; nowPlaying(); requestRadio()
+        playing = true
+        wantsPlayback = true
+        player.play()
+        updatePlaybackStatus()
+        requestRadio()
     }
-    func pause() { savePosition(); player.pause(); playing = false; wantsPlayback = false; nowPlaying() }
+    func pause() {
+        savePosition()
+        player.pause()
+        playing = false
+        wantsPlayback = false
+        resumeAfterRadio = false
+        resumeAfterInterruption = false
+        updatePlaybackStatus()
+    }
     func togglePlayback() { playing ? pause() : resume() }
-    func advance() { let start = playing; let v = command(["op": "next"]); if v["continue"] as? Bool == true { rebuild(start: start) } else { playing = false; resumeAfterRadio = wantsPlayback; requestRadio() } }
+    func advance() {
+        let snapshot = command(["op": "next"])
+        guard !snapshot.isEmpty else { return }
+        if snapshot["continue"] as? Bool == true {
+            rebuild(start: playing)
+        } else {
+            player.pause()
+            playing = false
+            resumeAfterRadio = wantsPlayback
+            updatePlaybackStatus()
+            requestRadio()
+        }
+    }
     /// Past three seconds the core restarts the song instead of going back (it says `restart`).
     func previous() {
         let start = playing
@@ -484,7 +544,8 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         try? core.playbackProgress(epoch: playbackEpoch, songId: id, position: position ?? elapsed, duration: duration ?? self.duration, playing: finished || (playing && player.timeControlStatus == .playing && player.rate > 0))
     }
     func nowPlaying() {
-        var info: [String: Any] = [MPMediaItemPropertyTitle: current, MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed, MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0]
+        let rate = playing && player.timeControlStatus == .playing ? player.rate : 0
+        var info: [String: Any] = [MPMediaItemPropertyTitle: current, MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed, MPNowPlayingInfoPropertyPlaybackRate: rate]
         if let artist = currentSong["artist"] as? String, !artist.isEmpty { info[MPMediaItemPropertyArtist] = artist }
         if let album = currentSong["album"] as? String, !album.isEmpty { info[MPMediaItemPropertyAlbumTitle] = album }
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
@@ -529,14 +590,6 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
 }
 
 extension Music {
-    func setVolume(_ value: Double) {
-        guard let core, value.isFinite else { return }
-        do {
-            try core.setVolume(volume: value)
-            volume = core.volume()
-            player.volume = (decodeJSON(try core.queueCommand(command: "{}"))["gain"] as? NSNumber)?.floatValue ?? Float(volume)
-        } catch { toasts.show("Volume could not be saved.", style: .error) }
-    }
     /// Envelopes can contain pasted cookies: they are sent once and never stored, logged or echoed.
     func manage(_ command: [String: Any]) async -> Bool {
         guard let core else { return false }

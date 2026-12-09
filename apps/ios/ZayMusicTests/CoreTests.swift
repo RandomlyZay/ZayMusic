@@ -43,6 +43,22 @@ final class CoreTests: XCTestCase {
 
 @MainActor
 final class NativePlaybackTests: XCTestCase {
+    func testLaunchVolumeResetKeepsReplayGain() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let core = try NativeCore(server: "https://example.invalid", directory: root.path)
+        try core.setVolume(volume: 0)
+        _ = try core.queueCommand(command: encodeJSON([
+            "op": "set", "songs": [["id": "a", "title": "A", "replayGain": ["trackGain": -6.0]]],
+        ]))
+        let music = Music()
+        music.core = core
+        music.applyModes(decodeJSON(try core.queueCommand(command: "{}")))
+        await music.resetSavedVolume(for: core)
+        XCTAssertEqual(core.volume(), 1)
+        XCTAssertEqual(music.player.volume, Float(pow(10, -6.0 / 20)), accuracy: 0.001)
+    }
+
     func testNativeQueueAutoAdvancesAcrossPreparedItems() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

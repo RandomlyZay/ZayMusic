@@ -1,13 +1,14 @@
 import SwiftUI
 
-/// Let the OS provide the Liquid Glass surface and positioning on iOS 26/27.
-/// Earlier iOS releases retain a native material inset in each navigation stack.
+/// The enable switch keeps the system from reserving an empty accessory.
 struct SystemTabPlayer: ViewModifier {
+    @EnvironmentObject private var music: Music
     let open: () -> Void
+
     @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.tabViewBottomAccessory {
-                MiniPlayer(usesSystemBackground: true, open: open)
+        if #available(iOS 26.1, *) {
+            content.tabViewBottomAccessory(isEnabled: music.hasCurrentSong) {
+                MiniPlayer(open: open).padding(.horizontal, 12)
             }
         } else {
             content
@@ -15,107 +16,158 @@ struct SystemTabPlayer: ViewModifier {
     }
 }
 
+/// The inset keeps the tab stacks mounted while the first song loads and when the queue is cleared.
 struct LegacyPlayerInset: ViewModifier {
+    @EnvironmentObject private var music: Music
     let open: () -> Void
+
     @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.1, *) {
             content
         } else {
-            content.safeAreaInset(edge: .bottom) { MiniPlayer(open: open) }
+            content.safeAreaInset(edge: .bottom, spacing: 0) {
+                if music.hasCurrentSong { LegacyMiniPlayer(open: open) }
+            }
         }
     }
 }
 
-/// Like / Unlike for library songs; previews offer Add to library instead (no likes for previews).
-struct CurrentSongSaveButton: View {
-    @EnvironmentObject var music: Music
-    var size: Font = .title3
-    var body: some View {
-        let song = music.currentSongRow
-        let id = song["id"] as? String ?? ""
-        if id.hasPrefix("yt:") {
-            Button { music.action("acquire", song) } label: {
-                Image(systemName: "plus.circle").font(size).frame(width: 44, height: 44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Add to library")
-            .accessibilityIdentifier("current-acquire")
-        } else if !id.isEmpty {
-            let liked = present(song["starred"])
-            Button { Task { await music.library(liked ? "unsave" : "save", item: song, kind: "songs") } } label: {
-                Image(systemName: liked ? "heart.fill" : "heart").font(size)
-                    .foregroundStyle(liked ? Theme.accent : Color.primary)
-                    .frame(width: 44, height: 44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(liked ? "Remove from Liked Songs" : "Add to Liked Songs")
-            .accessibilityIdentifier("current-like")
-        }
-    }
-}
-
-/// Compact player docked above the tab bar inside each tab's safe area.
-struct MiniPlayer: View {
-    @EnvironmentObject var music: Music
-    var usesSystemBackground = false
+private struct LegacyMiniPlayer: View {
+    @EnvironmentObject private var music: Music
     let open: () -> Void
 
-    @ViewBuilder var body: some View {
-        if usesSystemBackground {
-            controls.padding(.horizontal, 12)
-        } else {
-            controls
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .padding(.horizontal, 8)
-                .padding(.bottom, 6)
+    var body: some View {
+        MiniPlayer(open: open)
+            .simultaneousGesture(DragGesture(minimumDistance: 36).onEnded { value in
+                let x = value.translation.width
+                let y = value.translation.height
+                guard abs(x) >= 56, abs(x) > abs(y) * 2 else { return }
+                if x < 0 { music.advance() } else { music.previous() }
+            })
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.horizontal, 8)
+            .padding(.bottom, 6)
+    }
+}
+
+private struct MiniPlayer: View {
+    let open: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                MiniPlayerTrack(open: open)
+                TrackSkipButton(direction: .previous, font: .title3)
+                PlaybackToggleButton()
+                TrackSkipButton(direction: .next, font: .title3)
+            }
+            .padding(.leading, 8)
+            .padding(.vertical, 3)
+            MiniPlayerProgress()
         }
+    }
+}
+
+private struct MiniPlayerTrack: View {
+    @EnvironmentObject private var music: Music
+    let open: () -> Void
+
+    var body: some View {
+        let artist = music.currentSong["artist"] as? String ?? ""
+        Button(action: open) {
+            HStack(spacing: 8) {
+                ArtworkView(item: music.currentSong, kind: .song, size: 40)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(music.current).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    if !artist.isEmpty {
+                        Text(artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(artist.isEmpty ? music.current : "\(music.current), \(artist)")
+        .accessibilityHint("Opens the player")
+        .accessibilityIdentifier("mini-player")
+    }
+}
+
+private struct MiniPlayerProgress: View {
+    @EnvironmentObject private var music: Music
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            ProgressView(value: music.progressFraction)
+                .tint(.white)
+                .scaleEffect(x: 1, y: 0.5, anchor: .bottom)
+                .padding(.horizontal, 8)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+struct TrackSkipButton: View {
+    enum Direction {
+        case previous, next
     }
 
-    private var controls: some View {
-        HStack(spacing: 10) {
-            Button(action: open) {
-                HStack(spacing: 10) {
-                    ArtworkView(item: music.currentSong, kind: .song, size: 40)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(music.current).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        if !music.playbackError.isEmpty {
-                            Text(music.playbackError).font(.caption).foregroundStyle(.orange).lineLimit(1)
-                        } else if let artist = music.currentSong["artist"] as? String, !artist.isEmpty {
-                            Text(artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
+    @EnvironmentObject private var music: Music
+    let direction: Direction
+    let font: Font
+
+    var body: some View {
+        Button {
+            if direction == .previous { music.previous() } else { music.advance() }
+        } label: {
+            Image(systemName: direction == .previous ? "backward.fill" : "forward.fill")
+                .font(font)
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Now playing: \(music.current)")
-            .accessibilityHint("Opens the player")
-            .accessibilityIdentifier("mini-player")
-            CurrentSongSaveButton()
-            Button {
-                music.playing ? music.pause() : music.resume()
-            } label: {
-                Image(systemName: music.playing ? "pause.fill" : "play.fill").font(.title3).frame(width: 44, height: 44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(music.playing ? "Pause" : "Play")
-            Button { music.advance() } label: {
-                Image(systemName: "forward.fill").font(.title3).frame(width: 44, height: 44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Next track")
         }
-        .padding(.leading, 8)
-        .padding(.vertical, 6)
-        .overlay(alignment: .bottom) {
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
-                ProgressView(value: music.progressFraction)
-                    .tint(.white)
-                    .scaleEffect(x: 1, y: 0.6, anchor: .bottom)
-                    .padding(.horizontal, 10)
-                    .accessibilityHidden(true)
+        .buttonStyle(.plain)
+        .accessibilityLabel(direction == .previous ? "Previous track" : "Next track")
+    }
+}
+
+struct PlaybackToggleButton: View {
+    @EnvironmentObject private var music: Music
+    var fullSize = false
+
+    var body: some View {
+        Button { music.togglePlayback() } label: {
+            if fullSize {
+                symbol
+                    .frame(width: 68, height: 68)
+                    .background(.white, in: Circle())
+                    .contentShape(Rectangle())
+            } else {
+                symbol
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(music.playing ? "Pause" : "Play")
+        .accessibilityValue(music.buffering ? "Buffering" : "")
+    }
+
+    private var symbol: some View {
+        let color: Color = fullSize ? .black : .primary
+        return Group {
+            if music.buffering {
+                ProgressView().tint(color)
+            } else {
+                Image(systemName: music.playing ? "pause.fill" : "play.fill")
+                    .font(fullSize ? .title.weight(.bold) : .title3)
+                    .foregroundStyle(color)
             }
         }
     }
+}
+
+extension Music {
+    var hasCurrentSong: Bool { !(currentSong["id"] as? String ?? "").isEmpty }
 }
