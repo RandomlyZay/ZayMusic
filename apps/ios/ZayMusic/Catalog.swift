@@ -27,7 +27,6 @@ enum CatalogChange {
     private(set) var page: String
     private(set) var query = ""
     let collection: CollectionRef?
-    private let seedQueueFixture: Bool
 
     private weak var music: Music?
     private var observation: AnyCancellable?
@@ -38,16 +37,14 @@ enum CatalogChange {
     private var playlistWrite: Task<Void, Never>?
     private static var seededFixturePages: Set<String> = []
 
-    init(page: String, seedQueueFixture: Bool = false) {
+    init(page: String) {
         self.page = page
         self.title = page
         self.collection = nil
-        self.seedQueueFixture = seedQueueFixture
     }
 
     init(collection: CollectionRef) {
         self.collection = collection
-        self.seedQueueFixture = false
         self.page = "Collection"
         self.title = rowTitle(collection.seed)
         self.context = collection.seed
@@ -150,7 +147,7 @@ enum CatalogChange {
                 return
             }
             guard let core = music.core else { error = "Cannot open local catalog."; return }
-            let needsFixture = music.fixture && (page == "Downloads" || (page == "Queue" && seedQueueFixture))
+            let needsFixture = music.fixture && (page == "Downloads" || page == "Queue")
                 && Self.seededFixturePages.insert(page).inserted
             let ref = collection
             if !loaded && rows.isEmpty && Self.showsSavedCopy(page), !music.fixture {

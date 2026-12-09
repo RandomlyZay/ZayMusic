@@ -20,17 +20,6 @@ final class Screenshots: XCTestCase {
         expectation(for: settled, evaluatedWith: button)
         waitForExpectations(timeout: 10)
     }
-    func openCollectionActions(app: XCUIApplication, menuAction: String? = nil) {
-        let actions = app.buttons["collection-actions"]
-        XCTAssertTrue(actions.waitForExistence(timeout: 10))
-        XCTAssertTrue(actions.isHittable, "Collection actions must expose a hittable toolbar control")
-        actions.tap()
-        if let menuAction {
-            XCTAssertTrue(app.buttons[menuAction].waitForExistence(timeout: 10))
-        } else {
-            XCTAssertTrue(app.navigationBars["Collection actions"].waitForExistence(timeout: 10))
-        }
-    }
     /// The loopback fixture server's richer management data (`--management-fixtures`) is optional;
     /// set TEST_RUNNER_ZAY_MANAGEMENT_FIXTURES=1 when CI starts the server with that flag.
     var managementFixtures: Bool { ProcessInfo.processInfo.environment["ZAY_MANAGEMENT_FIXTURES"] == "1" }
@@ -99,10 +88,9 @@ final class Screenshots: XCTestCase {
         XCTAssertTrue(app.buttons["row-fixture-1"].waitForExistence(timeout: 10), "Back must restore Home's shelves")
 
         select("Library", title: "Your Library", app: app)
-        app.staticTexts["Artists"].tap()
-        XCTAssertTrue(app.navigationBars["Artists"].waitForExistence(timeout: 10))
-        let artist = app.buttons["row-fixture-artist"]
-        XCTAssertTrue(artist.waitForExistence(timeout: 10))
+        // Saved artists are rows in Your Library now: tapping opens them, the row menu removes them.
+        let artist = app.buttons["library-item-fixture-artist"]
+        reveal(artist, app: app)
         artist.tap()
         XCTAssertTrue(app.navigationBars["ZayMusic"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["artist-follow"].waitForExistence(timeout: 10))
@@ -118,16 +106,17 @@ final class Screenshots: XCTestCase {
         XCTAssertTrue(app.navigationBars["Fixture album 1"].waitForExistence(timeout: 10))
         tapBack(to: "ZayMusic", app: app)
         XCTAssertTrue(app.navigationBars["ZayMusic"].waitForExistence(timeout: 10))
-        tapBack(to: "Artists", app: app)
-        XCTAssertTrue(app.navigationBars["Artists"].waitForExistence(timeout: 10))
-        artist.press(forDuration: 1)
+        tapBack(to: "Your Library", app: app)
+        let artistRow = app.buttons["library-item-fixture-artist"]
+        reveal(artistRow, app: app)
+        artistRow.press(forDuration: 1.5)
         XCTAssertTrue(app.buttons["Unfollow"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Add to queue"].exists, "Queues the artist's songs")
         XCTAssertFalse(app.buttons["Add to playlist"].exists, "Only albums and playlists can be added together")
         capture("ArtistMenu", app: app)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).tap()
+        app.buttons["Unfollow"].tap()
 
-        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.buttons["Unfollow"])
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: artistRow)
         waitForExpectations(timeout: 10)
         select("Search", title: "Search", app: app)
         let field = app.textFields["Search or paste a YouTube URL"]
@@ -299,8 +288,7 @@ final class Screenshots: XCTestCase {
         first.tap()
 
         select("Library", title: "Your Library", app: app)
-        app.staticTexts["Artists"].tap()
-        XCTAssertTrue(app.navigationBars["Artists"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["library-item-fixture-album-1"].waitForExistence(timeout: 10))
         openQueueSheet(app: app)
         let actions = app.buttons["queue-actions-fixture-2"]
         XCTAssertTrue(actions.waitForExistence(timeout: 10))
@@ -310,7 +298,7 @@ final class Screenshots: XCTestCase {
         XCTAssertFalse(app.navigationBars["Play queue"].exists)
         XCTAssertFalse(app.buttons["Close player"].exists)
         XCTAssertTrue(app.tabBars.buttons["Library"].isSelected)
-        tapBack(to: "Artists", app: app)
+        tapBack(to: "Your Library", app: app)
         select("Library", title: "Your Library", app: app)
         select("Home", title: "Fixture album 1", app: app)
     }
@@ -350,17 +338,6 @@ final class Screenshots: XCTestCase {
         XCTAssertTrue(app.staticTexts["Fixture song 1"].waitForExistence(timeout: 10))
         capture("Liked", app: app)
         tapBack(to: "Your Library", app: app)
-        app.staticTexts["Queue"].tap()
-        XCTAssertTrue(app.navigationBars["Queue"].waitForExistence(timeout: 10))
-        let priority = app.staticTexts["Fixture song 3"]
-        XCTAssertTrue(priority.waitForExistence(timeout: 10))
-        priority.press(forDuration: 1)
-        XCTAssertTrue(app.buttons["Remove from queue"].waitForExistence(timeout: 10))
-        app.buttons["Remove from queue"].tap()
-        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: priority)
-        waitForExpectations(timeout: 10)
-        capture("Queue", app: app)
-        tapBack(to: "Your Library", app: app)
         app.staticTexts["Downloads"].tap()
         XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 10))
         let offline = app.staticTexts["Offline fixture"]
@@ -372,9 +349,10 @@ final class Screenshots: XCTestCase {
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: offline)
         waitForExpectations(timeout: 10)
         tapBack(to: "Your Library", app: app)
-        app.staticTexts["Playlists"].tap()
-        XCTAssertTrue(app.staticTexts["Fixture playlist"].waitForExistence(timeout: 10))
-        app.staticTexts["Fixture playlist"].tap()
+        // Playlists are rows in Your Library now, so they open straight from the list.
+        let playlistRow = app.buttons["library-item-fixture-playlist"]
+        reveal(playlistRow, app: app)
+        playlistRow.tap()
         XCTAssertTrue(app.navigationBars["Fixture playlist"].waitForExistence(timeout: 10))
         let playlistTrack = app.buttons["row-fixture-2"]
         let playlistActions = app.buttons["collection-actions"]
@@ -418,16 +396,18 @@ final class Screenshots: XCTestCase {
         XCTAssertTrue(app.buttons["Edit order"].waitForExistence(timeout: 10))
         capture("CollectionActions", app: app)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).tap()
-        tapBack(to: "Playlists", app: app)
-        openCollectionActions(app: app)
-        app.buttons["New playlist"].tap()
+        // The toolbar "+" creates a playlist and opens it; the row's menu renames and deletes it.
+        tapBack(to: "Your Library", app: app)
+        app.buttons["library-new-playlist"].tap()
         let nameField = app.alerts.textFields["Playlist name"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 10))
         nameField.typeText("Native mix")
-        app.alerts.buttons["Save"].tap()
+        app.alerts.buttons["Create"].tap()
+        XCTAssertTrue(app.navigationBars["Native mix"].waitForExistence(timeout: 10))
+        tapBack(to: "Your Library", app: app)
         let created = app.staticTexts["Native mix"]
         XCTAssertTrue(created.waitForExistence(timeout: 10))
-        created.press(forDuration: 1)
+        created.press(forDuration: 1.5)
         app.buttons["Rename playlist"].tap()
         let renameField = app.alerts.textFields["Playlist name"]
         XCTAssertTrue(renameField.waitForExistence(timeout: 10))
@@ -437,7 +417,7 @@ final class Screenshots: XCTestCase {
         let renamed = app.staticTexts["Renamed mix"]
         XCTAssertTrue(renamed.waitForExistence(timeout: 10))
         capture("Playlists", app: app)
-        renamed.press(forDuration: 1)
+        renamed.press(forDuration: 1.5)
         app.buttons["Delete playlist"].tap()
         app.buttons["Delete playlist"].tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: renamed)

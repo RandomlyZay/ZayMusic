@@ -1,27 +1,29 @@
 import SwiftUI
 
+/// Browse lists opened from Search ("All albums", "All artists", "Songs", "Genres"). Each one
+/// shows its saved copy first, refreshes behind it, and says plainly when it has nothing.
 struct CatalogListScreen: View {
-    @EnvironmentObject private var music: Music
     @StateObject private var catalog: Catalog
 
     init(page: String) {
-        _catalog = StateObject(wrappedValue: Catalog(page: page, seedQueueFixture: page == "Queue"))
+        _catalog = StateObject(wrappedValue: Catalog(page: page))
     }
 
     var body: some View {
         List {
             CatalogStatusRows(catalog: catalog)
+            if catalog.rows.isEmpty && (catalog.loading || !catalog.loaded) {
+                ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden)
+            }
             CatalogRows(catalog: catalog)
+            if catalog.loaded, !catalog.loading, catalog.error == nil, catalog.rows.isEmpty {
+                CatalogEmptyRow(state: catalogListEmptyState(page: catalog.page))
+            }
         }
         .listStyle(.plain)
         .navigationTitle(catalog.title)
-        .toolbar {
-            if catalog.page == "Playlists" || !catalog.playable.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) { CollectionActionsButton(catalog: catalog) }
-            }
-        }
         .catalogLifecycle(catalog)
-        .overlay { CatalogPlaceholder(catalog: catalog) }
+        .overlay { CatalogPlaceholder(catalog: catalog, showsEmpty: false) }
     }
 }
 
@@ -35,15 +37,7 @@ struct CatalogRows: View {
 
     private var rows: [[String: Any]] { filteredRows ?? catalog.rows }
     private var sections: [CatalogSection] {
-        if catalog.page == "Queue" {
-            let priority = rows.filter { $0["queueLane"] as? String == "priority" }.count
-            let lanes: [[String: Any]] = [
-                ["title": "Next in queue", "start": 0, "count": priority],
-                ["title": "Main queue", "start": priority, "count": rows.count - priority],
-            ]
-            return CatalogSection.make(lanes.filter { ($0["count"] as? Int ?? 0) > 0 }, rowCount: rows.count)
-        }
-        return CatalogSection.make(filteredSections ?? catalog.sections, rowCount: rows.count)
+        CatalogSection.make(filteredSections ?? catalog.sections, rowCount: rows.count)
     }
 
     var body: some View {
@@ -72,9 +66,24 @@ struct CatalogRows: View {
         let trackNumber = onAlbum ? ((item["track"] as? Int).flatMap { $0 > 0 ? $0 : nil } ?? entry.index + 1) : nil
         return AnyView(SongRow(song: item, context: context, selected: selectedIDs.map { $0.contains(id) }, trackNumber: trackNumber) {
             if let toggleSelection { toggleSelection(id) }
-            else if item["queueLane"] != nil { music.jumpToQueueRow(item) }
             else { music.playRows(rows, sections: ranges, at: entry.index, context: catalog.playContext) }
         })
+    }
+}
+
+/// A browse list with nothing to show: one specific sentence instead of "Nothing here yet".
+private struct CatalogEmptyRow: View {
+    let state: ListEmptyState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(state.title).font(.headline)
+            Text(state.message).font(.subheadline).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 8)
+        .listRowSeparator(.hidden)
     }
 }
 
