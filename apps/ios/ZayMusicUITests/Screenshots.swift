@@ -324,11 +324,13 @@ final class Screenshots: XCTestCase {
         let selectedSong = app.staticTexts["playlist-selected-song"]
         XCTAssertTrue(selectedSong.waitForExistence(timeout: 10))
         XCTAssertEqual(selectedSong.label, "Fixture song 4", "The sheet must receive the selected recording on its first presentation")
-        XCTAssertTrue(app.buttons["Fixture playlist"].waitForExistence(timeout: 10))
+        let playlistChoice = app.descendants(matching: .any)["playlist-choice-fixture-playlist"].firstMatch
+        XCTAssertTrue(playlistChoice.waitForExistence(timeout: 10))
         capture("PlaylistPicker", app: app)
-        app.buttons["Fixture playlist"].tap()
-        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.navigationBars["Add to playlist"])
-        waitForExpectations(timeout: 10)
+        reveal(playlistChoice, app: app)
+        playlistChoice.tap()
+        XCTAssertTrue(app.navigationBars["Add to playlist"].exists, "Saving keeps the picker open")
+        app.navigationBars["Add to playlist"].buttons["Done"].tap()
         select("Search", title: "Search", app: app)
         XCTAssertTrue(app.textFields["Search or paste a YouTube URL"].waitForExistence(timeout: 10))
         capture("Search", app: app)
