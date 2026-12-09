@@ -543,6 +543,43 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         return acquisitions[id]
     }
 
+    /// Sends YouTube previews to the server. Each song keeps its own state, so nothing is asked for twice.
+    func acquire(_ rows: [[String: Any]]) {
+        guard let core else {
+            toasts.show("Cannot open local catalog.", style: .error)
+            return
+        }
+        if acquisitionCore !== core {
+            acquisitionCore = core
+            acquisitions = [:]
+        }
+        let previews = rows.filter { isSongRow($0) && ($0["id"] as? String ?? "").hasPrefix("yt:") }
+        guard !previews.isEmpty else {
+            toasts.show("Already on your server", style: .info)
+            return
+        }
+        let songs = previews.compactMap { row -> (id: String, json: String)? in
+            guard let id = row["id"] as? String, acquisitions[id] == nil else { return nil }
+            acquisitions[id] = .adding
+            return (id, encodeJSON(row))
+        }
+        guard !songs.isEmpty else { return }
+        Task {
+            var failed = 0
+            for song in songs {
+                let sent = await Task.detached { (try? core.acquireSong(songJson: song.json)) != nil }.value
+                guard self.core === core else { return }
+                acquisitions[song.id] = sent ? .queued : nil
+                if !sent { failed += 1 }
+            }
+            let count = songs.count == 1 ? "" : "\(songs.count) songs "
+            if failed == 0 { toasts.show(count.isEmpty ? "Adding to your server" : "Adding \(count)to your server", style: .info) }
+            else if songs.count == 1 { toasts.show("Could not add song to your server.", style: .error) }
+            else { toasts.show("\(failed) of \(songs.count) songs could not be added. Try again.", style: .error) }
+            changes.send(.management)
+        }
+    }
+
     func action(_ op: String, _ row: [String: Any]) {
         let id = row["id"] as? String ?? ""
         switch op {
@@ -553,31 +590,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         case "removeDownload":
             removeDownload(row)
         case "acquire":
-            guard isSongRow(row), id.hasPrefix("yt:") else { return }
-            guard let core else {
-                toasts.show("Could not add song to your server.", style: .error)
-                return
-            }
-            if acquisitionCore !== core {
-                acquisitionCore = core
-                acquisitions = [:]
-            }
-            guard acquisitions[id] == nil else { return }
-            acquisitions[id] = .adding
-            let json = encodeJSON(row)
-            Task {
-                do {
-                    _ = try await Task.detached { try core.acquireSong(songJson: json) }.value
-                    guard self.core === core else { return }
-                    acquisitions[id] = .queued
-                    toasts.show("Adding to your server", style: .info)
-                    changes.send(.management)
-                } catch {
-                    guard self.core === core else { return }
-                    acquisitions[id] = nil
-                    toasts.show("Could not add song to your server.", style: .error)
-                }
-            }
+            acquire([row])
         case "playNext", "playLast":
             guard isSongRow(row), !id.isEmpty else { return }
             enqueue([row], last: op == "playLast")

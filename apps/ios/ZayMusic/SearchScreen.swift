@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Lane F: the Search tab. A stock search field, one row of chips, recent searches and
+/// The Search tab: a stock search field, one row of chips, recent searches and
 /// genre tiles when the field is empty, and mixed results the chips narrow without a new
 /// search. Everything the core can answer runs off the main thread through `Catalog`.
 struct SearchScreen: View {
@@ -66,7 +66,7 @@ struct SearchScreen: View {
     private var results: some View {
         SearchResults(catalog: source, chip: linked ? .all : chip, query: text,
                       tapped: recordCurrent, search: search)
-            .id("\(text)|\(linked ? "link" : chip.rawValue)")
+            .id("\(settled)|\(linked ? "link" : chip.rawValue)")
     }
 
     private func start() async {
@@ -344,7 +344,7 @@ private struct SearchResults: View {
     }
 
     private func addAllToPlaylist() {
-        presenter.present(.playlist(PlaylistSelection(songs: tracks)), from: .tab)
+        presenter.present(.playlist(PlaylistSelection(songs: tracks, title: catalog.extra["title"] as? String)), from: .tab)
     }
 
     private func addSelectionToPlaylist() {
@@ -354,7 +354,7 @@ private struct SearchResults: View {
 
     private func addSelectionToServer() {
         guard !selected.isEmpty else { return }
-        music.addPreviewsToServer(selected)
+        music.acquire(selected)
         finishSelecting()
     }
 }
@@ -565,36 +565,6 @@ private struct SearchEmptyState: View {
                                    description: Text("Try another filter."))
         } else {
             ContentUnavailableView.search(text: query)
-        }
-    }
-}
-
-extension Music {
-    /// Sends the chosen YouTube tracks to the server one by one, with one toast for the batch.
-    func addPreviewsToServer(_ songs: [[String: Any]]) {
-        let previews = songs.filter { ($0["id"] as? String)?.hasPrefix("yt:") == true }
-        guard !previews.isEmpty else {
-            toasts.show("These songs are already on your server", style: .info)
-            return
-        }
-        guard let core else {
-            toasts.show("Cannot open local catalog.", style: .error)
-            return
-        }
-        let count = previews.count
-        let payload = previews.map { encodeJSON($0) }
-        toasts.show("Adding \(count) song\(count == 1 ? "" : "s") to your server", style: .info)
-        Task {
-            var failed = 0
-            for json in payload {
-                do { _ = try await Task.detached { try core.acquireSong(songJson: json) }.value }
-                catch { failed += 1 }
-            }
-            changes.send(.management)
-            Task { await checkServerAttention() }
-            if failed > 0 {
-                toasts.show("\(failed) song\(failed == 1 ? "" : "s") could not be added. Try again.", style: .error)
-            }
         }
     }
 }

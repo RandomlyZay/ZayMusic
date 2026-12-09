@@ -34,6 +34,7 @@ enum CatalogChange {
     private var contextsGeneration = 0
     private var refreshAfterLoad = false
     private var deleted = false
+    private var showsPreviousResults = false
     private var playlistWrite: Task<Void, Never>?
     private static var seededFixturePages: Set<String> = []
 
@@ -90,8 +91,12 @@ enum CatalogChange {
         guard self.page != page || self.query != query else { await load(); return }
         self.page = page
         self.query = query
-        rows = []
-        sections = []
+        // Search keeps the last results up until the next ones arrive, so typing never blanks the list.
+        showsPreviousResults = Self.searchPages.contains(page) && !rows.isEmpty
+        if !showsPreviousResults {
+            rows = []
+            sections = []
+        }
         extra = [:]
         offline = false
         loaded = false
@@ -182,6 +187,11 @@ enum CatalogChange {
             if kind == "jobs" { music.refreshAttention() }
         } catch {
             guard generation == request else { return }
+            if showsPreviousResults {
+                showsPreviousResults = false
+                rows = []
+                sections = []
+            }
             // Recent listening is optional on an empty search.
             self.error = emptySearch ? nil : (collection == nil ? "Could not load \(title.lowercased()). Check your connection." : "Could not open this collection. Check your connection.")
         }
@@ -207,6 +217,7 @@ enum CatalogChange {
     }
 
     func apply(_ value: [String: Any], keepRecentContexts: Bool = false) {
+        showsPreviousResults = false
         rows = value["rows"] as? [[String: Any]] ?? []
         kind = value["kind"] as? String ?? "songs"
         title = value["title"] as? String ?? title
