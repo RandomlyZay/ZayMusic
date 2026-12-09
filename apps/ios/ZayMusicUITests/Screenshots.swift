@@ -20,12 +20,16 @@ final class Screenshots: XCTestCase {
         expectation(for: settled, evaluatedWith: button)
         waitForExpectations(timeout: 10)
     }
-    func openCollectionActions(app: XCUIApplication) {
+    func openCollectionActions(app: XCUIApplication, menuAction: String? = nil) {
         let actions = app.navigationBars.buttons["collection-actions"]
         XCTAssertTrue(actions.waitForExistence(timeout: 10))
         XCTAssertTrue(actions.isHittable, "Collection actions must expose a hittable toolbar control")
         actions.tap()
-        XCTAssertTrue(app.navigationBars["Collection actions"].waitForExistence(timeout: 10))
+        if let menuAction {
+            XCTAssertTrue(app.buttons[menuAction].waitForExistence(timeout: 10))
+        } else {
+            XCTAssertTrue(app.navigationBars["Collection actions"].waitForExistence(timeout: 10))
+        }
     }
     /// The loopback fixture server's richer management data (`--management-fixtures`) is optional;
     /// set TEST_RUNNER_ZAY_MANAGEMENT_FIXTURES=1 when CI starts the server with that flag.
@@ -113,8 +117,8 @@ final class Screenshots: XCTestCase {
         XCTAssertTrue(app.navigationBars["Artists"].waitForExistence(timeout: 10))
         artist.press(forDuration: 1)
         XCTAssertTrue(app.buttons["Unfollow"].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons["Download album"].exists, "Artists must not offer per-song downloads")
-        XCTAssertFalse(app.buttons["Add to queue"].exists, "Artist rows are not songs")
+        XCTAssertTrue(app.buttons["Add to queue"].exists, "Queues the artist's songs")
+        XCTAssertFalse(app.buttons["Add to playlist"].exists, "Only albums and playlists can be added together")
         capture("ArtistMenu", app: app)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).tap()
 
@@ -264,7 +268,7 @@ final class Screenshots: XCTestCase {
         XCTAssertTrue(next.waitForExistence(timeout: 10), "The album's next song is queued")
         capture("QueueSheet", app: app)
         app.buttons["queue-actions-fixture-2"].tap()
-        XCTAssertTrue(app.buttons["Move down"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Remove from queue"].waitForExistence(timeout: 10))
         app.buttons["Remove from queue"].tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: next)
         waitForExpectations(timeout: 10)
@@ -313,10 +317,9 @@ final class Screenshots: XCTestCase {
         select("Home", title: "Home", app: app)
         XCTAssertTrue(app.staticTexts["Fixture song 1"].waitForExistence(timeout: 10))
         capture("Home", app: app)
-        // Target the row that owns the context menu, rather than its text child.
-        let songForPlaylist = app.buttons["row-fixture-4"]
+        let songForPlaylist = app.buttons["song-actions-fixture-4"]
         reveal(songForPlaylist, app: app)
-        songForPlaylist.press(forDuration: 1.5)
+        songForPlaylist.tap()
         let addToPlaylist = app.buttons["Add to playlist"]
         XCTAssertTrue(addToPlaylist.waitForExistence(timeout: 10))
         addToPlaylist.tap()
@@ -345,7 +348,7 @@ final class Screenshots: XCTestCase {
         let priority = app.staticTexts["Fixture song 3"]
         XCTAssertTrue(priority.waitForExistence(timeout: 10))
         priority.press(forDuration: 1)
-        XCTAssertTrue(app.buttons["Move down"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Remove from queue"].waitForExistence(timeout: 10))
         app.buttons["Remove from queue"].tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: priority)
         waitForExpectations(timeout: 10)
@@ -369,11 +372,7 @@ final class Screenshots: XCTestCase {
         let playlistTrack = app.buttons["row-fixture-2"]
         XCTAssertTrue(playlistTrack.waitForExistence(timeout: 10))
         playlistTrack.press(forDuration: 1)
-        app.buttons["Move up in playlist"].tap()
-        expectation(for: NSPredicate(format: "value == %@", "Playlist position 1"), evaluatedWith: playlistTrack)
-        waitForExpectations(timeout: 10)
-        playlistTrack.press(forDuration: 1)
-        app.buttons["Remove from playlist"].tap()
+        app.buttons["Remove from this playlist"].tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: playlistTrack)
         waitForExpectations(timeout: 10)
         capture("PlaylistTracks", app: app)
@@ -384,10 +383,11 @@ final class Screenshots: XCTestCase {
         select("Library", title: "Fixture playlist", app: app)
         XCTAssertTrue(app.buttons["row-fixture-4"].waitForExistence(timeout: 10), "Returning to Library must preserve its edited playlist")
         capture("PlaylistRestored", app: app)
-        openCollectionActions(app: app)
+        openCollectionActions(app: app, menuAction: "Rename playlist")
         capture("CollectionActions", app: app)
-        app.buttons["All playlists"].tap()
-        XCTAssertTrue(app.navigationBars["Playlists"].waitForExistence(timeout: 10))
+        app.buttons["Rename playlist"].tap()
+        app.alerts.buttons["Cancel"].tap()
+        tapBack(to: "Playlists", app: app)
         openCollectionActions(app: app)
         app.buttons["New playlist"].tap()
         let nameField = app.alerts.textFields["Playlist name"]

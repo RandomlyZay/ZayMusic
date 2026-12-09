@@ -68,7 +68,7 @@ final class LogicTests: XCTestCase {
         XCTAssertTrue(isOfflineError(offline))
         XCTAssertFalse(isOfflineError(NSError(domain: NSURLErrorDomain, code: NSURLErrorBadServerResponse)))
         XCTAssertTrue(playbackFailureMessage(offline, preview: false, local: false).contains("isn't downloaded"))
-        XCTAssertTrue(playbackFailureMessage(nil, preview: true, local: false).contains("preview"))
+        XCTAssertTrue(playbackFailureMessage(nil, preview: true, local: false).contains("add the song to your server"))
         XCTAssertTrue(playbackFailureMessage(offline, preview: false, local: true).contains("downloaded file"))
     }
     func testManagementAndNavigationHelpers() {

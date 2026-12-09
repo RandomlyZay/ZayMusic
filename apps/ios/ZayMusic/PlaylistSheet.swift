@@ -37,7 +37,7 @@ struct PlaylistPickerSheet: View {
                     }
                 }
                 if selection.album != nil {
-                    Text("The album is added to your library, then its songs join the playlist as they finish downloading.")
+                    Text("The album is added to your server. Its songs join the playlist as they finish downloading.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Create playlist") {

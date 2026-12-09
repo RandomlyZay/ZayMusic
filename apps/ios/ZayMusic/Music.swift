@@ -23,6 +23,9 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     /// The collection the queue was started from; empty for search results and shelves.
     @Published var playContext: [String: Any] = [:]
     @Published var storageBytes: UInt64 = 0
+    enum AcquisitionState { case adding, queued }
+    @Published private var acquisitions: [String: AcquisitionState] = [:]
+    private weak var acquisitionCore: NativeCore?
     let changes = PassthroughSubject<CatalogChange, Never>()
     let toasts: Toasts
     let downloadStates = DownloadStates()
@@ -496,6 +499,11 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         toasts.show(message, style: .error)
     }
 
+    func acquisitionState(for song: [String: Any]) -> AcquisitionState? {
+        guard acquisitionCore === core, let id = song["id"] as? String else { return nil }
+        return acquisitions[id]
+    }
+
     func action(_ op: String, _ row: [String: Any]) {
         let id = row["id"] as? String ?? ""
         switch op {
@@ -511,14 +519,30 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
                 } catch { toasts.show("Download could not be updated.", style: .error) }
             }
         case "acquire":
-            guard let core, isSongRow(row), id.hasPrefix("yt:") else { return }
+            guard isSongRow(row), id.hasPrefix("yt:") else { return }
+            guard let core else {
+                toasts.show("Could not add song to your server.", style: .error)
+                return
+            }
+            if acquisitionCore !== core {
+                acquisitionCore = core
+                acquisitions = [:]
+            }
+            guard acquisitions[id] == nil else { return }
+            acquisitions[id] = .adding
             let json = encodeJSON(row)
             Task {
                 do {
                     _ = try await Task.detached { try core.acquireSong(songJson: json) }.value
-                    toasts.show("Adding to your library. See Jobs for progress.", style: .info)
+                    guard self.core === core else { return }
+                    acquisitions[id] = .queued
+                    toasts.show("Adding to your server", style: .info)
                     changes.send(.management)
-                } catch { toasts.show("Could not add song to your library.", style: .error) }
+                } catch {
+                    guard self.core === core else { return }
+                    acquisitions[id] = nil
+                    toasts.show("Could not add song to your server.", style: .error)
+                }
             }
         case "playNext", "playLast":
             guard isSongRow(row), !id.isEmpty else { return }
@@ -592,6 +616,7 @@ extension Music {
             switch op {
             case "deleteSong": toasts.show("Song could not be deleted. Check the connection and retry.", style: .error)
             case "editTags": toasts.show("Tags could not be saved. Check the connection and retry.", style: .error)
+            case "acquireAlbum": toasts.show("Could not add album to your server.", style: .error)
             default: toasts.show("Library could not be updated. Check the connection and retry.", style: .error)
             }
             return false
@@ -608,7 +633,7 @@ extension Music {
         case ("acquireAlbum", _):
             let queued = result["queued"] as? Int ?? 0
             let failed = result["failed"] as? Int ?? 0
-            return failed > 0 ? "\(queued) songs queued, \(failed) failed. Open Jobs to retry." : "Album saved. \(queued) songs queued for your library."
+            return failed > 0 ? "\(queued) songs queued, \(failed) failed. Open Jobs to retry." : "Adding to your server"
         case ("deleteSong", _): return "Deleted from server"
         case ("editTags", _): return "Tags updated"
         default: return "Library updated"

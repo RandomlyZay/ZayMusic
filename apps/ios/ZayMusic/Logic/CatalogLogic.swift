@@ -120,7 +120,7 @@ func playbackFailureMessage(_ error: Error?, preview: Bool, local: Bool) -> Stri
     if isOfflineError(error) {
         return preview ? "Previews need a connection to your server." : "This song isn't downloaded. Connect to your server, or download it to play offline."
     }
-    return preview ? "This preview couldn't be played. Try again, or add the song to your library." : "This song couldn't be played. Check the connection and try again."
+    return preview ? "This preview couldn't be played. Try again, or add the song to your server." : "This song couldn't be played. Check the connection and try again."
 }
 
 /// The library album or artist a song belongs to, as a row `openCollection` accepts. Previews have none.

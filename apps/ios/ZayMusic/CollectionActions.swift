@@ -3,9 +3,27 @@ import SwiftUI
 struct CollectionActionsButton: View {
     @State private var showing = false
     @State private var actionAfterDismissal: (() -> Void)?
-    let catalog: Catalog
+    @ObservedObject var catalog: Catalog
 
     var body: some View {
+        if let collection = catalog.collection {
+            collectionMenu(item: catalog.context, kind: collection.kind)
+        } else if catalog.page == "Liked Songs" {
+            collectionMenu(item: catalog.playContext, kind: "liked")
+        } else {
+            legacyActions
+        }
+    }
+
+    private func collectionMenu(item: [String: Any], kind: String) -> some View {
+        Menu {
+            CollectionMenu(item: item, kind: kind, page: catalog.page, songs: kind == "artists" || !catalog.loaded ? nil : catalog.playable)
+        } label: { RowMenuLabel() }
+        .accessibilityLabel("Collection actions")
+        .accessibilityIdentifier("collection-actions")
+    }
+
+    private var legacyActions: some View {
         Button { showing = true } label: {
             Image(systemName: "ellipsis").foregroundStyle(.primary).frame(width: 44, height: 44)
         }
@@ -27,7 +45,6 @@ struct CollectionActionsButton: View {
 
 private struct CollectionActionsSheet: View {
     @EnvironmentObject private var music: Music
-    @EnvironmentObject private var router: Router
     @EnvironmentObject private var presenter: Presenter
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var catalog: Catalog
@@ -38,15 +55,6 @@ private struct CollectionActionsSheet: View {
             List {
                 if catalog.page == "Playlists" {
                     Button { choose { presenter.editPlaylist(from: .tab) } } label: { Label("New playlist", systemImage: "plus") }
-                }
-                if let collection = catalog.collection, collection.kind == "playlists" {
-                    Button { choose { router.open(.page("Playlists")) } } label: { Label("All playlists", systemImage: "music.note.list") }
-                    Button { choose { presenter.editPlaylist(id: collection.id, name: catalog.title, from: .tab) } } label: {
-                        Label("Rename playlist", systemImage: "pencil")
-                    }
-                    Button(role: .destructive) { choose { presenter.confirm(.deletePlaylist(collection.id), from: .tab) } } label: {
-                        Label("Delete playlist", systemImage: "trash")
-                    }
                 }
                 Button { choose { music.downloadSongs(catalog.downloadable) } } label: { Label("Download all", systemImage: "arrow.down.circle") }
                     .disabled(catalog.downloadable.isEmpty)

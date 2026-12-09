@@ -26,7 +26,7 @@ struct LegacyPlayerInset: ViewModifier {
     }
 }
 
-/// Like / Unlike for library songs; previews offer Add to library instead (no likes for previews).
+/// Saves server songs to Liked Songs or adds previews to the server.
 struct CurrentSongSaveButton: View {
     @EnvironmentObject var music: Music
     var size: Font = .title3
@@ -34,12 +34,8 @@ struct CurrentSongSaveButton: View {
         let song = music.currentSongRow
         let id = song["id"] as? String ?? ""
         if id.hasPrefix("yt:") {
-            Button { music.action("acquire", song) } label: {
-                Image(systemName: "plus.circle").font(size).frame(width: 44, height: 44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Add to library")
-            .accessibilityIdentifier("current-acquire")
+            PreviewAddButton(song: song, size: size)
+                .accessibilityIdentifier("current-acquire")
         } else if !id.isEmpty {
             let liked = present(song["starred"])
             Button { Task { await music.library(liked ? "unsave" : "save", item: song, kind: "songs") } } label: {
@@ -48,7 +44,7 @@ struct CurrentSongSaveButton: View {
                     .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(liked ? "Remove from Liked Songs" : "Add to Liked Songs")
+            .accessibilityLabel(liked ? "Unlike" : "Like")
             .accessibilityIdentifier("current-like")
         }
     }

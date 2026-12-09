@@ -66,8 +66,11 @@ struct CatalogRows: View {
             return AnyView(CollectionRow(item: item, kind: kind, page: catalog.page))
         }
         let id = entry.id.item
-        let context = SongMenu.Context(page: catalog.page, playlistCount: catalog.collection?.kind == "playlists" ? rows.count : nil)
-        return AnyView(SongRow(song: item, context: context, selected: selectedIDs.map { $0.contains(id) }) {
+        let source = catalog.collection
+        let context = SongMenu.Context(page: catalog.page, playlistCount: source?.kind == "playlists" ? rows.count : nil, collection: source)
+        let onAlbum = source?.kind == "albums" || source?.kind == "newAlbums"
+        let trackNumber = onAlbum ? ((item["track"] as? Int).flatMap { $0 > 0 ? $0 : nil } ?? entry.index + 1) : nil
+        return AnyView(SongRow(song: item, context: context, selected: selectedIDs.map { $0.contains(id) }, trackNumber: trackNumber) {
             if let toggleSelection { toggleSelection(id) }
             else if item["queueLane"] != nil { music.jumpToQueueRow(item) }
             else { music.playRows(rows, sections: ranges, at: entry.index, context: catalog.playContext) }

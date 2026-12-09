@@ -77,18 +77,22 @@ extension Music {
     }
 
     /// `last` puts the songs at the end of "Next in queue", which is what "Add to queue" means everywhere.
-    func enqueue(_ songs: [[String: Any]], last: Bool) {
+    func enqueue(_ songs: [[String: Any]], last: Bool, showCount: Bool = false) {
         let songs = playableRows(songs)
         guard !songs.isEmpty else { toasts.show("Nothing to add", style: .info); return }
         guard !command(["op": last ? "playLast" : "playNext", "songs": songs]).isEmpty else { return }
-        let count = songs.count == 1 ? "" : "\(songs.count) songs "
-        toasts.show(last ? (count.isEmpty ? "Added to queue" : "\(count)added to queue") : (count.isEmpty ? "Playing next" : "\(count)playing next"), style: .success)
+        if showCount || songs.count > 1 {
+            let count = "\(songs.count) song\(songs.count == 1 ? "" : "s")"
+            toasts.show(last ? "\(count) added to queue" : "\(count) playing next", style: .success)
+        } else {
+            toasts.show(last ? "Added to queue" : "Playing next", style: .success)
+        }
     }
 
     func enqueueCollection(_ kind: String, row: [String: Any], last: Bool) {
         guard let id = row["id"] as? String, !id.isEmpty else { return }
         Task {
-            do { enqueue(try await collectionSongs(kind, id: id), last: last) }
+            do { enqueue(try await collectionSongs(kind, id: id), last: last, showCount: true) }
             catch { toasts.show("Could not load \(rowTitle(row)). Check the connection and retry.", style: .error) }
         }
     }

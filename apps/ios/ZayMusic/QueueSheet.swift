@@ -69,13 +69,13 @@ struct NativeQueueSheet: View {
         if !entries.isEmpty {
             Section(title) {
                 ForEach(CatalogRow.entries(entries, kind: "songs")) { item in
-                    AnyView(entry(item.value, first: item.index == 0, last: item.index == entries.count - 1))
+                    AnyView(entry(item.value))
                 }
             }
         }
     }
 
-    func entry(_ row: [String: Any], first: Bool, last: Bool) -> some View {
+    func entry(_ row: [String: Any]) -> some View {
         let id = row["id"] as? String ?? "unknown"
         return HStack(spacing: 12) {
             Button { jump(row) } label: {
@@ -92,7 +92,6 @@ struct NativeQueueSheet: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("queue-row-\(id)")
             Menu {
-                QueueRowActions(song: row, first: first, last: last)
                 SongMenu(song: row)
             } label: {
                 Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())

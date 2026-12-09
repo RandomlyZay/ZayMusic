@@ -26,7 +26,7 @@ struct CollectionScreen: View {
         .navigationTitle(catalog.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if catalog.collection?.kind == "playlists" || !catalog.playable.isEmpty {
+            if catalog.collection != nil || catalog.page == "Liked Songs" {
                 ToolbarItem(placement: .topBarTrailing) { CollectionActionsButton(catalog: catalog) }
             }
         }
@@ -96,7 +96,7 @@ private struct CollectionHero: View {
                 }
                 if source == "newAlbums" {
                     Button { Task { await music.library("acquireAlbum", item: context, kind: "newAlbums") } } label: {
-                        Label("Add to library", systemImage: "plus.circle")
+                        Label("Add to server", systemImage: "plus.circle")
                     }
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
