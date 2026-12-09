@@ -9,6 +9,8 @@ enum CatalogChange {
     case queue
     case recentContexts
     case management
+    /// Another server replaced this one: every row, id and cached page belongs to the old server.
+    case server
 }
 
 @MainActor final class Catalog: ObservableObject {
@@ -177,6 +179,10 @@ enum CatalogChange {
     }
 
     private func catalogChanged(_ change: CatalogChange) {
+        if case .server = change {
+            serverChanged()
+            return
+        }
         if case .playlists(let id, true) = change, collection?.kind == "playlists", collection?.id == id {
             deleted = true
             generation += 1
@@ -195,6 +201,19 @@ enum CatalogChange {
         guard concerns(change), loaded || loading else { return }
         if loading { refreshAfterLoad = true }
         else { Task { [weak self] in await self?.refresh() } }
+    }
+
+    /// A new server invalidates every row on the page, so it is cleared before the fresh read.
+    /// The saved copy is not shown: it belongs to the server that was replaced.
+    private func serverChanged() {
+        generation += 1
+        rows = []
+        sections = []
+        extra = [:]
+        offline = false
+        error = nil
+        loaded = false
+        if loading { refreshAfterLoad = true } else { Task { [weak self] in await self?.read() } }
     }
 
     nonisolated private static func fixtureSongs() -> [[String: Any]] {
@@ -236,6 +255,8 @@ enum CatalogChange {
             return page == "Recent Collections" || (page == "Library" && decodeJSON(query)["sort"] as? String == "recent")
         case .management:
             return Self.managementPages.contains(page)
+        case .server:
+            return true
         }
     }
 }

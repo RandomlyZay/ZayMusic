@@ -20,6 +20,8 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     @Published var playbackError = ""
     @Published var radioError = ""
     @Published var attentionCount = 0
+    /// The Settings connection row's one line. Read on appear and on pull to refresh, never polled.
+    @Published var serverStatus = ConnectionStatus()
     /// The collection the queue was started from; empty for search results and shelves.
     @Published var playContext: [String: Any] = [:]
     @Published var storageBytes: UInt64 = 0
@@ -270,6 +272,8 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         radioTask = Task {
             let extended = await Task.detached { (try? core.ensureRadio()) ?? false }.value
             self.radioTask = nil
+            // A server switch during the request leaves this answering for the old server.
+            guard self.core === core else { return }
             // Surface the core's radio error (or clear it) without changing the queue.
             self.applyModes(decodeJSON((try? core.queueCommand(command: "{}")) ?? "{}"))
             guard self.wantsPlayback else { return }

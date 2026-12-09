@@ -21,6 +21,7 @@ enum Route: Hashable {
     case imports
     case youtubePlaylists
     case connection
+    case connectionAdvanced
 }
 
 struct CollectionRef: Hashable {
@@ -88,6 +89,27 @@ struct CollectionRef: Hashable {
             }
         }
     }
+
+    /// Another server owns every id, page and download the tabs hold. Screens above Settings and
+    /// the other tabs close; the tab the person is on keeps the connection page it is looking at.
+    func serverChanged() {
+        for tab in AppTab.allCases where tab != self.tab {
+            path(for: tab).wrappedValue.removeAll()
+        }
+        let current = path(for: self.tab)
+        var routes = current.wrappedValue
+        if let index = routes.lastIndex(where: { route in
+            switch route {
+            case .settings, .connection, .connectionAdvanced: return true
+            default: return false
+            }
+        }) {
+            routes.removeSubrange(routes.index(after: index)...)
+        } else {
+            routes.removeAll()
+        }
+        current.wrappedValue = routes
+    }
 }
 
 @MainActor func routeDestination(_ route: Route) -> AnyView {
@@ -101,6 +123,7 @@ struct CollectionRef: Hashable {
     case .imports: return AnyView(JobsScreen(page: "Imports"))
     case .youtubePlaylists: return AnyView(JobsScreen(page: "YouTube Playlists"))
     case .connection: return AnyView(ConnectionScreen())
+    case .connectionAdvanced: return AnyView(ConnectionAdvancedScreen())
     }
 }
 

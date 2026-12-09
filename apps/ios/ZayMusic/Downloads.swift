@@ -8,12 +8,14 @@ extension Notification.Name { static let nativeDownloadsChanged = Notification.N
 
 final class NativeEnvironment {
     static let shared = NativeEnvironment()
-    let core: NativeCore?
-    let downloads: BackgroundDownloads?
+    /// The live session. Switching servers replaces both together, so the app delegate and Music
+    /// never read different cores.
+    var core: NativeCore?
+    var downloads: BackgroundDownloads?
     private init() {
-        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("ZayMusic")
         let server = nativeFixtureMode() ? (ProcessInfo.processInfo.environment["ZAY_FIXTURE_SERVER"] ?? "https://example.invalid") : configuredServer()
-        core = try? NativeCore(server: server, directory: directory.path)
+        // Each server owns its own directory; the one in use today keeps the existing directory.
+        core = try? NativeCore(server: server, directory: nativeServerDirectory(for: server).path)
         downloads = core.map { BackgroundDownloads(core: $0) }
     }
 }
@@ -43,6 +45,9 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     // Accessed on the commands queue. Jobs wait for restore before using new tickets.
     private var restored = false
     private var waiting: [() -> Void] = []
+    /// Set while the session is being closed for a server switch; new work must not start then.
+    private var closing = false
+    private var invalidated: (() -> Void)?
     lazy var session: URLSession = {
         let configuration = URLSessionConfiguration.background(withIdentifier: "io.zaymusic.downloads")
         configuration.httpMaximumConnectionsPerHost = 2
@@ -81,6 +86,34 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         }
     }
 
+    /// Closes this session for good, so its identifier can be reused for another server. Tasks
+    /// still running belong to the server being left, so they are cancelled and not marked failed.
+    func shutdown() async {
+        beginClosing()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            storeInvalidated { continuation.resume() }
+            session.invalidateAndCancel()
+        }
+    }
+
+    private func beginClosing() {
+        lock.lock()
+        closing = true
+        lock.unlock()
+    }
+
+    private func storeInvalidated(_ done: @escaping () -> Void) {
+        lock.lock()
+        invalidated = done
+        lock.unlock()
+    }
+
+    private var isClosing: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return closing
+    }
+
     func enqueueMany(_ songs: [[String: Any]]) async -> (started: Int, failed: Int) {
         await withCheckedContinuation { continuation in
             whenRestored {
@@ -97,6 +130,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     }
 
     private func enqueue(_ song: [String: Any]) throws -> Bool {
+        guard !isClosing else { throw CocoaError(.fileNoSuchFile) }
         let plan = decodeJSON(try core.queueDownload(songJson: encodeJSON(song)))
         if plan["ready"] as? Bool == true || plan["state"] as? String == "downloading" { return false }
         guard let text = plan["url"] as? String, let url = URL(string: text),
@@ -136,6 +170,10 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     private func updateDownloads(_ update: @escaping () throws -> Void) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             whenRestored {
+                guard !self.isClosing else {
+                    continuation.resume(throwing: CocoaError(.fileNoSuchFile))
+                    return
+                }
                 let result = Result { try update() }
                 // Only cancel obsolete tickets. A retry can create a new active task before this callback.
                 self.session.getAllTasks { tasks in
@@ -170,11 +208,20 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard error != nil else { return }
+        // A server switch cancels its own tasks; that is not a failed download.
+        guard !isClosing else { return }
         let value = decodeJSON(task.taskDescription ?? "{}")
         if let id = value["id"] as? String, let ticket = value["ticket"] as? UInt64 {
             try? core.failDownload(id: id, ticket: ticket, reason: "transport")
         }
         changed()
+    }
+    func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
+        lock.lock()
+        let done = invalidated
+        invalidated = nil
+        lock.unlock()
+        done?()
     }
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         if let identifier = session.configuration.identifier { BackgroundSessionEvents.shared.complete(identifier) }

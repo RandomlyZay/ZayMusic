@@ -21,6 +21,9 @@ import Foundation
     }
 
     func mark(_ song: [String: Any]) -> DownloadMark? { (song["id"] as? String).flatMap { marks[$0] } }
+
+    /// Another server's marks never belong to the new one, so they are dropped before it loads.
+    func reset() { marks = [:] }
 }
 
 /// The core calls this on whichever thread made the change. Bursts reach the main actor as one event.
