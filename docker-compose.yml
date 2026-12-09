@@ -68,6 +68,9 @@ services:
     # Allow the CDP shutdown hook to flush the profile before stopping.
     init: true
     stop_grace_period: 30s
+    # Chromium has grown past 10 GB when left running; restart it instead.
+    mem_limit: 2g
+    memswap_limit: 2g
     volumes:
       - ${BROWSER_DATA_DIR:-./browser/data}:/data:z
     ports:
