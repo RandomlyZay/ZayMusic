@@ -17,7 +17,7 @@ See [PLAN.md](./PLAN.md) for the full architecture and constraints.
 - **crates/zay-gateway** — Rust (axum) API gateway on `127.0.0.1:3847`. Proxies OpenSubsonic (`/rest/*`) and ZayFetch (`/api/fetch/*`), injecting Navidrome token auth and the ZayFetch token server-side; streams media (Range/HEAD) without buffering. Also `/healthz` and `/api/native/config`.
 - **crates/zay-core** — shared native Rust/UniFFI queue, discovery, catalog and offline storage.
 - **apps/linux** — Relm4/GTK4 desktop client with GStreamer and MPRIS.
-- **apps/ios** — SwiftUI client with AVQueuePlayer; unsigned IPA builds on GitHub macOS runners.
+- **apps/ios** — SwiftUI client with AVQueuePlayer; the unsigned IPA is built on Linux by `scripts/native-ios-linux.py`.
 - **services/zayfetch** — Python FastAPI acquisition service (yt-dlp, tagging, ReplayGain, job queue).
 - **navidrome** — library scan, tags, cover art, streaming, playlists, stars (official image).
 

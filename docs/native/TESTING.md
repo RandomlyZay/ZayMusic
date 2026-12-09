@@ -6,38 +6,25 @@ simulator evidence from checks that need the owner's iPhone or mypc hardware.
 
 ## iPhone
 
-The latest verified IPA is **98ab134**, built from this branch's full native batch:
-https://devbox.tailfc5dc.ts.net:8445/native-downloads/ZayMusic-98ab134.ipa
+The IPA is built on Linux: `python3 scripts/native-ios-linux.py ipa` writes
+`build/ZayMusic-unsigned.ipa`. Builds are published as
+https://devbox.tailfc5dc.ts.net:8445/native-downloads/ZayMusic-COMMIT.ipa
 
-Enable Tailscale, download the file, then share/import the `.ipa` into LiveContainer.
-Select ZayMusic and launch it inside LiveContainer. This direct attachment preserves
-the filename and avoids extracting GitHub's outer artifact ZIP on iPhone. No Apple
-developer account, extensions, Live Activities or CarPlay are required.
+Enable Tailscale, open the link, then share/import the `.ipa` into LiveContainer.
+Select ZayMusic and launch it inside LiveContainer. No Apple developer account,
+extensions, Live Activities or CarPlay are required.
 
-For development testing, set Settings → Server to
-`https://devbox.tailfc5dc.ts.net:8445` and restart ZayMusic inside LiveContainer.
+The build fails unless the app links the iOS 26 or newer SDK (the system glass design
+depends on it), keeps iOS 17 as its minimum, declares background audio and is unsigned.
 
-It was verified by macOS run 40991220776 at 98ab134, before the repository's history
-was squashed; the identical tree is this repository's initial commit. Earlier runs,
-PR #4 and its reviews are kept in the owner's private archive repository.
-It built with Xcode 26.6 and the iOS 26.5 SDK. iOS 17 is the minimum supported OS,
-separate from SDK linkage; iOS 26/27 uses the system glass tab accessory and controls.
-All 18 unit tests and 4 UI tests passed (main screens, collection navigation/search,
-management screens, queue sheet). The IPA's CRC, arm64 device executable, background
-audio mode, absence of signing and native-design metadata were checked. Its direct
-HTTPS download matches SHA-256
-`5db619333cd756e03dfa0e788c1fbe80a736bfd5cbf983bfa836fffd6ff64c1a`.
-
-The artifact names are `ZayMusic-unsigned-ipa` and `native-simulator-screenshots`.
-All 26 exported captures were reviewed: Home, Search (results, Albums filter), Library,
-Liked Songs, album/artist collections and menus, playlists (tracks, picker, actions,
-restoration), Queue and queue sheet, Now Playing, Downloads, Settings (YouTube,
-rejected credential URL), Jobs, Imports, import details and YouTube Playlists. The
-Library tab shows the failure badge from launch. Local files are under
-`build/ci-98ab134/`; the IPA is retained in `~/.local/share/zaymusic-builds/` on devbox.
-Earlier downloads (e6c510e, 9bf7f84) remain published for comparison.
+There is no iPhone simulator on Linux, so layout, gestures, audio, background behavior
+and everything under "Prioritized device checklist" can only be proven on the iPhone.
+The last simulator run was macOS run 40991220776 at 98ab134: 18 unit and 4 UI tests
+passed and 26 captures were reviewed. Screens have changed since.
 
 ## Linux
+
+The Linux client is paused; see AGENTS.md. This section describes its last release.
 
 The binary, desktop entry and icon are installed on mypc in the user prefix.
 Launch **ZayMusic Native Preview** from the application menu; restart after an update.
@@ -73,43 +60,33 @@ belong in native settings or test command lines.
 8. On iOS 27 check the glass tabs, mini-player touch targets, collection sheets and
    Now Playing at the phone's display/text sizes.
 
-## Local validation and macOS budget
+## Local validation
 
-**All Linux validation runs on devbox. GitHub Actions runs macOS checks on PRs.**
-Opening or updating a PR builds the IPA and runs simulator tests, attaching the
-checks to that PR so its watcher can track them. Branch pushes without a PR do
-not start a runner. The repository is public,
-so standard macOS runners no longer use the private-minutes quota; still batch
-Apple changes. No paid plan or spending limit was changed. Before pushing changes for an Apple build, run:
+Every check runs locally. Nothing starts a GitHub runner, and no PR is needed.
 
 ```sh
-./scripts/native-local-checks.sh all
+./scripts/native-local-checks.sh
 ```
 
-Scopes `native`, `gateway` and `services` run only the affected checks. Native
-covers Rust, Swift/UniFFI, platform checks, silent offline playback/gain, playlist
-editing and management/queue UI. Gateway covers mock upstream tests and a
-container fixture smoke. Services runs the Python container tests. All fixture
-checks use fake credentials. There is no web or Node build.
+Scopes `ios`, `gateway` and `services` run part of it:
 
-For live dev-only checks, separately run `./scripts/native-linux-smoke.sh` and
+- `ios`: the Rust core's tests, the generated Swift bridge and the app's Foundation-only
+  logic on Linux, then the whole app and both test bundles compiled against the real iOS
+  SDK, then the IPA with its linkage and metadata checks.
+- `gateway`: gateway tests and Clippy, the container build and a fixture smoke test.
+- `services`: the Python tests inside the ZayFetch container.
+
+Docker or Podman works. All fixtures use fake credentials. The iPhone build needs a
+swift.org toolchain at least as new as the SDK, an Apple SDK unpacked by
+[xtool](https://github.com/xtool-org/xtool) (`xtool sdk install Xcode.xip`; no Apple
+sign-in), Rust's `aarch64-apple-ios` target, clang, zip and PyYAML.
+
+For live dev-only checks, separately run
 `ZAY_SERVER=https://devbox.tailfc5dc.ts.net:8445 cargo run -p zay-core --example playlist_smoke`.
-The latter cleans up only its temporary playlist; neither check logs account IDs.
+It cleans up its temporary playlist and logs no account IDs.
 
-For an IPA build outside a PR, dispatch the manual workflow:
-
-```sh
-gh workflow run native.yml --ref main
-```
-
-No dispatch is performed by the local checks or install scripts. The macOS workflow
-keeps Rust/SPM/DerivedData caches, cancels superseded builds, uploads the unsigned
-IPA for 14 days and screenshot/test-result artifacts for 7 days. New commits cancel
-superseded builds for the same PR; separate PRs do not cancel each other. Once green, download
-both artifacts, inspect the IPA and screenshots, and publish the direct attachment.
-
-Historical web-era runs (e6c510e and earlier) also ran web/browser tests; those
-suites were retired with the web client.
+The simulator tests still exist for `.github/workflows/native.yml`, a manual backup that
+only the owner starts.
 
 ## Current evidence and known risks
 

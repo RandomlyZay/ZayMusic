@@ -1,12 +1,29 @@
 # Agent instructions
 
-## Pull requests and validation
+## Builds and validation are local
 
-Use pull requests exclusively for iOS builds and their validation. Attach Apple
-build and simulator checks to the iOS PR so its watcher receives check results.
-All other work, including Linux builds, is developed and validated locally; do
-not create a PR or start hosted CI for it. Keep this distinction when working
-on shared code: use an iOS PR only when an iOS build is part of the task.
+Everything is built, tested and merged locally, the iPhone app included. Never open
+a PR for iOS work, and never start GitHub Actions: `.github/workflows/native.yml` is a
+manual backup that runs only when the owner asks for it. Hosted runners have run out
+before, so development must not depend on them.
+
+- `./scripts/native-local-checks.sh` runs every local check: the core, the iPhone app
+  against the real iOS SDK, the gateway and ZayFetch. Pass a scope (`ios`, `gateway`,
+  `services`) for part of it. It must pass before work lands on `main`.
+- `python3 scripts/native-ios-linux.py ipa` builds `build/ZayMusic-unsigned.ipa` on Linux.
+  `typecheck` compile-checks the app and both test bundles in seconds. Run
+  `python3 scripts/native-ios-linux.py` for the toolchain it needs.
+- There is no local iPhone simulator. `ZayMusicTests` and `ZayMusicUITests` must keep
+  compiling, but only the Foundation-only logic in `apps/ios/ZayMusic/Logic` runs in the
+  local tests, so put new logic there. In reports, say plainly what only a real iPhone
+  can prove.
+
+## Client priority
+
+The Linux client (`apps/linux`) is paused until the iOS app is perfected. Do not
+build, test, fix or port changes to it, and do not run the `native-linux-*`
+scripts. When a shared-core change would break it, note that in the report
+instead of fixing it. This lasts until the owner says otherwise.
 
 ## Rebuild and serve app changes
 
@@ -23,3 +40,7 @@ From a worktree, keep data and `dev.env` anchored at `/home/isaiah/Projects/ZayM
 ## UI direction
 
 When in doubt, copy Spotify’s UI and familiar music-app interaction patterns.
+
+The iPhone main thread has a small stack. A single large SwiftUI `body` has crashed the
+app before its first frame, which no local check can catch: give every screen, section
+and row its own `View`, and keep the `AnyView` boundaries at tab roots and destinations.

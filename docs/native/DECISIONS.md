@@ -163,3 +163,17 @@ are historical where they describe a supported web client or hosted Linux CI.
   still constructs its whole payload on the caller's stack. Erase Library link
   and track-row payload types too, bounding the values stored inline in lists.
   Simulator success does not verify the device's smaller stack budget.
+
+## Local iPhone builds
+
+- The owner's free Actions minutes ran out once and stopped development, so nothing
+  may depend on hosted runners. `scripts/native-ios-linux.py` compiles the app with a
+  swift.org toolchain against Apple's SDK (unpacked by xtool), links with `ld64.lld`
+  and packs the unsigned IPA. This supersedes every earlier entry about PR-triggered or
+  hosted Apple checks. The unchanged app was compared with its last Xcode build: the same
+  libraries, minimum OS, rpath and bundle metadata. It links SDK 27.2 instead of 26.5, and
+  no longer ships the 40 MB static library Xcode copied into `Frameworks`.
+- The build bypasses XcodeGen, and reads the settings it needs from `project.yml`. xtool's
+  own packaging isn't used because the app needs no signing, assets or extensions.
+- No simulator exists on Linux. Simulator suites stay compiling for the manual workflow;
+  logic moves to Foundation-only files so it can run in the local tests.

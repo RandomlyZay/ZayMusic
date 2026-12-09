@@ -65,9 +65,10 @@ ZayFetch images install from `uv.lock` with UV 0.13.6, including r128gain; silen
 - Browser image uses maintained Debian trixie packages.
 - Navidrome 0.64.2 and matching bgutil provider/plugin 2.0.2.
 - Swift Linux bridge image 6.4.1.
-- macOS 26 runners select the newest stable installed Xcode, require an iOS SDK >=26, and select a modern available simulator. The final app metadata is checked for modern SDK linkage, background audio and unsigned packaging. No beta SDK download is required.
+- The iPhone app builds on Linux with a swift.org toolchain at least as new as the iOS SDK (Swift 6.4 for SDK 27.2), an SDK unpacked by xtool, and Rust's `aarch64-apple-ios` target. Newer Swift patch releases are safe; a new Xcode SDK needs a matching Swift first.
+- In the manual workflow, macOS 26 runners select the newest stable installed Xcode, require an iOS SDK >=26, and select a modern available simulator. The final app metadata is checked for modern SDK linkage, background audio and unsigned packaging. No beta SDK download is required.
 - XcodeGen is refreshed through Homebrew; DerivedData caches are separated by SDK.
-- Only the macOS job remains on GitHub, triggered by PR events or manual dispatch. The devbox local-check script runs all Linux validation.
+- The macOS workflow is a manual backup. Local scripts run every check and build the IPA.
 
 | Action | Upstream version | Pinned commit |
 |---|---|---|

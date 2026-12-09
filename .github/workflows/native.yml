@@ -1,12 +1,10 @@
 name: Native iOS build
-# All Linux validation runs on devbox via scripts/native-local-checks.sh.
-# PR events attach Apple checks to the PR for review and watcher notifications.
-# Manual dispatch remains available for builds outside a PR.
+# Manual backup only. Builds and checks run locally: scripts/native-local-checks.sh and
+# scripts/native-ios-linux.py. Never dispatch this without the owner's approval.
 on:
-  pull_request:
   workflow_dispatch:
 concurrency:
-  group: native-ios-${{ github.event.pull_request.number || github.ref }}
+  group: native-ios-${{ github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read

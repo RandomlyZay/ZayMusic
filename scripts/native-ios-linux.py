@@ -3,6 +3,7 @@
 
   native-ios-linux.py typecheck   compile-check the app and its tests against the real iOS SDK
   native-ios-linux.py ipa         build build/ZayMusic-unsigned.ipa
+  native-ios-linux.py swift-bin   print the directory of the Swift toolchain it uses
 
 Needs a Swift toolchain at least as new as the SDK and an Apple SDK unpacked by
 `xtool sdk install` (https://github.com/xtool-org/xtool), plus Rust, clang and zip.
@@ -171,6 +172,9 @@ def verify(tools, bundle):
 
 if __name__ == '__main__':
     modes = {'typecheck': typecheck, 'ipa': ipa}
+    if sys.argv[1:] == ['swift-bin']:
+        print(swift_bin())
+        raise SystemExit
     if len(sys.argv) != 2 or sys.argv[1] not in modes:
         raise SystemExit(__doc__)
     WORK.mkdir(parents=True, exist_ok=True)
