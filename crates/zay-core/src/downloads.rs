@@ -94,6 +94,32 @@ fn owned_path(path: &str) -> bool {
 }
 #[uniffi::export]
 impl NativeCore {
+    /// Read the state, progress and error for matching download IDs in one catalog query.
+    pub fn download_states(&self, song_ids_json: String) -> Result<String> {
+        let ids: Vec<String> =
+            serde_json::from_str(&song_ids_json).map_err(|_| err("Invalid song list"))?;
+        let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
+        let mut statement = db.prepare(
+            "SELECT id,state,progress,error FROM downloads WHERE id IN (SELECT value FROM json_each(?1))"
+        ).map_err(|_| err("Cannot read downloads"))?;
+        let rows = statement
+            .query_map([json!(ids).to_string()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, f64>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .map_err(|_| err("Cannot read downloads"))?;
+        let mut states = serde_json::Map::new();
+        for row in rows {
+            let (id, state, progress, error) = row.map_err(|_| err("Invalid download record"))?;
+            states.insert(id, json!({"state":state,"progress":progress,"error":error}));
+        }
+        Ok(Value::Object(states).to_string())
+    }
+
     pub fn queue_download(&self, song_json: String) -> Result<String> {
         let item: Value =
             serde_json::from_str(&song_json).map_err(|_| err("Invalid download item"))?;
@@ -148,10 +174,18 @@ impl NativeCore {
                 );
             }
         }
+        let was_failed = existing
+            .as_ref()
+            .is_some_and(|(state, _, _)| state == "failed");
         db.execute("INSERT INTO download_tickets DEFAULT VALUES", [])
             .map_err(|_| err("Cannot allocate transfer ticket"))?;
         let ticket = db.last_insert_rowid() as u64;
         db.execute("INSERT INTO downloads(id,state,path,meta,bytes,error,total,progress,generation,task_key) VALUES(?1,'queued','',?2,0,NULL,0,0,?3,'') ON CONFLICT(id) DO UPDATE SET state='queued',meta=excluded.meta,bytes=0,error=NULL,total=0,progress=0,generation=excluded.generation,task_key=''",params![song.id,song_json,ticket]).map_err(|_|err("Cannot queue download"))?;
+        drop(db);
+        self.notify("downloads");
+        if was_failed {
+            self.notify("attention");
+        }
         Ok(
             json!({"id":song.id,"ticket":ticket,"ready":false,"url":url,"state":"queued"})
                 .to_string(),
@@ -159,6 +193,9 @@ impl NativeCore {
     }
     pub fn begin_download(&self, id: String, ticket: u64, task_key: String) -> Result<bool> {
         let changed=self.db.lock().map_err(|_|err("Catalog unavailable"))?.execute("UPDATE downloads SET state='downloading',task_key=?3 WHERE id=?1 AND generation=?2 AND state='queued'",params![id,ticket,task_key]).map_err(|_|err("Cannot begin download"))?;
+        if changed == 1 {
+            self.notify("downloads");
+        }
         Ok(changed == 1)
     }
     pub fn download_active(&self, id: String, ticket: u64) -> Result<bool> {
@@ -176,7 +213,10 @@ impl NativeCore {
         } else {
             0.
         };
-        self.db.lock().map_err(|_|err("Catalog unavailable"))?.execute("UPDATE downloads SET bytes=?3,total=?4,progress=?5 WHERE id=?1 AND generation=?2 AND state='downloading'",params![id,ticket,received,total,progress]).map_err(|_|err("Cannot save download progress"))?;
+        let changed = self.db.lock().map_err(|_|err("Catalog unavailable"))?.execute("UPDATE downloads SET bytes=?3,total=?4,progress=?5 WHERE id=?1 AND generation=?2 AND state='downloading'",params![id,ticket,received,total,progress]).map_err(|_|err("Cannot save download progress"))?;
+        if changed > 0 {
+            self.notify_download_progress();
+        }
         Ok(())
     }
     pub fn fail_download(&self, id: String, ticket: u64, reason: String) -> Result<()> {
@@ -186,15 +226,22 @@ impl NativeCore {
             "interrupted" => "Download interrupted; retry.",
             _ => "Download connection failed; retry.",
         };
-        self.db.lock().map_err(|_|err("Catalog unavailable"))?.execute("UPDATE downloads SET state='failed',error=?3,task_key='' WHERE id=?1 AND generation=?2 AND state IN ('queued','downloading')",params![id,ticket,message]).map_err(|_|err("Cannot record download failure"))?;
+        let changed = self.db.lock().map_err(|_|err("Catalog unavailable"))?.execute("UPDATE downloads SET state='failed',error=?3,task_key='' WHERE id=?1 AND generation=?2 AND state IN ('queued','downloading')",params![id,ticket,message]).map_err(|_|err("Cannot record download failure"))?;
+        if changed > 0 {
+            self.notify("downloads");
+            self.notify("attention");
+        }
         Ok(())
     }
     pub fn cancel_download(&self, id: String) -> Result<()> {
-        self.db.lock().map_err(|_|err("Catalog unavailable"))?.execute("UPDATE downloads SET state='cancelled',generation=generation+1,error=NULL,task_key='' WHERE id=?1 AND state IN ('queued','downloading')",[id]).map_err(|_|err("Cannot cancel download"))?;
+        let changed = self.db.lock().map_err(|_|err("Catalog unavailable"))?.execute("UPDATE downloads SET state='cancelled',generation=generation+1,error=NULL,task_key='' WHERE id=?1 AND state IN ('queued','downloading')",[id]).map_err(|_|err("Cannot cancel download"))?;
+        if changed > 0 {
+            self.notify("downloads");
+        }
         Ok(())
     }
     pub fn complete_download(&self, id: String, ticket: u64, temporary_file: String) -> Result<()> {
-        let _commit = self
+        let commit = self
             .download_commit
             .lock()
             .map_err(|_| err("Offline storage unavailable"))?;
@@ -233,6 +280,10 @@ impl NativeCore {
             Ok(())
         })();
         let _ = std::fs::remove_file(incoming);
+        drop(commit);
+        if result.is_ok() {
+            self.notify("downloads");
+        }
         result
     }
     /// Compatibility helper for a local file import. Transfer delegates use ticketed completion.
@@ -250,14 +301,14 @@ impl NativeCore {
     }
     pub fn delete_download(&self, id: String) -> Result<()> {
         let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
-        let path: Option<String> = db
-            .query_row("SELECT path FROM downloads WHERE id=?1", [&id], |r| {
-                r.get(0)
+        let row: Option<(String, String)> = db
+            .query_row("SELECT path,state FROM downloads WHERE id=?1", [&id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
             })
             .optional()
             .map_err(|_| err("Cannot read download"))?;
-        if let Some(path) = path {
-            if owned_path(&path) {
+        if let Some((path, _)) = &row {
+            if owned_path(path) {
                 let file = self.root.join(path);
                 if file.exists() {
                     std::fs::remove_file(file).map_err(|_| err("Cannot remove offline file"))?;
@@ -266,6 +317,13 @@ impl NativeCore {
         }
         db.execute("DELETE FROM downloads WHERE id=?1", [id])
             .map_err(|_| err("Cannot remove download record"))?;
+        drop(db);
+        if let Some((_, state)) = row {
+            self.notify("downloads");
+            if state == "failed" {
+                self.notify("attention");
+            }
+        }
         Ok(())
     }
     pub fn delete_all_downloads(&self) -> Result<()> {
@@ -290,13 +348,20 @@ impl NativeCore {
             .map_err(|_| err("Cannot recover downloads"))?
             .collect::<std::result::Result<_, _>>()
             .map_err(|_| err("Cannot recover downloads"))?;
+        drop(statement);
+        let mut changed = 0;
         for (id, ticket) in rows {
             if !active
                 .iter()
                 .any(|v| v["id"] == id && v["ticket"] == ticket)
             {
-                db.execute("UPDATE downloads SET state='failed',error='Download interrupted; retry.',task_key='' WHERE id=?1 AND generation=?2",params![id,ticket]).map_err(|_|err("Cannot recover download"))?;
+                changed += db.execute("UPDATE downloads SET state='failed',error='Download interrupted; retry.',task_key='' WHERE id=?1 AND generation=?2",params![id,ticket]).map_err(|_|err("Cannot recover download"))?;
             }
+        }
+        drop(db);
+        if changed > 0 {
+            self.notify("downloads");
+            self.notify("attention");
         }
         Ok(())
     }
@@ -457,12 +522,19 @@ impl NativeCore {
                 };
                 let Some(chunk)=chunk else { break };
                 file.write_all(&chunk).map_err(|_|err("Could not write download"))?; received+=chunk.len() as u64;
-                if last.elapsed()>Duration::from_millis(250) { self.download_progress(id.clone(),ticket,received,total)?; last=Instant::now(); }
+                if last.elapsed()>Duration::from_millis(250) {
+                    // The observer can use blocking core APIs. Leave the Tokio runtime for progress callbacks.
+                    std::thread::scope(|scope| {
+                        scope.spawn(|| self.download_progress(id.clone(), ticket, received, total))
+                            .join().map_err(|_| err("Cannot report download progress"))?
+                    })?;
+                    last=Instant::now();
+                }
             }
             file.sync_all().map_err(|_|err("Cannot finish download"))?; drop(file);
             if total>0 && received!=total {return Err(err("Download interrupted"));}
-            self.complete_download(id.clone(),ticket,part.to_string_lossy().into())
-        });
+            Ok(())
+        }).and_then(|()| self.complete_download(id.clone(), ticket, part.to_string_lossy().into()));
         let _ = std::fs::remove_file(part);
         if result.is_err() {
             let _ = self.fail_download(id, ticket, "transport".into());

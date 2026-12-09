@@ -56,11 +56,11 @@ pub(crate) fn playable(value: Value) -> Result<Vec<Song>> {
 }
 impl NativeCore {
     /// Page each result type independently; a large library must not disappear after 500 songs.
-    fn library_search(&self, query: &str) -> Result<Value> {
+    pub(crate) fn library_search(&self, query: &str, songs_only: bool) -> Result<Value> {
         const BATCH: usize = 40;
         let mut result = json!({"song":[],"album":[],"artist":[]});
         let mut offsets = [0usize; 3];
-        let mut done = [false; 3];
+        let mut done = [false, songs_only, songs_only];
         let mut seen: [std::collections::HashSet<String>; 3] = Default::default();
         while done.iter().any(|finished| !finished) {
             let text = self.api(
@@ -134,7 +134,7 @@ impl NativeCore {
             }
         };
         if page != "New music" {
-            if let Ok(v) = self.library_search(query) {
+            if let Ok(v) = self.library_search(query, false) {
                 successes += 1;
                 append("In your library", list(&v["song"]), "songs");
                 if page != "Songs" {

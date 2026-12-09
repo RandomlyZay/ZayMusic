@@ -34,6 +34,7 @@ impl NativeCore {
         self.autoplay.store(enabled, Ordering::SeqCst);
         self.radio_epoch.fetch_add(1, Ordering::SeqCst);
         self.setting("autoplay".into(), Some(json!(enabled).to_string()))?;
+        self.notify("queue");
         Ok(())
     }
     /// Called off the UI thread on resume/advance or periodically near the queue end.
@@ -101,6 +102,7 @@ impl NativeCore {
                 return Ok(false);
             }
             q.append(fresh);
+            self.queue_revision.fetch_add(1, Ordering::SeqCst);
             self.prepared
                 .lock()
                 .map_err(|_| err("Playback plan unavailable"))?
@@ -115,10 +117,28 @@ impl NativeCore {
             state.error = "Recommendations unavailable; your queue is preserved.".into();
         }
         self.radio_done.notify_all();
-        Ok(state.result)
+        let changed = state.result;
+        drop(state);
+        self.notify("queue");
+        Ok(changed)
     }
     /// Start a shown list shuffled, optionally weaving in not-yet-owned recommendations.
     pub fn start_shuffle(&self, songs_json: String, density: String) -> Result<String> {
+        self.start_shuffle_in(songs_json, density, None)
+    }
+
+    /// Start a shuffle and persist the optional collection context with the queue.
+    pub fn start_shuffle_in(
+        &self,
+        songs_json: String,
+        density: String,
+        context_json: Option<String>,
+    ) -> Result<String> {
+        let context = context_json
+            .map(|text| serde_json::from_str(&text).map_err(|_| err("Invalid play context")))
+            .transpose()?
+            .unwrap_or(Value::Null);
+        let context = crate::queue::play_context(context)?;
         let songs = crate::search::playable(
             serde_json::from_str(&songs_json).map_err(|_| err("Invalid songs"))?,
         )?;
@@ -128,11 +148,15 @@ impl NativeCore {
         if !["off", "sparse", "dense"].contains(&density.as_str()) {
             return Err(err("Invalid fresh-song density"));
         }
-        let generation = {
+        let (generation, revision) = {
             let mut q = self.queue.lock().map_err(|_| err("Queue unavailable"))?;
+            if let Some(context) = &context {
+                self.record_context(context.to_string())?;
+            }
             let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
             q.shuffle = true;
             q.set(songs.clone(), rand::rng().random_range(0..songs.len()));
+            q.context = context.clone();
             self.playback_epoch.fetch_add(1, Ordering::SeqCst);
             *self
                 .resume_position
@@ -144,8 +168,10 @@ impl NativeCore {
                 .map_err(|_| err("Playback plan unavailable"))?
                 .clear();
             self.persist_native_queue(&q)?;
-            generation
+            let revision = self.queue_revision.fetch_add(1, Ordering::SeqCst) + 1;
+            (generation, revision)
         };
+        self.notify("queue");
         let mut warning = String::new();
         let mut fresh = vec![];
         if density != "off" {
@@ -177,8 +203,10 @@ impl NativeCore {
             if self.generation.load(Ordering::SeqCst) != generation {
                 return Ok(json!({"applied":false}).to_string());
             }
-            if !fresh.is_empty() {
+            if !fresh.is_empty() && self.queue_revision.load(Ordering::SeqCst) == revision {
                 q.set_woven(songs, fresh, density == "dense");
+                q.context = context;
+                self.queue_revision.fetch_add(1, Ordering::SeqCst);
                 self.playback_epoch.fetch_add(1, Ordering::SeqCst);
                 *self
                     .resume_position
@@ -191,6 +219,9 @@ impl NativeCore {
                 .map_err(|_| err("Playback plan unavailable"))?
                 .clear();
             self.persist_native_queue(&q)?;
+        }
+        if density != "off" {
+            self.notify("queue");
         }
         Ok(json!({"applied":true,"generation":generation,"warning":warning}).to_string())
     }

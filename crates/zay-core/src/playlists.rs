@@ -1,12 +1,63 @@
 //! Shared playlist mutations, including identity-preserving reorder and preview acquisition.
-use crate::{catalog, err, NativeCore, Result};
+use crate::{catalog, err, observer::AttentionChange, queue::position, NativeCore, Result};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 #[uniffi::export]
 impl NativeCore {
+    /// Count distinct selected songs in each playlist, ordered like the Playlists page.
+    pub fn playlist_membership(&self, songs_json: String) -> Result<String> {
+        let songs: Vec<Value> =
+            serde_json::from_str(&songs_json).map_err(|_| err("Invalid songs"))?;
+        let ids: HashSet<_> = songs.iter().map(song_id).collect::<Result<_>>()?;
+        let _mutation = self
+            .playlist_mutations
+            .lock()
+            .map_err(|_| err("Playlist unavailable"))?;
+        let page: Value = serde_json::from_str(&self.browse("Playlists".into(), "".into())?)
+            .map_err(|_| err("Invalid playlist list"))?;
+        let offline = page["offline"] == true;
+        let mut incomplete = false;
+        let playlists = catalog::parallel_lookup(&catalog::list(&page["rows"]), |summary| {
+            let id = song_id(summary)?;
+            let cached: Value =
+                serde_json::from_str(&self.cached_collection("playlists".into(), id.into())?)
+                    .map_err(|_| err("Invalid saved playlist"))?;
+            let matches = matches_playlist_revision(summary, &cached);
+            let playlist = if offline || matches || ids.is_empty() {
+                cached
+            } else {
+                match self.open_collection("playlists".into(), id.into()) {
+                    Ok(text) => serde_json::from_str(&text).map_err(|_| err("Invalid playlist"))?,
+                    Err(_) => json!({"offline":true}),
+                }
+            };
+            let entries = playlist["rows"].as_array().into_iter().flatten();
+            let contains: HashSet<_> = entries
+                .filter_map(|song| song["id"].as_str())
+                .filter(|id| ids.contains(id))
+                .collect();
+            let mut summary = summary.clone();
+            summary["contains"] = json!(contains.len());
+            Ok((summary, playlist["offline"] == true))
+        })
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?;
+        let playlists: Vec<_> = playlists
+            .into_iter()
+            .map(|(row, stale)| {
+                incomplete |= stale;
+                row
+            })
+            .collect();
+        Ok(json!({"playlists":playlists,"offline":offline || incomplete}).to_string())
+    }
+
+    /// Edit a playlist. Supports adding missing songs, removing all occurrences, and undo insertion.
     pub fn playlist_command(&self, command: String) -> Result<String> {
         let v: Value =
             serde_json::from_str(&command).map_err(|_| err("Invalid playlist action"))?;
-        let _mutation = self
+        let mut attention = AttentionChange::new(self);
+        let mutation = self
             .playlist_mutations
             .lock()
             .map_err(|_| err("Playlist unavailable"))?;
@@ -40,7 +91,7 @@ impl NativeCore {
                 let mut created = post("createPlaylist", json!({"name":name,"songId":ids}))?;
                 if !previews.is_empty() {
                     if let Some(key) = created["playlist"]["id"].as_str() {
-                        match self.add_playlist_songs(key, &previews) {
+                        match self.add_playlist_songs(key, &previews, &mut attention) {
                             Ok(result) => {
                                 created["queued"] = result["queued"].clone();
                             }
@@ -88,27 +139,69 @@ impl NativeCore {
                 }
                 result
             }
-            "add" => {
+            "add" | "addMissing" => {
                 if id.is_empty() {
                     return Err(err("Choose a playlist"));
                 }
                 let songs = v["songs"]
                     .as_array()
                     .ok_or_else(|| err("Choose songs to add"))?;
-                self.add_playlist_songs(id, songs)?
+                if op == "addMissing" {
+                    let current = self.playlist_entries(id)?;
+                    let mut seen: HashSet<_> =
+                        current.iter().map(song_id).collect::<Result<_>>()?;
+                    let mut missing = vec![];
+                    for song in songs {
+                        if seen.insert(song_id(song)?) {
+                            missing.push(song.clone());
+                        }
+                    }
+                    self.add_playlist_songs(id, &missing, &mut attention)?
+                } else {
+                    self.add_playlist_songs(id, songs, &mut attention)?
+                }
+            }
+            "removeSongs" => {
+                let ids: HashSet<String> = serde_json::from_value(v["songIds"].clone())
+                    .map_err(|_| err("Choose songs to remove"))?;
+                let current = self.playlist_entries(id)?;
+                let removed: Vec<_> = current
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, song)| {
+                        let song_id = song["id"].as_str()?;
+                        ids.contains(song_id)
+                            .then_some(json!({"songId":song_id,"index":index}))
+                    })
+                    .collect();
+                if !removed.is_empty() {
+                    let positions: Vec<_> = removed.iter().map(|row| &row["index"]).collect();
+                    post(
+                        "updatePlaylist",
+                        json!({"playlistId":id,"songIndexToRemove":positions}),
+                    )?;
+                }
+                json!({"removed":removed})
+            }
+            "insert" => {
+                let song_id = v["songId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| err("Choose a song to restore"))?;
+                let mut songs = self.playlist_entries(id)?;
+                let index = position(&v["index"])?;
+                if index > songs.len() {
+                    return Err(err("Playlist changed. Refresh it before editing."));
+                }
+                songs.insert(index, json!({"id":song_id}));
+                let ids: Vec<_> = songs.iter().map(|song| &song["id"]).collect();
+                post("createPlaylist", json!({"playlistId":id,"songId":ids}))?
             }
             "remove" | "move" => {
                 if id.is_empty() {
                     return Err(err("Choose a playlist"));
                 }
-                let current: Value = serde_json::from_str(&self.api(
-                    "rest".into(),
-                    "getPlaylist".into(),
-                    "GET".into(),
-                    json!({"id":id}).to_string(),
-                )?)
-                .map_err(|_| err("Invalid playlist"))?;
-                let mut songs = catalog::list(&current["playlist"]["entry"]);
+                let mut songs = self.playlist_entries(id)?;
                 let from = v[if op == "remove" { "index" } else { "from" }]
                     .as_u64()
                     .ok_or_else(|| err("Invalid playlist position"))?
@@ -162,12 +255,31 @@ impl NativeCore {
             )
             .map_err(|_| err("Cannot update recent collections"))?;
         }
+        drop(db);
+        drop(mutation);
+        self.notify("playlists");
         Ok(result.to_string())
     }
 }
 
 impl NativeCore {
-    fn add_playlist_songs(&self, id: &str, songs: &[Value]) -> Result<Value> {
+    fn playlist_entries(&self, id: &str) -> Result<Vec<Value>> {
+        if id.is_empty() {
+            return Err(err("Choose a playlist"));
+        }
+        let value = self.catalog_get("rest", "getPlaylist", json!({"id":id}))?;
+        if !value["playlist"].is_object() {
+            return Err(err("Playlist unavailable"));
+        }
+        Ok(catalog::list(&value["playlist"]["entry"]))
+    }
+
+    fn add_playlist_songs(
+        &self,
+        id: &str,
+        songs: &[Value],
+        attention: &mut AttentionChange<'_>,
+    ) -> Result<Value> {
         let mut ids = vec![];
         let mut queued = 0;
         for song in songs {
@@ -175,7 +287,7 @@ impl NativeCore {
                 .as_str()
                 .ok_or_else(|| err("Invalid playlist song"))?;
             if let Some(video) = key.strip_prefix("yt:") {
-                self.queue_acquisition(song.clone(),json!({"videoId":video,"playlistIds":[id],"overrides":{"title":song["title"],"artist":song["artist"],"album":song["album"],"track":song["track"],"year":song["year"]}}))?;
+                self.queue_acquisition(song.clone(),json!({"videoId":video,"playlistIds":[id],"overrides":{"title":song["title"],"artist":song["artist"],"album":song["album"],"track":song["track"],"year":song["year"]}}), attention)?;
                 queued += 1;
             } else {
                 ids.push(key);
@@ -191,4 +303,32 @@ impl NativeCore {
         }
         Ok(json!({"added":ids.len(),"queued":queued}))
     }
+}
+
+fn song_id(song: &Value) -> Result<&str> {
+    song["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| err("Invalid song identifier"))
+}
+
+fn matches_playlist_revision(summary: &Value, cached: &Value) -> bool {
+    if !cached.is_object() {
+        return false;
+    }
+    let context = &cached["context"];
+    if let Some(changed) = summary["changed"]
+        .as_str()
+        .filter(|changed| !changed.is_empty())
+    {
+        return context["changed"] == changed;
+    }
+    let duration = context["playlistDuration"]
+        .as_f64()
+        .or(context["duration"].as_f64());
+    summary["songCount"].is_number()
+        && summary["songCount"] == context["songCount"]
+        && summary["duration"]
+            .as_f64()
+            .is_some_and(|value| Some(value) == duration)
 }

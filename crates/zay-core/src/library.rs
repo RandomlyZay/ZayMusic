@@ -8,6 +8,7 @@ impl NativeCore {
         let item = &v["item"];
         let kind = v["kind"].as_str().unwrap_or("songs");
         let op = v["op"].as_str().unwrap_or("");
+        let mut attention = crate::observer::AttentionChange::new(self);
         let mut cache_edits = json!({});
         let result = match op {
             "save" | "unsave" => {
@@ -58,7 +59,10 @@ impl NativeCore {
                     if let Some(id) = v["playlistId"].as_str().filter(|s| !s.is_empty()) {
                         request["playlistIds"] = json!([id]);
                     }
-                    if self.queue_acquisition(song, request).is_ok() {
+                    if self
+                        .queue_acquisition(song, request, &mut attention)
+                        .is_ok()
+                    {
                         queued += 1
                     } else {
                         failed += 1
@@ -151,6 +155,7 @@ impl NativeCore {
             _ => return Err(err("Unknown library action")),
         };
         self.update_library_cache(item, kind, &cache_edits, op == "deleteSong", op == "unsave")?;
+        self.notify("library");
         Ok(result)
     }
     pub fn record_context(&self, context_json: String) -> Result<()> {
@@ -161,6 +166,8 @@ impl NativeCore {
             "albums" | "album" => "albums",
             "playlists" | "playlist" => "playlists",
             "liked" => "liked",
+            "artists" | "artist" => "artists",
+            "newAlbums" => "newAlbums",
             _ => return Ok(()),
         }
         .to_owned();
@@ -195,7 +202,7 @@ impl NativeCore {
     }
 }
 
-fn stamp(value: &Value) -> i64 {
+pub(crate) fn stamp(value: &Value) -> i64 {
     value.as_i64().unwrap_or_else(|| {
         value
             .as_str()
@@ -331,11 +338,26 @@ impl NativeCore {
         unsave: bool,
     ) -> Result<()> {
         let id = item["id"].as_str().unwrap_or("");
+        let patch = |value: &mut Value| {
+            if let Some(edits) = edits.as_object() {
+                for (key, item) in edits {
+                    value[key] = item.clone();
+                }
+            }
+        };
+        let update_rows = |rows: &mut Vec<Value>, remove: bool| {
+            if remove {
+                rows.retain(|row| row["id"] != id);
+            }
+            rows.iter_mut()
+                .filter(|row| row["id"] == id)
+                .for_each(&patch);
+        };
         let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
         let cached = {
             let mut stmt = db
                 .prepare(
-                    "SELECT key,value FROM kv WHERE key LIKE 'browse:%' OR key LIKE 'collection:%'",
+                    "SELECT key,value FROM kv WHERE key LIKE 'browse:%' OR key LIKE 'collection:%' OR key LIKE 'artistSongs:%'",
                 )
                 .map_err(|_| err("Cannot read cache"))?;
             let rows = stmt
@@ -354,34 +376,37 @@ impl NativeCore {
                 ("Liked Songs", "songs") | ("Albums", "albums") | ("Artists", "artists")
             );
             if let Some(rows) = value["rows"].as_array_mut() {
-                if deleting || (owned && unsave) {
-                    rows.retain(|row| row["id"] != id);
-                }
-                for row in rows.iter_mut().filter(|row| row["id"] == id) {
-                    if let Some(patch) = edits.as_object() {
-                        for (key, value) in patch {
-                            row[key] = value.clone();
-                        }
-                    }
-                }
+                update_rows(rows, deleting || (owned && unsave));
                 if owned && !unsave && !deleting && !rows.iter().any(|row| row["id"] == id) {
                     let mut row = item.clone();
-                    if let Some(patch) = edits.as_object() {
-                        for (key, value) in patch {
-                            row[key] = value.clone();
-                        }
-                    }
+                    patch(&mut row);
                     rows.insert(0, row);
                 }
             }
             if value["context"]["id"] == id {
-                if let Some(patch) = edits.as_object() {
-                    for (key, item) in patch {
-                        value["context"][key] = item.clone();
+                patch(&mut value["context"]);
+            }
+            if kind == "songs" {
+                if let Some(songs) = value.as_array_mut() {
+                    update_rows(songs, deleting);
+                }
+                if let Some(top) = value.get_mut("topSongs").and_then(Value::as_array_mut) {
+                    update_rows(top, deleting);
+                }
+            }
+            if let Some(shelves) = value
+                .pointer_mut("/extra/shelves")
+                .and_then(Value::as_array_mut)
+            {
+                for shelf in shelves {
+                    if shelf["kind"] == "songs" && kind == "songs" {
+                        if let Some(rows) = shelf["items"].as_array_mut() {
+                            update_rows(rows, deleting);
+                        }
                     }
                 }
             }
-            if deleting {
+            if deleting && value.is_object() {
                 value["extra"]["sections"] = json!([]);
             }
             db.execute(
@@ -394,11 +419,7 @@ impl NativeCore {
             let sql = format!("SELECT {column} FROM {table} WHERE id=?1");
             if let Ok(text) = db.query_row(&sql, [id], |r| r.get::<_, String>(0)) {
                 if let Ok(mut value) = serde_json::from_str::<Value>(&text) {
-                    if let Some(patch) = edits.as_object() {
-                        for (key, item) in patch {
-                            value[key] = item.clone();
-                        }
-                    }
+                    patch(&mut value);
                     db.execute(
                         &format!("UPDATE {table} SET {column}=?1 WHERE id=?2"),
                         rusqlite::params![value.to_string(), id],

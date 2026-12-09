@@ -213,7 +213,11 @@ impl NativeCore {
                 let saved: Value =
                     serde_json::from_str(&text).map_err(|_| err("Invalid saved request"))?;
                 if saved["request"].is_object() {
-                    return self.queue_acquisition(saved["song"].clone(), saved["request"].clone());
+                    return self.queue_acquisition(
+                        saved["song"].clone(),
+                        saved["request"].clone(),
+                        &mut crate::observer::AttentionChange::new(self),
+                    );
                 }
                 return self.acquire_song(text);
             }
@@ -239,6 +243,9 @@ impl NativeCore {
             }
             _ => return Err(err("Unknown management action")),
         };
+        if matches!(op, "retryJob" | "cancelJob" | "deleteJob") {
+            self.notify("attention");
+        }
         Ok(result.to_string())
     }
     /// Counts for the Jobs badge: failed downloads, unsent requests and failed server jobs.
@@ -250,7 +257,12 @@ impl NativeCore {
             }
         }
         let downloads = serde_json::from_str::<Value>(&self.downloads()?)
-            .map(|v| crate::catalog::list(&v).iter().filter(|d| d["state"] == "failed").count())
+            .map(|v| {
+                crate::catalog::list(&v)
+                    .iter()
+                    .filter(|d| d["state"] == "failed")
+                    .count()
+            })
             .unwrap_or(0);
         let local = crate::catalog::list(
             &serde_json::from_str::<Value>(&self.acquisition_failures()?).unwrap_or_default(),
@@ -283,7 +295,13 @@ impl NativeCore {
             .iter()
             .filter(|j| job_bucket(j["status"].as_str().unwrap_or("")) == "attention")
             .count();
-        self.server_job_failures.store(failed as u64, Ordering::SeqCst);
+        if self
+            .server_job_failures
+            .swap(failed as u64, Ordering::SeqCst)
+            != failed as u64
+        {
+            self.notify("attention");
+        }
     }
     fn fetch_management(&self, endpoint: &str, method: &str, value: Value) -> Result<Value> {
         serde_json::from_str(&self.api(
@@ -298,7 +316,12 @@ impl NativeCore {
 
 impl NativeCore {
     /// Persist the complete acquisition request so retry keeps playlist targets and tag overrides.
-    pub(crate) fn queue_acquisition(&self, song: Value, mut request: Value) -> Result<String> {
+    pub(crate) fn queue_acquisition(
+        &self,
+        song: Value,
+        mut request: Value,
+        attention: &mut crate::observer::AttentionChange<'_>,
+    ) -> Result<String> {
         if let Some(overrides) = request["overrides"].as_object_mut() {
             overrides.retain(|_, value| !value.is_null());
         }
@@ -325,17 +348,20 @@ impl NativeCore {
         );
         match &result {
             Ok(_) => {
-                self.db
+                attention.changed |= self
+                    .db
                     .lock()
                     .map_err(|_| err("Catalog unavailable"))?
                     .execute("DELETE FROM kv WHERE key=?1", [key])
-                    .map_err(|_| err("Cannot clear failure"))?;
+                    .map_err(|_| err("Cannot clear failure"))?
+                    > 0;
             }
             Err(_) => {
                 self.setting(
                     key,
                     Some(json!({"song":song,"request":request}).to_string()),
                 )?;
+                attention.changed = true;
             }
         }
         result

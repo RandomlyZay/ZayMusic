@@ -93,13 +93,22 @@ impl NativeCore {
     pub fn recent_songs(&self) -> Result<String> {
         let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
         let mut stmt = db
-            .prepare("SELECT song FROM recent_songs ORDER BY played_at DESC, rowid DESC LIMIT 50")
+            .prepare("SELECT song,played_at FROM recent_songs ORDER BY played_at DESC, rowid DESC LIMIT 50")
             .map_err(|_| err("Cannot read recent songs"))?;
         let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
             .map_err(|_| err("Cannot read recent songs"))?;
         let values: Vec<Value> = rows
-            .filter_map(|row| row.ok().and_then(|s| serde_json::from_str(&s).ok()))
+            .filter_map(|row| {
+                let (song, played_at) = row.ok()?;
+                let mut song: Value = serde_json::from_str(&song).ok()?;
+                if song.is_object() {
+                    song["playedAt"] = json!(played_at);
+                }
+                Some(song)
+            })
             .collect();
         Ok(json!(values).to_string())
     }

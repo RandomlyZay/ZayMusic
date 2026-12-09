@@ -56,6 +56,8 @@ impl Fixture {
                     json!({"subsonic-response":{"status":"ok"}})
                 } else if parsed.path() == "/rest/getPlaylists" {
                     json!({"subsonic-response":{"status":"ok","playlists":{"playlist":[]}}})
+                } else if parsed.path() == "/rest/getAlbumList2" {
+                    json!({"subsonic-response":{"status":"ok","albumList2":{"album":[]}}})
                 } else {
                     assert_eq!(parsed.path(), "/api/fetch/home");
                     json!({"topSongs":[{"id":"server-song","title":"Server song"}],"rediscover":[]})
