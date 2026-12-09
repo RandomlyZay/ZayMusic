@@ -1,10 +1,5 @@
 import SwiftUI
 
-struct TagSelection: Identifiable {
-    let id = UUID()
-    let song: [String: Any]
-}
-
 /// Stock form over the core's `editTags`, with metadata candidates from `metadataLookup`.
 struct TagEditorSheet: View {
     @EnvironmentObject var music: Music
@@ -48,14 +43,11 @@ struct TagEditorSheet: View {
                         }
                     }
                     if !lookupMessage.isEmpty { Text(lookupMessage).font(.footnote).foregroundStyle(.secondary) }
-                    ForEach(Array(candidates.enumerated()), id: \.offset) { _, candidate in
-                        Button { apply(candidate) } label: { candidateRow(candidate) }
+                    ForEach(CatalogRow.entries(candidates)) { entry in
+                        Button { apply(entry.value) } label: { candidateRow(entry.value) }
                             .buttonStyle(.plain)
                     }
                 } header: { Text("Find metadata") } footer: { Text("Choose a match to fill the form, then review and save.") }
-                if !music.error.isEmpty {
-                    Section { Label(music.error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
-                }
             }
             .navigationTitle("Edit tags")
             .navigationBarTitleDisplayMode(.inline)
@@ -80,7 +72,6 @@ struct TagEditorSheet: View {
                 track = (song["track"] as? NSNumber).map { "\($0.intValue)" } ?? ""
                 year = (song["year"] as? NSNumber).map { "\($0.intValue)" } ?? ""
                 lookup = [artist, title].filter { !$0.isEmpty }.joined(separator: " ")
-                music.error = ""
             }
         }
         .presentationDetents([.large])

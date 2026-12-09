@@ -10,7 +10,7 @@ IOS_MINIMUM=$(python3 scripts/native-ios-platform.py deployment-target)
 for target in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios; do
   [[ "$(IPHONEOS_DEPLOYMENT_TARGET="$IOS_MINIMUM" rustc --print deployment-target --target "$target")" == "IPHONEOS_DEPLOYMENT_TARGET=$IOS_MINIMUM" ]] || { echo "Rust iOS deployment target mismatch" >&2; exit 1; }
 done
-swiftc -frontend -parse apps/ios/ZayMusic/*.swift apps/ios/ZayMusicTests/*.swift apps/ios/ZayMusicUITests/*.swift
+swiftc -frontend -parse apps/ios/ZayMusic/*.swift apps/ios/ZayMusic/Logic/*.swift apps/ios/ZayMusicTests/*.swift apps/ios/ZayMusicUITests/*.swift
 cargo build --locked -p zay-core --features bindgen
 mkdir -p build/swift-linux
 cargo run --locked -p zay-core --features bindgen --bin uniffi-bindgen -- generate --library target/debug/libzay_core.so --language swift --out-dir build/swift-linux
@@ -22,7 +22,7 @@ root=Path('build/swift-linux')
 text=(root/'zay_coreFFI.modulemap').read_text()
 (root/'module.modulemap').write_text('\n'.join(line for line in text.splitlines() if 'use ' not in line)+'\n')
 PY
-swiftc -I build/swift-linux -L target/debug -lzay_core build/swift-linux/zay_core.swift apps/ios/ZayMusic/Models.swift scripts/native-swift-check.swift -o build/native-swift-check
+swiftc -I build/swift-linux -L target/debug -lzay_core build/swift-linux/zay_core.swift apps/ios/ZayMusic/Models.swift apps/ios/ZayMusic/Logic/*.swift scripts/native-swift-check.swift -o build/native-swift-check
 FIXTURE_READY=$(mktemp)
 trap 'kill "${FIXTURE_PID:-}" 2>/dev/null || true; rm -f "$FIXTURE_READY"' EXIT
 python3 scripts/native-fixture-server.py --port 0 --ready-file "$FIXTURE_READY" > build/swift-linux/fixtures.log 2>&1 &

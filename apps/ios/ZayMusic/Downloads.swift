@@ -46,8 +46,10 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     let core: NativeCore
     private let lock = NSLock()
     private var lastNotification = Date.distantPast
+    private let commands = DispatchQueue(label: "io.zaymusic.downloads.commands")
+    // Accessed on the commands queue. Jobs wait for restore before using new tickets.
     private var restored = false
-    private var waiting: [[String: Any]] = []
+    private var waiting: [() -> Void] = []
     lazy var session: URLSession = {
         let configuration = URLSessionConfiguration.background(withIdentifier: "io.zaymusic.downloads")
         configuration.httpMaximumConnectionsPerHost = 2
@@ -69,41 +71,91 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
                 if task.state == .suspended { task.resume() }
             }
             try? core.recoverDownloads(activeJson: encodeJSON(active))
-            self.lock.lock(); self.restored = true; let waiting = self.waiting; self.waiting = []; self.lock.unlock()
-            self.enqueueMany(waiting)
-            self.changed()
+            self.commands.async {
+                self.restored = true
+                let waiting = self.waiting
+                self.waiting = []
+                waiting.forEach { $0() }
+                self.changed()
+            }
         }
     }
-    func enqueueMany(_ songs: [[String: Any]]) { songs.forEach { enqueue($0, announce: false) }; changed() }
-    func enqueue(_ song: [String: Any], announce: Bool = true) {
-        lock.lock()
-        if !restored { waiting.append(song); lock.unlock(); return }
-        lock.unlock()
+
+    private func whenRestored(_ operation: @escaping () -> Void) {
+        commands.async {
+            if self.restored { operation() }
+            else { self.waiting.append(operation) }
+        }
+    }
+
+    func enqueueMany(_ songs: [[String: Any]]) async -> (started: Int, failed: Int) {
+        await withCheckedContinuation { continuation in
+            whenRestored {
+                var started = 0
+                var failed = 0
+                for song in songs {
+                    do { if try self.enqueue(song) { started += 1 } }
+                    catch { failed += 1 }
+                }
+                self.changed()
+                continuation.resume(returning: (started, failed))
+            }
+        }
+    }
+
+    private func enqueue(_ song: [String: Any]) throws -> Bool {
+        let plan = decodeJSON(try core.queueDownload(songJson: encodeJSON(song)))
+        if plan["ready"] as? Bool == true || plan["state"] as? String == "downloading" { return false }
+        guard let text = plan["url"] as? String, let url = URL(string: text),
+              let id = plan["id"] as? String, let ticket = plan["ticket"] as? UInt64 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let task = session.downloadTask(with: url)
         do {
-            let plan = decodeJSON(try core.queueDownload(songJson: encodeJSON(song)))
-            guard plan["ready"] as? Bool != true, let text = plan["url"] as? String, let url = URL(string: text),
-                  let id = plan["id"] as? String, let ticket = plan["ticket"] as? UInt64 else { return }
-            let task = session.downloadTask(with: url)
-            task.taskDescription = encodeJSON(["id": id, "ticket": ticket])
-            if try core.beginDownload(id: id, ticket: ticket, taskKey: "ios:\(task.taskIdentifier)") { task.resume() }
-            else { task.cancel() }
-            if announce { changed() }
-        } catch { if announce { changed() } }
-    }
-    func cancel(_ id: String) {
-        lock.lock(); waiting.removeAll { $0["id"] as? String == id }; lock.unlock()
-        try? core.cancelDownload(id: id)
-        session.getAllTasks { tasks in
-            for task in tasks where decodeJSON(task.taskDescription ?? "{}")["id"] as? String == id { task.cancel() }
+            guard try core.beginDownload(id: id, ticket: ticket, taskKey: "ios:\(task.taskIdentifier)") else {
+                task.cancel()
+                return false
+            }
+        } catch {
+            task.cancel()
+            throw error
         }
-        changed()
+        task.taskDescription = encodeJSON(["id": id, "ticket": ticket])
+        task.resume()
+        return true
     }
-    func remove(_ id: String) { cancel(id); try? core.deleteDownload(id: id); changed() }
-    func removeAll() {
-        lock.lock(); waiting = []; lock.unlock()
-        try? core.deleteAllDownloads()
-        session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
-        changed()
+
+    func cancel(_ id: String) async throws {
+        try await updateDownloads { try self.core.cancelDownload(id: id) }
+    }
+
+    func remove(_ id: String) async throws {
+        try await updateDownloads {
+            try self.core.cancelDownload(id: id)
+            try self.core.deleteDownload(id: id)
+        }
+    }
+
+    func removeAll() async throws {
+        try await updateDownloads { try self.core.deleteAllDownloads() }
+    }
+
+    private func updateDownloads(_ update: @escaping () throws -> Void) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            whenRestored {
+                let result = Result { try update() }
+                // Only cancel obsolete tickets. A retry can create a new active task before this callback.
+                self.session.getAllTasks { tasks in
+                    for task in tasks {
+                        let value = decodeJSON(task.taskDescription ?? "{}")
+                        if let id = value["id"] as? String, let ticket = value["ticket"] as? UInt64,
+                           (try? self.core.downloadActive(id: id, ticket: ticket)) == false { task.cancel() }
+                    }
+                }
+                self.changed()
+                continuation.resume(with: result)
+            }
+        }
     }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         let value = decodeJSON(downloadTask.taskDescription ?? "{}")
