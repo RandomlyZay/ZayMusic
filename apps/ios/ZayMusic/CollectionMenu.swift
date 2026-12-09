@@ -132,7 +132,7 @@ private struct CollectionDownloadActions: View {
     var body: some View {
         let downloadable = songs.map(downloadableRows)
         let ready = downloadable.map { collectionDownload($0, marks: states.marks) == .ready } ?? false
-        let canRemove = downloadable?.contains { states.mark($0) != nil } ?? !states.marks.isEmpty
+        let canRemove = downloadable?.contains { states.mark($0) != nil } ?? false
 
         if !ready, downloadable?.isEmpty != true {
             Button {
@@ -140,39 +140,28 @@ private struct CollectionDownloadActions: View {
                 else { music.downloadCollection(kind, row: item) }
             } label: { Label("Download", systemImage: "arrow.down.circle") }
         }
-        if canRemove {
+        // Only a page that has loaded its songs knows whether there is anything to remove.
+        if canRemove, let downloadable {
             Button(role: .destructive) {
-                Task { await music.removeCollectionDownloads(kind, item: item, songs: downloadable) }
+                Task { await music.removeCollectionDownloads(downloadable) }
             } label: { Label("Remove download", systemImage: "trash") }
         }
     }
 }
 
 extension Music {
-    fileprivate func removeCollectionDownloads(_ kind: String, item: [String: Any], songs: [[String: Any]]?) async {
-        guard let downloads, let id = item["id"] as? String else {
+    func removeCollectionDownloads(_ songs: [[String: Any]]) async {
+        guard let downloads else {
             toasts.show("Downloads are unavailable.", style: .error)
             return
         }
-        do {
-            let rows: [[String: Any]]
-            if let songs { rows = songs }
-            else { rows = try await collectionSongs(kind, id: id) }
-            let ids = Set(downloadableRows(rows).compactMap { $0["id"] as? String })
-                .filter { downloadStates.marks[$0] != nil }
-            guard !ids.isEmpty else {
-                toasts.show("No downloads to remove.", style: .info)
-                return
-            }
-            var failed = 0
-            for id in ids {
-                do { try await downloads.remove(id) }
-                catch { failed += 1 }
-            }
-            if failed == 0 { toasts.show("Downloads removed", style: .success) }
-            else { toasts.show("Could not remove \(failed) of \(ids.count) downloads.", style: .error) }
-        } catch {
-            toasts.show("Could not load this collection. Check the connection and retry.", style: .error)
+        let ids = Set(downloadableRows(songs).compactMap { $0["id"] as? String }).filter { downloadStates.marks[$0] != nil }
+        var failed = 0
+        for id in ids {
+            do { try await downloads.remove(id) }
+            catch { failed += 1 }
         }
+        if failed == 0 { toasts.show("Downloads removed", style: .success) }
+        else { toasts.show("Could not remove \(failed) of \(ids.count) downloads.", style: .error) }
     }
 }

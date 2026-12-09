@@ -66,32 +66,18 @@ struct CollectionCard: View {
     private var detail: String { subtitle ?? rowSubtitle(item, kind: kind) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            openButton
-            HStack(spacing: 0) {
-                if !detail.isEmpty {
-                    Text(detail).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                CollectionRowMenu(item: item, kind: kind, page: page)
-            }
-        }
-        .frame(width: size)
-    }
-
-    private var openButton: some View {
         Button { router.openCollection(kind, row: item) } label: {
             VStack(alignment: kind == "artists" ? .center : .leading, spacing: 4) {
-                ArtworkView(item: item, kind: ArtKind(catalogKind: kind), size: size)
+                ArtworkView(item: item, kind: ArtKind(catalogKind: kind), size: size).padding(.bottom, 4)
                 Text(rowTitle(item)).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                if !detail.isEmpty { Text(detail).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
             }
-            .frame(maxWidth: .infinity, alignment: kind == "artists" ? .center : .leading)
+            .frame(width: size, alignment: kind == "artists" ? .center : .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .contextMenu { CollectionMenu(item: item, kind: kind, page: page) }
         .accessibilityElement(children: .combine)
-        .accessibilityValue(detail)
         .accessibilityIdentifier("card-\(item["id"] as? String ?? "unknown")")
     }
 }
