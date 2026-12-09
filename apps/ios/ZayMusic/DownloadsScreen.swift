@@ -14,22 +14,23 @@ struct DownloadsScreen: View {
     @EnvironmentObject private var router: Router
     @StateObject private var model = DownloadsModel()
     @State private var query = ""
-    @State private var sort: DownloadSort = .recent
+    @AppStorage("downloadsSort") private var sort: DownloadSort = .recent
     @State private var confirmingRemoveAll = false
 
-    private var groups: DownloadGroups { groupDownloads(model.entries) }
-    private var ready: [DownloadEntry] { arrangeReadyDownloads(groups.ready, query: query, sort: sort) }
-    private var readySongs: [[String: Any]] { arrangeReadyDownloads(groups.ready, query: "", sort: sort).map(\.song) }
+    private var groups: DownloadGroups { model.groups }
 
     var body: some View {
+        // Play covers everything downloaded; the list below it follows the search.
+        let sorted = arrangeReadyDownloads(groups.ready, query: "", sort: sort)
+        let shown = searchDownloadEntries(sorted, query: query)
         List {
             storageSection
             noticeSection
-            playSection
+            playSection(sorted.map(\.song))
             downloadingSection
             failedSection
-            readySection
-            noMatchesSection
+            readySection(shown)
+            noMatchesSection(shown)
         }
         .listStyle(.plain)
         .navigationTitle("Downloads")
@@ -74,10 +75,10 @@ struct DownloadsScreen: View {
         }
     }
 
-    @ViewBuilder private var playSection: some View {
-        if !readySongs.isEmpty {
+    @ViewBuilder private func playSection(_ songs: [[String: Any]]) -> some View {
+        if !songs.isEmpty {
             Section {
-                DownloadsPlayRow(songs: readySongs)
+                DownloadsPlayRow(songs: songs)
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 10, trailing: 16))
             }
@@ -86,9 +87,11 @@ struct DownloadsScreen: View {
 
     @ViewBuilder private var downloadingSection: some View {
         if !groups.active.isEmpty {
+            let waiting = downloadWaitReason(cellularAllowed: model.cellularAllowed, pathIsCellular: model.pathIsCellular,
+                                             pathSatisfied: model.pathSatisfied)
             Section {
                 ForEach(groups.active, id: \.id) { entry in
-                    DownloadingRow(entry: entry, waiting: isWaiting(entry))
+                    DownloadingRow(entry: entry, waiting: waiting)
                         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                 }
             } header: {
@@ -110,12 +113,13 @@ struct DownloadsScreen: View {
         }
     }
 
-    @ViewBuilder private var readySection: some View {
+    @ViewBuilder private func readySection(_ ready: [DownloadEntry]) -> some View {
         if !groups.ready.isEmpty {
+            let songs = ready.map(\.song)
             Section {
                 ForEach(Array(ready.enumerated()), id: \.element.id) { index, entry in
                     SongRow(song: entry.row, context: SongMenu.Context(page: "Downloads")) {
-                        playReady(at: index)
+                        music.playRows(songs, sections: [], at: index, context: downloadsPlayContext)
                     }
                 }
             } header: {
@@ -124,7 +128,7 @@ struct DownloadsScreen: View {
         }
     }
 
-    @ViewBuilder private var noMatchesSection: some View {
+    @ViewBuilder private func noMatchesSection(_ ready: [DownloadEntry]) -> some View {
         if !groups.ready.isEmpty, ready.isEmpty, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Section {
                 Text("No downloads match \"\(query)\"")
@@ -185,21 +189,6 @@ struct DownloadsScreen: View {
                 }
             }
         }
-    }
-
-    /// A transfer is waiting when the session says so, or when the Wi-Fi-only preference
-    /// meets a cellular or missing connection.
-    private func isWaiting(_ entry: DownloadEntry) -> Bool {
-        guard entry.active else { return false }
-        if model.waitingIDs.contains(entry.id) { return true }
-        return downloadWaitsForWiFi(cellularAllowed: model.cellularAllowed,
-                                    pathIsCellular: model.pathIsCellular,
-                                    pathSatisfied: model.pathSatisfied)
-    }
-
-    private func playReady(at index: Int) {
-        guard ready.indices.contains(index) else { return }
-        music.playRows(ready.map(\.song), sections: [ready.indices], at: index, context: downloadsPlayContext)
     }
 }
 
@@ -284,7 +273,7 @@ struct DownloadingRow: View {
     @EnvironmentObject private var music: Music
     @EnvironmentObject private var downloadStates: DownloadStates
     let entry: DownloadEntry
-    let waiting: Bool
+    let waiting: String?
 
     private var progress: Double {
         let value = downloadStates.marks[entry.id]?.progress ?? entry.progress
@@ -391,12 +380,11 @@ struct FailedDownloadsHeader: View {
 /// Reads the local download catalog, keeps it live through the app's change events and
 /// tracks whether a Wi-Fi-only preference is holding transfers back.
 @MainActor final class DownloadsModel: ObservableObject {
-    @Published private(set) var entries: [DownloadEntry] = []
+    @Published private(set) var groups = DownloadGroups()
     @Published private(set) var loading = false
     @Published private(set) var loaded = false
     @Published private(set) var error: String?
     @Published private(set) var freeBytes: UInt64 = 0
-    @Published private(set) var waitingIDs: Set<String> = []
     @Published private(set) var cellularAllowed = BackgroundDownloads.cellularAllowed
     @Published private(set) var pathIsCellular = false
     @Published private(set) var pathSatisfied = true
@@ -412,10 +400,9 @@ struct FailedDownloadsHeader: View {
     func connect(to music: Music) {
         guard observation == nil else { return }
         self.music = music
-        observation = music.changes.sink { [weak self] change in
-            guard case .downloads = change else { return }
-            self?.reloadSoon()
-        }
+        // Rows read their own live progress; the lists change only when a song changes state.
+        observation = music.downloadStates.$marks.map { $0.mapValues(\.state) }.removeDuplicates().dropFirst()
+            .sink { [weak self] _ in self?.reloadSoon() }
         cellularObserver = NotificationCenter.default.addObserver(forName: .nativeDownloadsCellularChanged, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.cellularAllowed = BackgroundDownloads.cellularAllowed }
         }
@@ -428,7 +415,7 @@ struct FailedDownloadsHeader: View {
     }
 
     func load() async {
-        guard entries.isEmpty else { return }
+        guard groups.isEmpty else { return }
         await read()
     }
 
@@ -448,20 +435,17 @@ struct FailedDownloadsHeader: View {
         }
         if reading { again = true; return }
         reading = true
-        if entries.isEmpty { loading = true }
+        if groups.isEmpty { loading = true }
         if music.fixture { Self.seedFixture(core) }
-        let text = try? await Task.detached { try core.downloads() }.value
+        let found = try? await Task.detached { groupDownloads(downloadEntries(decodeRows(try core.downloads()))) }.value
         let free = await Task.detached { Self.freeSpace() }.value
-        let marks = music.downloadStates.marks
-        let waiting = music.downloads?.waitingSongIDs() ?? []
-        if let text {
-            entries = downloadEntries(decodeRows(text), marks: marks)
+        if let found {
+            groups = found
             error = nil
         } else {
             error = "Could not read downloads."
         }
         freeBytes = free
-        waitingIDs = waiting
         reading = false
         loading = false
         loaded = true

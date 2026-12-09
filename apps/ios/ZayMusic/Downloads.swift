@@ -54,12 +54,6 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         }
     }
 
-    /// Instance spelling for screens that already hold the downloads object.
-    var cellularAllowed: Bool {
-        get { Self.cellularAllowed }
-        set { Self.cellularAllowed = newValue }
-    }
-
     let core: NativeCore
     private let lock = NSLock()
     private var lastNotification = Date.distantPast
@@ -71,18 +65,14 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     private var restarting: Set<String> = []
     /// Songs the cellular switch still intends to restart. An explicit cancel clears the mark.
     private var switching: Set<String> = []
-    /// Songs whose transfers are waiting for connectivity. Guarded by `lock`.
-    private var waitingSongs: Set<String> = []
     private var cellularObserver: NSObjectProtocol?
     lazy var session: URLSession = {
         let configuration = URLSessionConfiguration.background(withIdentifier: "io.zaymusic.downloads")
         configuration.httpMaximumConnectionsPerHost = 2
         configuration.sessionSendsLaunchEvents = true
         configuration.isDiscretionary = false
-        // The session default applies to every task; each request also sets it, so a
-        // preference change can be honoured without waiting for a new session.
-        configuration.allowsCellularAccess = Self.cellularAllowed
-        configuration.waitsForConnectivity = true
+        // Each request carries the cellular permission. A session that refused cellular would
+        // overrule them all, so switching cellular back on would do nothing until a relaunch.
         return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }()
     init(core: NativeCore) {
@@ -123,12 +113,6 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
             if self.restored { operation() }
             else { self.waitingToRestore.append(operation) }
         }
-    }
-
-    /// The songs currently held back by a Wi-Fi-only preference or an unavailable network.
-    func waitingSongIDs() -> Set<String> {
-        lock.lock(); defer { lock.unlock() }
-        return waitingSongs
     }
 
     func enqueueMany(_ songs: [[String: Any]]) async -> (started: Int, failed: Int) {
@@ -198,7 +182,6 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             whenRestored {
                 let result = Result { try update() }
-                self.forgetWaiting(ids)
                 if let ids {
                     ids.forEach { self.switching.remove($0); self.restarting.remove($0) }
                 } else {
@@ -217,19 +200,6 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
                 continuation.resume(with: result)
             }
         }
-    }
-
-    private func forgetWaiting(_ ids: [String]?) {
-        lock.lock()
-        if let ids { ids.forEach { waitingSongs.remove($0) } } else { waitingSongs.removeAll() }
-        lock.unlock()
-    }
-
-    private func clearWaiting(_ id: String) {
-        lock.lock()
-        let removed = waitingSongs.remove(id) != nil
-        lock.unlock()
-        if removed { changed(force: false) }
     }
 
     /// Re-queues transfers whose request permission no longer matches the preference.
@@ -314,20 +284,13 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         let value = decodeJSON(downloadTask.taskDescription ?? "{}")
         if let id = value["id"] as? String, let ticket = value["ticket"] as? UInt64 {
-            clearWaiting(id)
             try? core.downloadProgress(id: id, ticket: ticket, received: UInt64(max(0, totalBytesWritten)), total: UInt64(max(0, totalBytesExpectedToWrite)))
             changed(force: false)
         }
     }
-    func urlSession(_ session: URLSession, taskIsWaitingForConnectivity task: URLSessionTask) {
-        guard let id = decodeJSON(task.taskDescription ?? "{}")["id"] as? String else { return }
-        lock.lock(); waitingSongs.insert(id); lock.unlock()
-        changed(force: false)
-    }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         let value = decodeJSON(downloadTask.taskDescription ?? "{}")
         guard let id = value["id"] as? String, let ticket = value["ticket"] as? UInt64 else { return }
-        clearWaiting(id)
         let mime = downloadTask.response?.mimeType ?? ""
         guard let response = downloadTask.response as? HTTPURLResponse, (200...299).contains(response.statusCode), !mime.contains("json"), !mime.contains("text/html") else {
             try? core.failDownload(id: id, ticket: ticket, reason: "http"); changed(); return
@@ -340,7 +303,6 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         guard let error else { return }
         let value = decodeJSON(task.taskDescription ?? "{}")
         guard let id = value["id"] as? String, let ticket = value["ticket"] as? UInt64 else { return }
-        clearWaiting(id)
         // A transfer we cancelled for a Wi-Fi-only switch, a cancel or a retry is not a
         // failure: its ticket is retired, and the replacement owns the record now.
         if (error as NSError).code == NSURLErrorCancelled { changed(); return }

@@ -16,24 +16,15 @@ final class DownloadScreenLogicTests: XCTestCase {
                       download: ["state": state, "progress": 0, "error": NSNull()])
     }
 
-    func testLiveMarksWinOverStoredRows() {
-        let marks = downloadMarks([
-            "a": ["state": "downloading", "progress": 0.5, "error": NSNull()],
-            "b": ["state": "failed", "progress": 0.2, "error": "Download connection failed; retry."],
-        ])
-        let entries = downloadEntries([record("a", state: "ready", progress: 1),
-                                       record("b", state: "queued"),
-                                       ["song": ["title": "No id"]]], marks: marks)
-        XCTAssertEqual(entries.map(\.id), ["a", "b"])
-        XCTAssertEqual(entries[0].state, "downloading")
+    func testRowsWithoutASongIDAreSkipped() {
+        let entries = downloadEntries([record("a", state: "downloading", progress: 0.5), ["song": ["title": "No id"]]])
+        XCTAssertEqual(entries.map(\.id), ["a"])
         XCTAssertEqual(entries[0].progress, 0.5)
         XCTAssertTrue(entries[0].active)
-        XCTAssertEqual(entries[1].state, "failed")
-        XCTAssertEqual(entries[1].error, "Download connection failed; retry.")
     }
 
     func testEntriesKeepTheirDownloadRecordForTheSharedMenu() {
-        let entries = downloadEntries([record("a", state: "failed", error: "http")], marks: [:])
+        let entries = downloadEntries([record("a", state: "failed", error: "http")])
         let download = entries[0].row["download"] as? [String: Any]
         XCTAssertEqual(download?["state"] as? String, "failed")
         XCTAssertEqual(download?["error"] as? String, "http")
@@ -81,7 +72,7 @@ final class DownloadScreenLogicTests: XCTestCase {
 
     func testPlainErrorsSayWhatHappened() {
         XCTAssertTrue(plainDownloadError("Server rejected the download.").contains("server couldn't send"))
-        XCTAssertTrue(plainDownloadError("Could not store the downloaded file.").contains("space"))
+        XCTAssertTrue(plainDownloadError("Could not store the downloaded file.").contains("save this song"))
         XCTAssertTrue(plainDownloadError("Download interrupted; retry.").contains("stopped"))
         XCTAssertTrue(plainDownloadError("Download connection failed; retry.").contains("connect"))
         XCTAssertEqual(plainDownloadError(nil), "The download didn't finish. Try again.")
@@ -90,18 +81,19 @@ final class DownloadScreenLogicTests: XCTestCase {
     }
 
     func testStatusTextNeverClaimsFailureWhileWaiting() {
-        XCTAssertEqual(downloadStatusText(progress: 0.5, waiting: false), "Downloading · 50%")
-        XCTAssertEqual(downloadStatusText(progress: 0.004, waiting: false), "Downloading · 1%")
-        XCTAssertEqual(downloadStatusText(progress: 0, waiting: false), "Waiting to download")
-        XCTAssertEqual(downloadStatusText(progress: 0.5, waiting: true), "Waiting for Wi-Fi")
-        XCTAssertEqual(downloadStatusText(progress: .nan, waiting: false), "Waiting to download")
+        XCTAssertEqual(downloadStatusText(progress: 0.5, waiting: nil), "Downloading · 50%")
+        XCTAssertEqual(downloadStatusText(progress: 0.004, waiting: nil), "Downloading · 1%")
+        XCTAssertEqual(downloadStatusText(progress: 0, waiting: nil), "Waiting to download")
+        XCTAssertEqual(downloadStatusText(progress: 0.5, waiting: "Waiting for Wi-Fi"), "Waiting for Wi-Fi")
+        XCTAssertEqual(downloadStatusText(progress: .nan, waiting: nil), "Waiting to download")
     }
 
     func testCellularRuleOnlyBlocksOnCellularOrNoNetwork() {
-        XCTAssertFalse(downloadWaitsForWiFi(cellularAllowed: true, pathIsCellular: true, pathSatisfied: true))
-        XCTAssertFalse(downloadWaitsForWiFi(cellularAllowed: false, pathIsCellular: false, pathSatisfied: true))
-        XCTAssertTrue(downloadWaitsForWiFi(cellularAllowed: false, pathIsCellular: true, pathSatisfied: true))
-        XCTAssertTrue(downloadWaitsForWiFi(cellularAllowed: false, pathIsCellular: false, pathSatisfied: false))
+        XCTAssertNil(downloadWaitReason(cellularAllowed: true, pathIsCellular: true, pathSatisfied: true))
+        XCTAssertNil(downloadWaitReason(cellularAllowed: false, pathIsCellular: false, pathSatisfied: true))
+        XCTAssertEqual(downloadWaitReason(cellularAllowed: false, pathIsCellular: true, pathSatisfied: true), "Waiting for Wi-Fi")
+        XCTAssertEqual(downloadWaitReason(cellularAllowed: false, pathIsCellular: false, pathSatisfied: false), "Waiting for Wi-Fi")
+        XCTAssertEqual(downloadWaitReason(cellularAllowed: true, pathIsCellular: false, pathSatisfied: false), "Waiting for a connection")
     }
 
     func testStorageCopyAndCapacityBar() {

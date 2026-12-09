@@ -46,21 +46,11 @@ struct DownloadGroups {
     var isEmpty: Bool { active.isEmpty && failed.isEmpty && ready.isEmpty }
 }
 
-/// Rows from the core's `downloads()` reply. A live mark wins over the row's stored copy,
-/// so the screen never shows an older state than the catalog.
-func downloadEntries(_ rows: [[String: Any]], marks: [String: DownloadMark]) -> [DownloadEntry] {
+/// Rows from the core's `downloads()` reply, which is always the newest state.
+func downloadEntries(_ rows: [[String: Any]]) -> [DownloadEntry] {
     rows.compactMap { row in
         guard let song = row["song"] as? [String: Any], let id = song["id"] as? String, !id.isEmpty else { return nil }
-        let stored = row["download"] as? [String: Any] ?? row
-        var record = stored
-        if let mark = marks[id] {
-            record["state"] = mark.state
-            record["progress"] = mark.progress
-            record["error"] = mark.error ?? NSNull()
-        } else if record["state"] == nil {
-            record["state"] = ""
-        }
-        return DownloadEntry(song: song, download: record)
+        return DownloadEntry(song: song, download: row["download"] as? [String: Any] ?? row)
     }
 }
 
@@ -118,23 +108,24 @@ func plainDownloadError(_ message: String?) -> String {
     let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return "The download didn't finish. Try again." }
     if text.contains("rejected") { return "The server couldn't send this song. Try again." }
-    if text.contains("store") || text.contains("space") { return "Not enough space on this iPhone." }
+    if text.contains("store") || text.contains("space") { return "Couldn't save this song. Check this iPhone's free space and try again." }
     if text.contains("interrupted") { return "The download stopped before it finished. Try again." }
     if text.contains("connection") || text.contains("connect") { return "Couldn't connect to your server. Check your connection and try again." }
     return "The download didn't finish. Try again."
 }
 
 /// The line under a song that is still on its way. Never says "failed" while waiting.
-func downloadStatusText(progress: Double, waiting: Bool) -> String {
-    if waiting { return "Waiting for Wi-Fi" }
+func downloadStatusText(progress: Double, waiting: String?) -> String {
+    if let waiting { return waiting }
     let value = progress.isFinite ? min(max(progress, 0), 1) : 0
     guard value > 0 else { return "Waiting to download" }
     return "Downloading · \(max(1, Int((value * 100).rounded())))%"
 }
 
-/// A Wi-Fi-only preference meets a cellular (or absent) connection, so transfers wait.
-func downloadWaitsForWiFi(cellularAllowed: Bool, pathIsCellular: Bool, pathSatisfied: Bool) -> Bool {
-    !cellularAllowed && (!pathSatisfied || pathIsCellular)
+/// Why transfers are held back right now, or nil when they can run.
+func downloadWaitReason(cellularAllowed: Bool, pathIsCellular: Bool, pathSatisfied: Bool) -> String? {
+    if !cellularAllowed && (!pathSatisfied || pathIsCellular) { return "Waiting for Wi-Fi" }
+    return pathSatisfied ? nil : "Waiting for a connection"
 }
 
 /// "1.2 GB used · 48 GB free on this iPhone".

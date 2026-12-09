@@ -12,6 +12,9 @@ func playerHeaderText(context: [String: Any], viaRadio: Bool) -> PlayerHeaderTex
     if kind == "liked" {
         return PlayerHeaderText(caption: "PLAYING FROM", title: "Liked Songs", collectionKind: kind)
     }
+    if kind == "downloads" {
+        return PlayerHeaderText(caption: "PLAYING FROM", title: "Downloads", collectionKind: kind)
+    }
     let caption: String
     switch kind {
     case "playlists": caption = "PLAYING FROM PLAYLIST"

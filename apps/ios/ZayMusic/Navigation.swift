@@ -69,6 +69,7 @@ struct CollectionRef: Hashable {
 
     func openCollection(_ kind: String, row: [String: Any]) {
         if kind == "liked" { open(.page("Liked Songs")) }
+        else if kind == "downloads" { open(.page("Downloads")) }
         else if let collection = CollectionRef(kind: kind, row: row) { open(.collection(collection)) }
     }
 
