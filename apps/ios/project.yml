@@ -20,6 +20,13 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: ZayMusic
+        # Loose icon files (apps/ios/ZayMusic/AppIcon), since asset catalogs can't be compiled on Linux.
+        CFBundleIcons:
+          CFBundlePrimaryIcon:
+            CFBundleIconFiles: [AppIcon60x60]
+        CFBundleIcons~ipad:
+          CFBundlePrimaryIcon:
+            CFBundleIconFiles: [AppIcon60x60, AppIcon76x76]
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
         NSAppTransportSecurity:

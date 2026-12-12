@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="night" x2=".35" y2="1">
+      <stop stop-color="#13382f"/><stop offset=".6" stop-color="#071916"/><stop offset="1" stop-color="#030b0b"/>
+    </linearGradient>
+    <linearGradient id="top" x1="0" y1=".2" x2=".9" y2=".5">
+      <stop stop-color="#82ffd5"/><stop offset=".5" stop-color="#26dc87"/><stop offset="1" stop-color="#00604c"/>
+    </linearGradient>
+    <linearGradient id="tail" x1=".13" y1=".65" x2="1" y2=".32">
+      <stop stop-color="#005244"/><stop offset=".58" stop-color="#1ed760"/><stop offset="1" stop-color="#8fff83"/>
+    </linearGradient>
+    <linearGradient id="front" x1=".8" y1="0" x2=".19" y2="1">
+      <stop stop-color="#c5ffea"/><stop offset=".45" stop-color="#62ffac"/><stop offset="1" stop-color="#18df60"/>
+    </linearGradient>
+  <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024"><rect width="1024" height="1024" fill="white"/><rect x="300" y="0" width="22" height="1024" fill="black"/><rect x="372" y="0" width="22" height="1024" fill="black"/><rect x="444" y="0" width="22" height="1024" fill="black"/><rect x="516" y="0" width="22" height="1024" fill="black"/><rect x="588" y="0" width="22" height="1024" fill="black"/><rect x="660" y="0" width="22" height="1024" fill="black"/><rect x="732" y="0" width="22" height="1024" fill="black"/></mask></defs>
+  <path fill="url(#night)" d="M0 0H1024V1024H0Z"/>
+  <path fill="url(#top)" d="M183 393Q158 393 173 370L240 267Q278 207 353 207H733L726 393Z"/>
+  <path fill="url(#tail)" d="M841 631Q866 631 851 654L784 757Q746 817 671 817H291L298 631Z"/>
+  <path mask="url(#m)" fill="url(#front)" d="M733 207A93 93 0 0 1 797.38 367.11L355.38 791.11A93 93 0 0 1 226.62 656.89L668.62 232.89A93 93 0 0 1 733 207Z"/>
+</svg>

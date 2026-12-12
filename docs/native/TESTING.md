@@ -14,6 +14,11 @@ Enable Tailscale, open the link, then share/import the `.ipa` into LiveContainer
 Select ZayMusic and launch it inside LiveContainer. No Apple developer account,
 extensions, Live Activities or CarPlay are required.
 
+The app icon is drawn in `apps/ios/AppIcon.svg`. Asset catalogs can't be compiled on
+Linux, so `python3 scripts/native-ios-icon.py` renders it into the loose PNGs in
+`apps/ios/ZayMusic/AppIcon` that `CFBundleIcons` names; commit them after changing the SVG.
+The IPA build fails if an icon it names is missing.
+
 The build fails unless the app links the iOS 26 or newer SDK (the system glass design
 depends on it), keeps iOS 17 as its minimum, declares background audio and is unsigned.
 

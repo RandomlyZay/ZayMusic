@@ -152,6 +152,8 @@ def ipa(tools):
          *project['settings']['base']['OTHER_LDFLAGS'], '-o', bundle / APP])
     (bundle / 'Info.plist').write_bytes(plistlib.dumps(info_plist(tools), fmt=plistlib.FMT_BINARY))
     (bundle / 'PkgInfo').write_bytes(b'APPL????')
+    for icon in sorted((IOS / APP / 'AppIcon').glob('*.png')):
+        shutil.copy2(icon, bundle / icon.name)
     verify(tools, bundle)
     output = ROOT / f'build/{APP}-unsigned.ipa'
     output.unlink(missing_ok=True)
@@ -173,6 +175,11 @@ def verify(tools, bundle):
     for expected in ('platform ios', f'minos {tools.minimum}', f'sdk {tools.sdk_version}'):
         if expected not in headers.lower():
             fail(f'unexpected executable: missing "{expected}"')
+    info = plistlib.loads((bundle / 'Info.plist').read_bytes())
+    for icons in ('CFBundleIcons', 'CFBundleIcons~ipad'):
+        for name in info[icons]['CFBundlePrimaryIcon']['CFBundleIconFiles']:
+            if not (bundle / f'{name}@2x.png').is_file():
+                fail(f'app icon {name}@2x.png is missing; run scripts/native-ios-icon.py')
     if 'LC_CODE_SIGNATURE' in headers:
         fail('LiveContainer delivery must remain unsigned')
 
