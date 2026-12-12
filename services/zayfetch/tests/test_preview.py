@@ -135,7 +135,7 @@ def test_no_substitution_in_the_middle_of_a_stream(monkeypatch):
 def test_preview_and_save_share_two_authenticated_audio_sources(monkeypatch, tmp_path):
     monkeypatch.setattr(main.downloader, "cookies_file", lambda: "/fixture")
     opts = main.previews._ydl_options(True)
-    assert opts["extractor_args"]["youtube"]["player_client"] == ["tv_downgraded", "web_music"]
+    assert opts["extractor_args"]["youtube"]["player_client"] == ["web_music"]
     assert opts["format"] == "bestaudio[ext=m4a][protocol=https]"
     command = main.downloader.build_cmd("example1234", tmp_path)
     assert "--cookies" in command

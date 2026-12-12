@@ -112,6 +112,28 @@ def _probe_duration(path: Path) -> float:
     return 0.0
 
 
+_repairs = ThreadPoolExecutor(max_workers=1, thread_name_prefix="metadata-repair")
+_repair_available = threading.BoundedSemaphore()
+
+
+def _optional_tags(title: str, artist: str, album: str, budget: float = 2.0) -> dict:
+    """A slow external catalog cannot block saves or build a backlog."""
+    from .musicbrainz_repair import repair_metadata
+
+    if not _repair_available.acquire(blocking=False):
+        return {}
+    try:
+        work = _repairs.submit(repair_metadata, title=title, artist=artist, album=album)
+    except RuntimeError:
+        _repair_available.release()
+        return {}
+    work.add_done_callback(lambda _: _repair_available.release())
+    try:
+        return work.result(timeout=budget)
+    except TimeoutError:
+        return {}
+
+
 def run_job(job: FetchJob) -> None:
     """Synchronous pipeline for one job: download → tag → loudness → move → scan."""
     job_id = job.id
@@ -192,11 +214,9 @@ def run_job(job: FetchJob) -> None:
         # artist/title/album — but never let it override explicit overrides
         # (e.g. album-view adds already know the record).
         ov = job.overrides
-        if not (ov and ov.artist and ov.album):
+        if not (ov and ov.artist and (ov.album or album)):
             try:
-                from .musicbrainz_repair import repair_metadata
-
-                fixed = repair_metadata(title=title, artist=artist, album=album)
+                fixed = _optional_tags(title, artist, album)
                 title = fixed.get("title", title)
                 artist = fixed.get("artist", artist)
                 album = fixed.get("album", album)
@@ -1148,6 +1168,14 @@ def search(q: str = Query(..., min_length=1), limit: int = Query(10, ge=1, le=50
         if c.videoId not in seen:
             seen[c.videoId] = c
     out = list(seen.values())[:limit]
+    # Prepare just one exact song match. Partial keystrokes, albums and
+    # other results should not compete with actual playback.
+    if out and out[0].source == "ytmusic" and not pinned_title:
+        first = out[0]
+        terms = (first.title, f"{first.title} {first.channel}", f"{first.channel} {first.title}")
+        if (len(q.strip()) >= 3 and re.fullmatch(r"[A-Za-z0-9_-]{11}", first.videoId)
+                and any(ranking._normalize(q) == ranking._normalize(t) for t in terms)):
+            previews.warm([first.videoId])
     # Spelling correction is a separate cheap lookup: only when the query
     # parses as artist+title and Last.fm knows a correction. Never blocks.
     correction: Correction | None = None

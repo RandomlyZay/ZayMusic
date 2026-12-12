@@ -39,3 +39,18 @@ def test_search_source_selects_one_provider(monkeypatch):
     # the youtube path computes the same artist signal so the frontend can
     # merge both responses by score
     assert calls == ["youtube", "find_albums"]
+
+
+def test_exact_search_warms_only_the_first_recording(monkeypatch):
+    monkeypatch.setattr(main, "TOKEN", "")
+    hits = [Candidate(videoId=key, source="ytmusic", title="Love", channel="Musiq Soulchild")
+            for key in ["primary1234", "second12345"]]
+    monkeypatch.setattr(main, "_search_providers", lambda *a: (hits, [], ""))
+    monkeypatch.setattr(main.discovery, "ytm_suggestions", lambda *a: [])
+    monkeypatch.setattr(main.discovery, "lastfm_correction", lambda *a: None)
+    calls = []
+    monkeypatch.setattr(main.previews, "warm", calls.append)
+    client = TestClient(main.app)
+    for text in ["Lov", "Love Musiq Soulchild"]:
+        assert client.get("/search", params={"q":text}).status_code == 200
+    assert calls == [["primary1234"]]

@@ -118,3 +118,23 @@ def test_save_retries_only_a_verified_recording_inside_the_same_job(monkeypatch,
     assert saved.status == "done" and saved.videoId == primary
     assert (tmp_path / "song.m4a").read_bytes() == b"mock"
     assert not (tmp_path / "staging" / job.id).exists()
+
+
+def test_slow_optional_metadata_cannot_delay_subsequent_saves(monkeypatch):
+    import threading
+    from zayfetch import musicbrainz_repair
+
+    done = threading.Event()
+    calls = []
+    def stalled(**kwargs):
+        calls.append(kwargs["title"])
+        done.wait(timeout=5)
+        return {}
+
+    monkeypatch.setattr(musicbrainz_repair, "repair_metadata", stalled)
+    try:
+        assert main._optional_tags("First", "Artist", "", budget=0.05) == {}
+        assert main._optional_tags("Second", "Artist", "", budget=0.05) == {}
+        assert calls == ["First"]
+    finally:
+        done.set()

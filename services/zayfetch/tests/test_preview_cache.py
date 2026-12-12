@@ -116,3 +116,13 @@ def test_cache_is_bounded(monkeypatch):
     for i in range(5):
         preview._store(f"vid{i}", f"https://x/{i}")
     assert list(preview._cache) == ["vid2", "vid3", "vid4"]
+
+
+def test_missing_music_format_uses_second_authenticated_client(monkeypatch):
+    def unavailable(video, *, with_cookies):
+        assert with_cookies
+        raise preview._NoAudio()
+
+    monkeypatch.setattr(preview, "_extract_in_process", unavailable)
+    monkeypatch.setattr(preview, "_extract_cli", lambda video, *, with_cookies: "fallback" if with_cookies else None)
+    assert preview.extract_once("aaaaaaaaaaa", with_cookies=True) == "fallback"
