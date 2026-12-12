@@ -310,6 +310,7 @@ enum CatalogChange {
                      rows: updated, failure: "Could not remove the song.") { music, result in
             let core = music.core
             let removed = result["removedIds"] as? [String] ?? []
+            if !removed.isEmpty { music.savedSongs.remove(removed) }
             let message = removed.contains(songId) ? "Moved to Recently Deleted for 30 days" : "Removed from \(self.title)"
             music.toasts.show(message, style: .success) {
                 Task {
@@ -329,7 +330,9 @@ enum CatalogChange {
         var updated = rows
         updated.insert(song, at: index)
         savePlaylist(["op": "insert", "index": index, "songId": songId],
-                     rows: updated, failure: "Could not restore the song.", isUndo: true)
+                     rows: updated, failure: "Could not restore the song.", isUndo: true) { music, _ in
+            music.savedSongs.restore([songId])
+        }
     }
 
     private func savePlaylist(_ command: [String: Any], rows updated: [[String: Any]], failure: String,

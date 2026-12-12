@@ -70,6 +70,7 @@ struct RecentlyDeletedScreen: View {
             }.value
             guard music.core === core else { return }
             songs?.removeAll { $0.id == song.id }
+            music.savedSongs.restore([song.id])
             failed = false
             music.changes.send(.playlists(id: "", deleted: false))
             music.syncLibrary()

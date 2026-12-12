@@ -21,14 +21,6 @@ struct SongRow: View {
         HStack(spacing: 4) {
             playButton
             LabelSongButton(song: song)
-            Menu {
-                SongMenu(song: song, context: context, trailingAction: trailingAction)
-            } label: {
-                RowMenuLabel()
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Song actions for \(rowTitle(song))")
-            .accessibilityIdentifier("song-actions-\(id)")
         }
         .listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 12))
@@ -133,21 +125,29 @@ private struct SongRowContent: View {
 }
 
 struct LabelSongButton: View {
+    @EnvironmentObject private var music: Music
     @EnvironmentObject private var presenter: Presenter
     @Environment(\.presentationHost) private var host
     let song: [String: Any]
 
+    var player = false
+
     var body: some View {
-        Button { presenter.present(.playlist(PlaylistSelection(song: song)), from: host) } label: {
-            Image(systemName: "plus.circle")
-                .font(.title3)
-                .foregroundStyle(.secondary)
+        let match = music.savedSongs.match(song)
+        let saved = match != nil
+        Button {
+            presenter.present(.playlist(PlaylistSelection(song: match ?? song)), from: host)
+        } label: {
+            Image(systemName: saved ? "checkmark.circle.fill" : "plus.circle")
+                .font(player ? .title2 : .title3)
+                .foregroundStyle(saved ? Theme.accent : (player ? Color.white : Color.secondary))
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Choose labels for \(rowTitle(song))")
-        .accessibilityIdentifier("song-labels-\(song["id"] as? String ?? "unknown")")
+        .accessibilityLabel(player ? "Choose labels" : "Choose labels for \(rowTitle(song))")
+        .accessibilityValue(saved ? "In library" : "Not in library")
+        .accessibilityIdentifier(player ? "current-labels" : "song-labels-\(song["id"] as? String ?? "unknown")")
     }
 }
 
@@ -169,12 +169,9 @@ struct CollectionRow: View {
     var libraryItem = false
 
     var body: some View {
-        HStack(spacing: 4) {
-            openButton
-            CollectionRowMenu(item: item, kind: kind, page: page)
-        }
-        .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 12))
+        openButton
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
     }
 
     private var openButton: some View {
@@ -193,22 +190,5 @@ struct CollectionRow: View {
         .buttonStyle(.plain)
         .contextMenu { CollectionMenu(item: item, kind: kind, page: page) }
         .accessibilityIdentifier("\(libraryItem ? "library-item" : "row")-\(item["id"] as? String ?? "unknown")")
-    }
-}
-
-struct CollectionRowMenu: View {
-    let item: [String: Any]
-    let kind: String
-    let page: String
-
-    var body: some View {
-        Menu {
-            CollectionMenu(item: item, kind: kind, page: page)
-        } label: {
-            RowMenuLabel()
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Collection actions for \(rowTitle(item))")
-        .accessibilityIdentifier("collection-actions-\(item["id"] as? String ?? "unknown")")
     }
 }

@@ -19,7 +19,7 @@ struct SongMenu: View {
     var body: some View {
         if !((song["id"] as? String ?? "").isEmpty) {
             Section { queueActions }
-            Section { libraryActions }
+            Section { SongLikeButton(song: song, context: context) }
             Section { destinations }
             if let action = trailingAction {
                 Section {
@@ -39,15 +39,6 @@ struct SongMenu: View {
             }
             Button { music.action("playLast", song) } label: {
                 Label("Add to queue", systemImage: "text.append")
-            }
-        }
-    }
-
-    private var libraryActions: some View {
-        Group {
-            SongLikeButton(song: song, context: context)
-            Button { presenter.present(.playlist(PlaylistSelection(song: song)), from: host) } label: {
-                Label("Choose labels", systemImage: "plus.circle")
             }
         }
     }

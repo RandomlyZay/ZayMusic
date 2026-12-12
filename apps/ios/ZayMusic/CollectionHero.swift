@@ -108,11 +108,14 @@ private struct CollectionLibraryActions: View {
             Button {
                 presenter.present(.playlist(PlaylistSelection(collection: item, kind: kind)), from: host)
             } label: {
-                Image(systemName: "plus.circle").font(.title2)
+                Image(systemName: saved ? "checkmark.circle.fill" : "plus.circle")
+                    .font(.title2)
+                    .foregroundStyle(saved ? Theme.accent : Color.primary)
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Label all songs")
+            .accessibilityValue(saved ? "Album saved" : "Album not saved")
             .accessibilityIdentifier("album-acquire-playlist")
         case "artists":
             Button(action: toggleSaved) {

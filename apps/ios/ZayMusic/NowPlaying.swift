@@ -167,7 +167,7 @@ private struct PlayerDetails: View {
             }
             HStack(spacing: 0) {
                 CurrentSongSaveButton()
-                CurrentSongLabelsButton()
+                LabelSongButton(song: music.currentSongRow, player: true)
             }
         }
     }
@@ -249,25 +249,6 @@ private struct CurrentSongSaveButton: View {
             .accessibilityLabel(liked ? "Unlike" : "Like")
             .accessibilityIdentifier("current-like")
         }
-    }
-}
-
-private struct CurrentSongLabelsButton: View {
-    @EnvironmentObject private var music: Music
-    @EnvironmentObject private var presenter: Presenter
-
-    var body: some View {
-        Button {
-            presenter.present(.playlist(PlaylistSelection(song: music.currentSongRow)), from: .player)
-        } label: {
-            Image(systemName: "plus.circle")
-                .font(.title2)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Choose labels")
-        .accessibilityIdentifier("current-labels")
     }
 }
 

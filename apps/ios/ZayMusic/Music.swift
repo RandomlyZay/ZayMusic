@@ -26,6 +26,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     @Published var playContext: [String: Any] = [:]
     @Published var storageBytes: UInt64 = 0
     let librarySync = LibrarySync()
+    @Published var savedSongs = SavedSongs()
     @Published var failedSelection: [String: Any]?
     let changes = PassthroughSubject<CatalogChange, Never>()
     let toasts: Toasts
@@ -60,6 +61,10 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         core = NativeEnvironment.shared.core
         downloads = NativeEnvironment.shared.downloads
         if let core {
+            if let cached = try? core.setting(key: "library.removed", value: nil),
+               let removed = try? JSONDecoder().decode(Set<String>.self, from: Data(cached.utf8)) {
+                savedSongs = SavedSongs(removed: removed)
+            }
             let snapshot = decodeJSON((try? core.queueCommand(command: "{}")) ?? "{}")
             autoplay = snapshot["autoplay"] as? Bool ?? true
             applyModes(snapshot)

@@ -11,6 +11,7 @@ struct OfflineLibrary {
     }
     let tracks: [Track]
     let labels: [[String: Any]]
+    let savedSongs: SavedSongs
     let removed: Set<String>
     let revision: String
     let cellular: Set<String>
@@ -38,6 +39,7 @@ struct OfflineLibrary {
         self.removed = Set(removed)
         guard self.removed.isDisjoint(with: seen), !self.removed.contains("") else { return nil }
         self.revision = revision
+        savedSongs = SavedSongs(songs: songs, removed: self.removed)
         initial = (initialIDs ?? seen).intersection(seen)
         cellular = Set(response["singleIds"] as? [String] ?? []).intersection(seen).subtracting(initial)
         self.tracks = tracks.filter(\.liked) + tracks.filter { !$0.liked }
@@ -85,5 +87,53 @@ struct OfflineLibrary {
             capacity -= track.bytes
         }
         return result
+    }
+}
+
+/// Match a preview that remains on screen after the server files it. Only
+/// offer the saved copy's labels when the recording identifies a single song.
+struct SavedSongs {
+    private var ids: Set<String>?
+    private var removed: Set<String>
+    private var recordings: [[String]: [[String: Any]]] = [:]
+
+    init(songs: [[String: Any]]? = nil, removed: Set<String> = []) {
+        self.removed = removed
+        guard let songs else { return }
+        ids = Set(songs.compactMap { $0["id"] as? String })
+        for song in songs {
+            if let key = Self.key(song) { recordings[key, default: []].append(song) }
+        }
+    }
+
+    private static func key(_ song: [String: Any]) -> [String]? {
+        guard let title = song["title"] as? String, let artist = song["artist"] as? String else { return nil }
+        let parts = [title, artist].map { $0.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        return parts.contains("") ? nil : parts
+    }
+
+    func match(_ song: [String: Any]) -> [String: Any]? {
+        guard isSongRow(song), let id = song["id"] as? String, !id.isEmpty else { return nil }
+        if isLibrarySong(song) {
+            // Before first sync, offline rows already carry their library IDs.
+            return !removed.contains(id) && (ids?.contains(id) ?? true) ? song : nil
+        }
+        guard let key = Self.key(song), let candidates = recordings[key],
+              let length = (song["duration"] as? NSNumber)?.doubleValue, length > 0 else { return nil }
+        let matches = candidates.filter { row in
+            guard let savedID = row["id"] as? String, !removed.contains(savedID),
+                  let duration = (row["duration"] as? NSNumber)?.doubleValue, duration > 0 else { return false }
+            return abs(duration - length) <= 2
+        }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    mutating func remove(_ retired: [String]) {
+        removed.formUnion(retired)
+    }
+
+    mutating func restore(_ restored: [String]) {
+        removed.subtract(restored)
+        ids?.formUnion(restored)
     }
 }

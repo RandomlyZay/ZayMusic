@@ -280,8 +280,11 @@ final class Screenshots: XCTestCase {
         let next = app.buttons["queue-row-fixture-2"]
         XCTAssertTrue(next.waitForExistence(timeout: 10), "The album's next song is queued")
         capture("QueueSheet", app: app)
-        app.buttons["queue-actions-fixture-2"].tap()
+        XCTAssertFalse(app.buttons["queue-actions-fixture-2"].exists)
+        XCTAssertTrue(app.buttons["song-labels-fixture-2"].exists)
+        next.press(forDuration: 0.8)
         XCTAssertTrue(app.buttons["Remove from queue"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Choose labels"].exists)
         app.buttons["Remove from queue"].tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: next)
         waitForExpectations(timeout: 10)
@@ -310,9 +313,9 @@ final class Screenshots: XCTestCase {
         app.buttons["Albums"].tap()
         XCTAssertTrue(app.buttons["library-item-fixture-album-1"].waitForExistence(timeout: 10))
         openQueueSheet(app: app)
-        let actions = app.buttons["queue-actions-fixture-2"]
+        let actions = app.buttons["queue-row-fixture-2"]
         XCTAssertTrue(actions.waitForExistence(timeout: 10))
-        actions.tap()
+        actions.press(forDuration: 0.8)
         app.buttons["Go to album"].tap()
         XCTAssertTrue(app.navigationBars["Fixture album 1"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.navigationBars["Play queue"].exists)
@@ -332,6 +335,8 @@ final class Screenshots: XCTestCase {
         capture("Home", app: app)
         let songForPlaylist = app.buttons["song-labels-fixture-4"]
         reveal(songForPlaylist, app: app)
+        XCTAssertEqual(songForPlaylist.value as? String, "In library")
+        XCTAssertFalse(app.buttons["song-actions-fixture-4"].exists)
         songForPlaylist.tap()
         XCTAssertTrue(app.navigationBars["Choose labels"].waitForExistence(timeout: 10))
         let selectedSong = app.staticTexts["playlist-selected-song"]

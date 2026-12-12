@@ -6,7 +6,7 @@ import SwiftUI
 /// One flat list backs the whole sheet: the section headings are rows too, because `onMove`
 /// only moves inside one `ForEach`. `QueueLogic` turns a drag into the core's `moveItem`
 /// indexes. Edit mode is always on so every song row shows its drag handle; no delete
-/// controls are attached, so removal stays in the "…" menu.
+/// controls are attached, so removal lives in the long-press menu.
 struct NativeQueueSheet: View {
     @EnvironmentObject var music: Music
     @Environment(\.dismiss) private var dismiss
@@ -107,6 +107,15 @@ private struct QueueNowPlayingRow: View {
     @EnvironmentObject private var music: Music
 
     var body: some View {
+        HStack(spacing: 4) {
+            details
+            if music.hasCurrentSong { LabelSongButton(song: music.currentSongRow) }
+        }
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 12))
+    }
+
+    private var details: some View {
         HStack(spacing: 12) {
             ArtworkView(item: music.currentSong, kind: .song, size: 48)
             VStack(alignment: .leading, spacing: 2) {
@@ -125,8 +134,6 @@ private struct QueueNowPlayingRow: View {
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("queue-now-playing")
         .contextMenu { SongMenu(song: music.currentSongRow) }
-        .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
     }
 }
 
@@ -138,7 +145,7 @@ private struct QueueSongRow: View {
     private var id: String { row["id"] as? String ?? "unknown" }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 4) {
             Button { music.jumpToQueueRow(row) } label: {
                 HStack(spacing: 12) {
                     ArtworkView(item: row, kind: .song, size: 44)
@@ -153,16 +160,12 @@ private struct QueueSongRow: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("queue-row-\(id)")
             .accessibilityHint("Plays this song now")
-            Menu {
+            .contextMenu {
                 SongMenu(song: row, context: .init(page: "Queue"),
                          trailingAction: .init(title: "Remove from queue") { music.removeQueueRow(entry, song: row) })
-            } label: {
-                Image(systemName: "ellipsis")
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
             }
-            .accessibilityLabel("Queue actions for \(rowTitle(row))")
-            .accessibilityIdentifier("queue-actions-\(id)")
+            .accessibilityAction(named: "Remove from queue") { music.removeQueueRow(entry, song: row) }
+            LabelSongButton(song: row)
         }
         .frame(minHeight: 44)
         .listRowSeparator(.hidden)

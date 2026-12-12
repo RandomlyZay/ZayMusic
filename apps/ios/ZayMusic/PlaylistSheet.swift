@@ -509,6 +509,9 @@ private struct PlaylistChoice: Identifiable {
                 throw CocoaError(.fileReadCorruptFile)
             }
             queued = waiting
+            if core === music.core {
+                music.savedSongs.restore(songs.filter(isLibrarySong).compactMap { $0["id"] as? String })
+            }
             choices[index].membership = PlaylistMembership(selectionCount: songs.count, songCount: count + added,
                                                            contains: songs.count - queued, awaitingDownload: queued > 0)
             remember(id, core: core, previews: queued > 0 ? Self.previewIDs(songs) : [])
@@ -517,7 +520,10 @@ private struct PlaylistChoice: Identifiable {
             let result = try await Self.command(["op": "removeSongs", "id": id, "songIds": ids], core: core)
             guard let positions = result["removed"] as? [[String: Any]] else { throw CocoaError(.fileReadCorruptFile) }
             if !positions.isEmpty { removed[id] = positions }
-            if let ids = result["removedIds"] as? [String], !ids.isEmpty { movedToTrash = true }
+            if let ids = result["removedIds"] as? [String], !ids.isEmpty {
+                movedToTrash = true
+                if core === music.core { music.savedSongs.remove(ids) }
+            }
             choices[index].membership = PlaylistMembership(selectionCount: songs.count, songCount: count - positions.count, contains: 0)
             remember(id, core: core)
         }
@@ -539,6 +545,9 @@ private struct PlaylistChoice: Identifiable {
                                 command["op"] = "insert"
                                 command["id"] = id
                                 _ = try await Self.command(command, core: core)
+                                if music.core === core, let restored = position["songId"] as? String {
+                                    music.savedSongs.restore([restored])
+                                }
                             }
                             guard music.core === core else { return }
                             music.changes.send(.playlists(id: id, deleted: false))

@@ -57,3 +57,39 @@ final class OfflineLibraryTests: XCTestCase {
         XCTAssertEqual(OfflineLibrary(snapshot, initialIDs: [])?.removed, ["d"])
     }
 }
+
+extension OfflineLibraryTests {
+    func testCheckmarkFollowsMembershipThroughRemovalAndUndo() throws {
+        let library = try XCTUnwrap(OfflineLibrary(snapshot, initialIDs: nil))
+        var saved = library.savedSongs
+        let liked = ["id": "b", "starred": "1"]
+        XCTAssertNotNil(saved.match(["id": "a"]))
+        XCTAssertNotNil(saved.match(liked))
+        XCTAssertNil(saved.match(["id": "d", "starred": "1"]))
+        XCTAssertNil(saved.match(["id": "a", "browseKind": "albums"]))
+        saved.remove(["b"])
+        XCTAssertNil(saved.match(liked))
+        saved.restore(["b"])
+        XCTAssertNotNil(saved.match(liked))
+        let offline = SavedSongs(removed: ["b"])
+        XCTAssertNil(offline.match(liked))
+        XCTAssertNotNil(offline.match(["id": "a"]))
+    }
+
+    func testSavedPreviewUsesOnlyUnambiguousLibraryRecording() {
+        let preview: [String: Any] = ["id": "yt:preview", "title": "LOVE", "artist": "Musiq Soulchild", "duration": 305]
+        var track = preview
+        track["id"] = "local"
+        track["title"] = "Love"
+        track["duration"] = 304
+        var saved = SavedSongs(songs: [track])
+        XCTAssertEqual(saved.match(preview)?["id"] as? String, "local")
+        XCTAssertNil(saved.match(preview.merging(["duration": 390]) { _, new in new }))
+        XCTAssertNil(saved.match(["id": "yt:new", "starred": "1"]))
+        saved.remove(["local"])
+        XCTAssertNil(saved.match(preview))
+        var another = track
+        another["id"] = "other"
+        XCTAssertNil(SavedSongs(songs: [track, another]).match(preview))
+    }
+}

@@ -119,6 +119,7 @@ import UIKit
                         if total != library.tracks.count { total = library.tracks.count }
                         if previous != library.revision {
                             labels = library.labels
+                            music.savedSongs = library.savedSongs
                             attempted.subtract(library.removed)
                             // Wake an open label or Liked Songs after an asynchronous save or restore.
                             updatingViews = true
