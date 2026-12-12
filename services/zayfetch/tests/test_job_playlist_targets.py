@@ -108,3 +108,21 @@ def test_queued_and_failed_jobs_wait_without_writes(monkeypatch):
     importer.reconcile_job_targets()
     assert posts == []
     assert {t["jobStatus"] for t in store.list_job_targets()} == {"queued"}
+
+
+def test_library_timeout_never_discards_finished_job_target(monkeypatch):
+    import httpx
+
+    job = store.create_job("video001")
+    store.add_job_targets(job.id, ["label"])
+    store.update_job(job.id, status="done", result=JobResult(path="track.opus", songId="song"))
+    with monkeypatch.context() as outage:
+        def transient(*args, **kwargs):
+            raise httpx.ReadTimeout("timeout")
+        outage.setattr(importer, "_navidrome_get", transient)
+        importer.reconcile_job_targets()
+        assert len(store.list_job_targets()) == 1
+    posts = _posts(monkeypatch, {"label": []})
+    importer.reconcile_job_targets()
+    assert posts == [("updatePlaylist", {"playlistId": "label", "songIdToAdd": ["song"]})]
+    assert not store.list_job_targets()

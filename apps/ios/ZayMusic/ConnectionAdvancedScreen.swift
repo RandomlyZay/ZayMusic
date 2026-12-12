@@ -2,37 +2,43 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// Everything in the connection settings that most people never open: the Google API sign-in,
-/// manual cookies and the server's remote browser.
+/// Optional browser controls and explicit sign-out stay out of the normal import flow.
 struct ConnectionAdvancedScreen: View {
     @EnvironmentObject private var music: Music
     @StateObject private var connection = ConnectionStatusModel()
-    @State private var remote = ""
+    @State private var browser: URL?
+    @State private var confirmSignOut = false
+    @State private var confirmCookies = false
     @State private var cookieText = ""
     @State private var pending: String?
     @State private var feedback: [String: SettingsResult] = [:]
     @State private var choosingCookieFile = false
-    @State private var loaded = false
+    @State private var checkingBrowser = true
     @FocusState private var focus: Field?
 
-    private enum Field { case remote, cookies }
-
-    private var savedRemote: URL? {
-        validatedServerAddress(remote).flatMap { URL(string: $0) }
-    }
+    private enum Field { case cookies }
 
     var body: some View {
         Form {
             // Boxed so the form does not become one very large type on the main thread's small stack.
             AnyView(browserSection)
-            AnyView(oauthSection)
+            AnyView(sessionSection)
             AnyView(cookiesSection)
         }
         .navigationTitle("Advanced")
         .scrollDismissesKeyboard(.interactively)
-        .refreshable { await refresh() }
+        .refreshable { await load() }
         .task { await load() }
-        .task(id: connection.signingIn) { await pollWhileSigningIn() }
+        .confirmationDialog("Sign out of Google?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive) {
+                perform("oauthDisconnect", "account", ["op": "oauthDisconnect"], success: "Signed out of Google.")
+            }
+        }
+        .confirmationDialog("Remove browser cookies?", isPresented: $confirmCookies, titleVisibility: .visible) {
+            Button("Remove cookies", role: .destructive) {
+                perform("disconnect", "account", ["op": "disconnectCookies"], success: "Browser cookies removed.")
+            }
+        }
         // Return inserts a line in the multiline cookie editor, so the keyboard needs Done.
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -58,19 +64,18 @@ struct ConnectionAdvancedScreen: View {
 
     @ViewBuilder private var browserSection: some View {
         Section {
-            TextField("Remote browser URL", text: $remote, prompt: Text("https://server:8446/vnc.html"))
-                .keyboardType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .focused($focus, equals: .remote)
-                .accessibilityIdentifier("remote-browser-url")
-            PendingButton(title: "Save browser address", pending: pending == "remote", enabled: pending == nil && !trimmedRemote.isEmpty) {
-                saveRemote()
+            LabeledContent("Managed browser", value: youtubeBrowserState(connection.youtube))
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(youtubeBrowserState(connection.youtube))
+                .accessibilityIdentifier("managed-browser-status")
+            if let browser {
+                Link(destination: browser) { Label("Open remote browser", systemImage: "safari") }
+                    .accessibilityIdentifier("open-remote-browser")
+            } else if checkingBrowser {
+                ProgressView("Checking browser…")
+            } else {
+                Button("Browser unavailable. Retry") { Task { await loadBrowser() } }
             }
-            if let url = savedRemote {
-                Link(destination: url) { Label("Open remote browser", systemImage: "safari") }
-            }
-            result("browser", identifier: "browser-result")
         } header: {
             Text("Remote browser")
         } footer: {
@@ -78,59 +83,22 @@ struct ConnectionAdvancedScreen: View {
         }
     }
 
-    @ViewBuilder private var oauthSection: some View {
-        Section {
-            LabeledContent("API connection", value: connection.oauth["connected"] as? Bool == true ? "Connected" : "Disconnected")
-                .accessibilityIdentifier("oauth-state")
-            if let code = connection.flow["user_code"] as? String, !code.isEmpty {
-                Text(code).font(.title2.monospaced().weight(.semibold)).textSelection(.enabled)
-                    .accessibilityLabel("Authorization code \(code)")
-                    .accessibilityIdentifier("oauth-code")
-                if let text = connection.flow["verification_url"] as? String, let url = URL(string: text) {
-                    Link(destination: url) { Label("Authorize in browser", systemImage: "safari") }
+    private var sessionSection: some View {
+        Section("Session controls") {
+            if connection.youtube["configured"] as? Bool == true {
+                PendingButton(title: "Verify cookies", pending: pending == "verify", enabled: pending == nil) {
+                    perform("verify", "account", ["op": "verifyConnection"], success: "Cookies checked.")
                 }
-                Button {
-                    UIPasteboard.general.string = code
-                    feedback["oauth"] = SettingsResult(text: "Code copied.", failed: false)
-                } label: {
-                    Label("Copy code", systemImage: "doc.on.doc")
-                }
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("Waiting for authorization…").foregroundStyle(.secondary)
-                }
-                PendingButton(title: "Get a new code", pending: pending == "oauthStart", enabled: pending == nil) {
-                    perform("oauthStart", "oauth", ["op": "oauthStart"], success: "New code ready.")
-                }
-                // Cancelling forgets the pending code only; an existing connection is kept.
-                PendingButton(title: "Cancel sign-in", role: .cancel, pending: pending == "oauthCancel",
-                              enabled: pending == nil, identifier: "oauth-cancel") {
-                    perform("oauthCancel", "oauth", ["op": "oauthCancel"], success: "Sign-in cancelled.")
-                }
-            } else if connection.oauth["connected"] as? Bool == true {
-                PendingButton(title: "Disconnect Google API", role: .destructive, pending: pending == "oauthDisconnect", enabled: pending == nil) {
-                    perform("oauthDisconnect", "oauth", ["op": "oauthDisconnect"], success: "Google API disconnected.")
-                }
-            } else {
-                PendingButton(title: "Connect Google API", pending: pending == "oauthStart",
-                              enabled: pending == nil && connection.oauth["configured"] as? Bool == true) {
-                    perform("oauthStart", "oauth", ["op": "oauthStart"], success: "Enter the code to authorize ZayMusic.")
-                }
-                if connection.oauth["configured"] as? Bool != true {
-                    Text("Configure the OAuth client on the server first.").font(.footnote).foregroundStyle(.secondary)
+                PendingButton(title: "Remove cookies", role: .destructive, pending: pending == "disconnect", enabled: pending == nil) {
+                    confirmCookies = true
                 }
             }
-            if !connection.oauthError.isEmpty {
-                Label(connection.oauthError, systemImage: "exclamationmark.triangle.fill")
-                    .font(.footnote)
-                    .foregroundStyle(.orange)
-                    .accessibilityIdentifier("oauth-error")
+            if connection.oauth["connected"] as? Bool == true {
+                PendingButton(title: "Sign out of Google", role: .destructive, pending: pending == "oauthDisconnect", enabled: pending == nil) {
+                    confirmSignOut = true
+                }
             }
-            result("oauth", identifier: "oauth-result")
-        } header: {
-            Text("Google API")
-        } footer: {
-            Text("Used for YouTube search and imports. Sign-in codes stay in memory and expire automatically.")
+            result("account", identifier: "account-result")
         }
     }
 
@@ -167,7 +135,7 @@ struct ConnectionAdvancedScreen: View {
         } header: {
             Text("Manual cookies")
         } footer: {
-            Text("Managed sign-in is preferred. Cookies are sent to the server once and never saved in this app.")
+            Text("Cookies are sent to the server once and never saved in this app.")
         }
     }
 
@@ -177,56 +145,33 @@ struct ConnectionAdvancedScreen: View {
         }
     }
 
-    private var trimmedRemote: String { remote.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var trimmedCookies: String { cookieText.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private func load() async {
-        if !loaded {
-            remote = currentRemoteBrowser()
-            loaded = true
-        }
+        async let browserCheck: Void = loadBrowser()
         await refresh()
+        await browserCheck
     }
 
-    private func currentRemoteBrowser() -> String {
-        guard let core = music.core, let text = try? core.preferences() else { return "" }
-        return decodeJSON(text)["remoteBrowserUrl"] as? String ?? ""
+    @MainActor private func loadBrowser() async {
+        checkingBrowser = true
+        defer { checkingBrowser = false }
+        guard !music.fixture, let url = URL(string: defaultServerAddress + "/api/native/config") else { return }
+        do {
+            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard response.url == url, (response as? HTTPURLResponse)?.statusCode == 200,
+                  let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                browser = nil
+                return
+            }
+            browser = managedBrowserURL(value)
+        } catch { browser = nil }
     }
 
     private func refresh() async {
         await connection.refresh(music.core)
         music.serverStatus = connectionStatus(reachable: !connection.unavailable, youtube: connection.youtube)
-    }
-
-    private func pollWhileSigningIn() async {
-        guard connection.signingIn else { return }
-        while !Task.isCancelled {
-            do { try await Task.sleep(for: .seconds(4)) } catch { break }
-            await refresh()
-        }
-    }
-
-    private func saveRemote() {
-        guard let address = validatedServerAddress(trimmedRemote) else {
-            feedback["browser"] = SettingsResult(text: "Use an HTTP(S) URL without credentials, query or fragment.", failed: true)
-            return
-        }
-        guard pending == nil else { return }
-        pending = "remote"
-        feedback["browser"] = nil
-        Task {
-            var ok = false
-            if let core = music.core {
-                ok = await Task.detached { () -> Bool in
-                    do { try core.setPreference(key: "remoteBrowserUrl", value: address); return true }
-                    catch { return false }
-                }.value
-            }
-            if ok { remote = address }
-            feedback["browser"] = SettingsResult(text: ok ? "Browser address saved." : "Browser address could not be saved.",
-                                                 failed: !ok)
-            pending = nil
-        }
     }
 
     private func sendCookies() {
@@ -239,7 +184,7 @@ struct ConnectionAdvancedScreen: View {
             if ok { cookieText = "" }
             await refresh()
             pending = nil
-            feedback["cookies"] = SettingsResult(text: ok ? "Cookies sent. Verify the connection to confirm."
+            feedback["cookies"] = SettingsResult(text: ok ? "Cookies sent."
                                                          : "Cookies were not accepted. Check the contents and retry.",
                                                  failed: !ok)
         }

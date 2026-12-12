@@ -1,13 +1,8 @@
 import SwiftUI
 import Combine
-import Network
 
 /// The collection context the queue records when playback starts from Downloads.
 let downloadsPlayContext: [String: Any] = ["kind": "downloads", "id": "downloads", "name": "Downloads"]
-
-private func sizeText(_ bytes: UInt64) -> String {
-    ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
-}
 
 struct DownloadsScreen: View {
     @EnvironmentObject private var music: Music
@@ -15,7 +10,6 @@ struct DownloadsScreen: View {
     @StateObject private var model = DownloadsModel()
     @State private var query = ""
     @AppStorage("downloadsSort") private var sort: DownloadSort = .recent
-    @State private var confirmingRemoveAll = false
 
     private var groups: DownloadGroups { model.groups }
 
@@ -27,24 +21,14 @@ struct DownloadsScreen: View {
             storageSection
             noticeSection
             playSection(sorted.map(\.song))
-            downloadingSection
-            failedSection
             readySection(shown)
             noMatchesSection(shown)
         }
         .listStyle(.plain)
         .navigationTitle("Downloads")
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search downloads")
-        .refreshable { await model.refresh() }
+        .refreshable { music.syncLibrary(); await model.refresh() }
         .toolbar { toolbarContent }
-        .confirmationDialog("Remove all downloads?", isPresented: $confirmingRemoveAll, titleVisibility: .visible) {
-            Button("Remove all downloads", role: .destructive) { music.removeAllDownloads() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(music.storageBytes > 0
-                 ? "This frees \(sizeText(music.storageBytes)) on this iPhone."
-                 : "Every download will be removed from this iPhone.")
-        }
         .overlay { placeholder }
         .task {
             model.connect(to: music)
@@ -54,6 +38,8 @@ struct DownloadsScreen: View {
 
     private var storageSection: some View {
         Section {
+            SyncSummary(sync: music.librarySync)
+                .listRowSeparator(.hidden)
             DownloadStorageRow(used: music.storageBytes, free: model.freeBytes, loaded: model.loaded && model.error == nil)
                 .listRowSeparator(.hidden)
                 .accessibilityIdentifier("downloads-storage")
@@ -81,34 +67,6 @@ struct DownloadsScreen: View {
                 DownloadsPlayRow(songs: songs)
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 10, trailing: 16))
-            }
-        }
-    }
-
-    @ViewBuilder private var downloadingSection: some View {
-        if !groups.active.isEmpty {
-            let waiting = downloadWaitReason(cellularAllowed: model.cellularAllowed, pathIsCellular: model.pathIsCellular,
-                                             pathSatisfied: model.pathSatisfied)
-            Section {
-                ForEach(groups.active, id: \.id) { entry in
-                    DownloadingRow(entry: entry, waiting: waiting)
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                }
-            } header: {
-                DownloadSectionHeader(title: "Downloading")
-            }
-        }
-    }
-
-    @ViewBuilder private var failedSection: some View {
-        if !groups.failed.isEmpty {
-            Section {
-                ForEach(groups.failed, id: \.id) { entry in
-                    FailedDownloadRow(entry: entry)
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                }
-            } header: {
-                FailedDownloadsHeader(songs: groups.failed.map(\.song))
             }
         }
     }
@@ -153,18 +111,6 @@ struct DownloadsScreen: View {
             .accessibilityLabel("Sort downloads")
             .accessibilityIdentifier("downloads-sort")
         }
-        ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                Button(role: .destructive) { confirmingRemoveAll = true } label: {
-                    Label("Remove all downloads", systemImage: "trash")
-                }
-                .disabled(groups.isEmpty)
-            } label: {
-                Image(systemName: "ellipsis")
-            }
-            .accessibilityLabel("Download actions")
-            .accessibilityIdentifier("downloads-actions")
-        }
     }
 
     @ViewBuilder private var placeholder: some View {
@@ -179,14 +125,41 @@ struct DownloadsScreen: View {
                 } actions: {
                     Button("Retry") { Task { await model.refresh() } }
                 }
-            } else {
-                ContentUnavailableView {
-                    Label("No downloads yet", systemImage: "arrow.down.circle")
-                } description: {
-                    Text("Download a playlist or album to play it offline.")
-                } actions: {
-                    Button("Your Library") { router.select(.library) }
+            }
+        }
+    }
+}
+
+private struct SyncSummary: View {
+    @EnvironmentObject private var music: Music
+    @ObservedObject var sync: LibrarySync
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(sync.status).font(.headline)
+                    if sync.total > 0 {
+                        Text("\(sync.ready) of \(sync.total) songs on this iPhone")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
                 }
+                Spacer()
+                Button { music.syncLibrary() } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Sync now")
+                .accessibilityIdentifier("downloads-sync")
+            }
+            if sync.total > 0 && sync.ready < sync.total {
+                ProgressView(value: Double(sync.ready), total: Double(sync.total))
+            }
+            if sync.needsRetry {
+                Text("Free up space or check your connection, then tap Sync now.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
@@ -269,83 +242,6 @@ struct DownloadsPlayRow: View {
     }
 }
 
-struct DownloadingRow: View {
-    @EnvironmentObject private var music: Music
-    @EnvironmentObject private var downloadStates: DownloadStates
-    let entry: DownloadEntry
-    let waiting: String?
-
-    private var progress: Double {
-        let value = downloadStates.marks[entry.id]?.progress ?? entry.progress
-        return value.isFinite ? min(max(value, 0), 1) : 0
-    }
-
-    var body: some View {
-        HStack(spacing: 12) {
-            ArtworkView(item: entry.song, size: 48)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(rowTitle(entry.song))
-                    .lineLimit(1)
-                Text(downloadStatusText(progress: progress, waiting: waiting))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                ProgressView(value: progress)
-                    .tint(Theme.accent)
-            }
-            Spacer(minLength: 8)
-            Button {
-                music.cancelDownload(entry.song)
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Cancel download")
-            .accessibilityIdentifier("cancel-download-\(entry.id)")
-        }
-        .contextMenu { SongMenu(song: entry.row, context: SongMenu.Context(page: "Downloads")) }
-        .listRowSeparator(.hidden)
-        .accessibilityIdentifier("download-active-\(entry.id)")
-    }
-}
-
-struct FailedDownloadRow: View {
-    @EnvironmentObject private var music: Music
-    let entry: DownloadEntry
-
-    var body: some View {
-        HStack(spacing: 12) {
-            ArtworkView(item: entry.song, size: 48)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(rowTitle(entry.song))
-                    .lineLimit(1)
-                Text(plainDownloadError(entry.error))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 8)
-            Button {
-                music.retryDownload(entry.song)
-            } label: {
-                Text("Retry")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(minHeight: 44)
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Retry download")
-            .accessibilityIdentifier("retry-download-\(entry.id)")
-        }
-        .contextMenu { SongMenu(song: entry.row, context: SongMenu.Context(page: "Downloads")) }
-        .listRowSeparator(.hidden)
-        .accessibilityIdentifier("download-failed-\(entry.id)")
-    }
-}
-
 struct DownloadSectionHeader: View {
     let title: String
 
@@ -357,42 +253,14 @@ struct DownloadSectionHeader: View {
     }
 }
 
-struct FailedDownloadsHeader: View {
-    @EnvironmentObject private var music: Music
-    let songs: [[String: Any]]
-
-    var body: some View {
-        HStack {
-            Text("Failed")
-                .font(.title3.bold())
-                .foregroundStyle(.primary)
-                .textCase(nil)
-            Spacer()
-            Button("Retry all") { music.downloadSongs(songs) }
-                .font(.subheadline.weight(.semibold))
-                .buttonStyle(.borderless)
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("downloads-retry-all")
-        }
-    }
-}
-
-/// Reads the local download catalog, keeps it live through the app's change events and
-/// tracks whether a Wi-Fi-only preference is holding transfers back.
 @MainActor final class DownloadsModel: ObservableObject {
     @Published private(set) var groups = DownloadGroups()
     @Published private(set) var loading = false
     @Published private(set) var loaded = false
     @Published private(set) var error: String?
     @Published private(set) var freeBytes: UInt64 = 0
-    @Published private(set) var cellularAllowed = BackgroundDownloads.cellularAllowed
-    @Published private(set) var pathIsCellular = false
-    @Published private(set) var pathSatisfied = true
-
     private weak var music: Music?
     private var observation: AnyCancellable?
-    private var cellularObserver: NSObjectProtocol?
-    private var monitor: NWPathMonitor?
     private var reading = false
     private var again = false
     private static var seededFixture = false
@@ -403,15 +271,6 @@ struct FailedDownloadsHeader: View {
         // Rows read their own live progress; the lists change only when a song changes state.
         observation = music.downloadStates.$marks.map { $0.mapValues(\.state) }.removeDuplicates().dropFirst()
             .sink { [weak self] _ in self?.reloadSoon() }
-        cellularObserver = NotificationCenter.default.addObserver(forName: .nativeDownloadsCellularChanged, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.cellularAllowed = BackgroundDownloads.cellularAllowed }
-        }
-        startMonitor()
-    }
-
-    deinit {
-        monitor?.cancel()
-        if let cellularObserver { NotificationCenter.default.removeObserver(cellularObserver) }
     }
 
     func load() async {
@@ -439,6 +298,7 @@ struct FailedDownloadsHeader: View {
         if music.fixture { Self.seedFixture(core) }
         let found = try? await Task.detached { groupDownloads(downloadEntries(decodeRows(try core.downloads()))) }.value
         let free = await Task.detached { Self.freeSpace() }.value
+        guard music.core === core else { reading = false; await read(); return }
         if let found {
             groups = found
             error = nil
@@ -452,24 +312,8 @@ struct FailedDownloadsHeader: View {
         if again { again = false; await read() }
     }
 
-    private func startMonitor() {
-        guard monitor == nil else { return }
-        let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { [weak self] path in
-            let cellular = path.usesInterfaceType(.cellular)
-            let satisfied = path.status == .satisfied
-            Task { @MainActor in
-                guard let self else { return }
-                if self.pathIsCellular != cellular { self.pathIsCellular = cellular }
-                if self.pathSatisfied != satisfied { self.pathSatisfied = satisfied }
-            }
-        }
-        monitor.start(queue: DispatchQueue(label: "io.zaymusic.downloads.network"))
-        self.monitor = monitor
-    }
-
     /// Space the system says apps may use for important data, such as offline playback.
-    nonisolated private static func freeSpace() -> UInt64 {
+    nonisolated static func freeSpace() -> UInt64 {
         let url = URL(fileURLWithPath: NSHomeDirectory())
         let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         guard let available = values?.volumeAvailableCapacityForImportantUsage, available > 0 else { return 0 }

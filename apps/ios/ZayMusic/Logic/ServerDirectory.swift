@@ -72,7 +72,18 @@ func serverDataDirectory(root: URL, server: String, legacyOwner: String?) -> URL
 /// the server that is configured today keeps the one directory that already holds data.
 func serverLegacyOwner(_ defaults: UserDefaults = .standard) -> String {
     if let owner = defaults.string(forKey: serverLegacyOwnerKey), validatedServerAddress(owner) != nil { return owner }
-    let owner = configuredServer(defaults)
+    let owner = defaults.string(forKey: "server").flatMap(validatedServerAddress) ?? previousServerAddress
     defaults.set(owner, forKey: serverLegacyOwnerKey)
     return owner
+}
+
+/// The production service carries forward the old development library IDs. Keep its
+/// exact catalog and audio directory in place, even if another server owned the root.
+func productionDataDirectory(root: URL, legacyOwner: String) -> URL {
+    guard serverDirectoryKey(legacyOwner) != serverDirectoryKey(defaultServerAddress) else { return root }
+    let previous = serverDataDirectory(root: root, server: previousServerAddress, legacyOwner: legacyOwner)
+    if previous == root || FileManager.default.fileExists(atPath: previous.appendingPathComponent("catalog.sqlite").path) {
+        return previous
+    }
+    return serverDataDirectory(root: root, server: defaultServerAddress, legacyOwner: legacyOwner)
 }

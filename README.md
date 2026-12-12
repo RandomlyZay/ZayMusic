@@ -41,7 +41,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml --env-file dev.en
   run --rm zayfetch python -m zayfetch.bootstrap_admin
 ```
 
-Point the native clients at `http://127.0.0.1:3847` (or the Tailscale URL below).
+The iPhone client always uses the production origin on fedora-server. Use the local gateway for development probes.
 Developing the gateway alone: `cargo run -p zay-gateway` with the same environment
 keys (`NAVIDROME_URL`, `ZAYFETCH_URL`, …; `HOST`/`PORT` default to `127.0.0.1:3000`).
 
@@ -78,21 +78,29 @@ cargo test --locked -p zay-core
 `./scripts/native-gateway-fixture-smoke.sh` runs the gateway (binary, or
 `NATIVE_GATEWAY_IMAGE=<tag>`) in front of the loopback fixture with fake credentials.
 
-## Ship (pull-based deploy)
+## Production on fedora-server
 
-devbox **never** SSHes to `fedora-server`. You produce a bundle; the host pulls it.
+The iPhone uses `https://fedora-server.tailfc5dc.ts.net:8445` over Tailscale.
+Port 8446 on the same host exposes the managed browser for account recovery.
+The [LiveContainer installer](https://devbox.tailfc5dc.ts.net:8445/native-downloads/install)
+on devbox publishes the current IPA independently of the production service.
 
-```bash
-./scripts/mkbundle.sh
-# tell the owner:
-#   deploy ZayMusic from ~/Projects/ZayMusic/deploy-bundle/
+Build and test on the local build machine. Transfer the tested gateway and
+ZayFetch images to the host and tag them `zaymusic-zaymusic:<revision>` and
+`zaymusic-zayfetch:<revision>`. Generate the production compose file with
+`python3 scripts/production-compose.py <revision>`. Install it as
+`~/services/zaymusic/docker-compose.yml` alongside the host's private environment
+and persistent music, Navidrome, ZayFetch and browser directories. Run
+`docker compose up -d --no-build --pull never` there. Keep the previous compose
+file and tags for rollback. Verify the revision at `/healthz`, then check
+`/rest/ping?f=json`, `/api/fetch/healthz` and a ranged AAC response through
+the production gateway. Never replace live data with a development copy.
 
-# after the manager session confirms:
-./scripts/wait-healthy.sh "$(python3 -c "import json;print(json.load(open('deploy-bundle/app-manifest.json'))['sha'])")"
-SMOKE_BASE=https://fedora-server.tailfc5dc.ts.net ./scripts/smoke.sh
-```
-
-Host runbook ships as `deploy-bundle/README-DEPLOY.md` (source of truth: `services/deploy/README-DEPLOY.md.tmpl`).
+The original playlists back the labels. The one-time Unsorted migration is
+complete. Back up the music, catalog and job state together before a migration.
+ZayFetch stores label removals and 30-day recovery records in `labels.db`.
+The service reads the Navidrome index read-only to verify files by ID and
+rechecks each file and its current memberships before permanent deletion.
 
 ## Environment
 
@@ -106,11 +114,11 @@ Generated with `./scripts/gen-secrets.sh`.
 
 ## Hard rules (abridged — see PLAN §14)
 
-- No `--audio-format mp3` / re-encodes — keep native Opus/AAC.
+- Keep native Opus/AAC originals. For iPhone playback, cache temporary AAC copies of incompatible files.
 - No title-keyword filters on acquisition — rank and badge only.
 - Tailscale-only: only `127.0.0.1:${APP_PORT}` published; never host port 8080. No app-level login; the gateway refuses cross-site browser requests.
 - Service credentials (Navidrome password, ZayFetch token) live only in the gateway environment; clients never send or receive them.
-- No SSH from devbox → host; no git-hook deploys.
+- No git-hook deploys.
 
 ## Native clients
 

@@ -165,7 +165,10 @@ private struct PlayerDetails: View {
                     PlayerTrackText(value: artist, font: .body, kind: "artists", row: artistLink(music.currentSong))
                 }
             }
-            CurrentSongSaveButton()
+            HStack(spacing: 0) {
+                CurrentSongSaveButton()
+                CurrentSongLabelsButton()
+            }
         }
     }
 }
@@ -205,7 +208,7 @@ private struct PlayerPlaybackMessage: View {
 
     var body: some View {
         if !music.playbackError.isEmpty {
-            Label(music.playbackError, systemImage: "exclamationmark.triangle.fill")
+            PlaybackIssue()
                 .accessibilityIdentifier("playback-error")
                 .modifier(PlayerMessageStyle())
         } else if music.autoplay && !music.radioError.isEmpty {
@@ -227,17 +230,15 @@ private struct PlayerMessageStyle: ViewModifier {
 }
 
 private struct CurrentSongSaveButton: View {
+    @EnvironmentObject private var presenter: Presenter
     @EnvironmentObject private var music: Music
 
     var body: some View {
         let song = music.currentSongRow
         let id = song["id"] as? String ?? ""
-        if id.hasPrefix("yt:") {
-            PreviewAddButton(song: song, size: .title2)
-                .accessibilityIdentifier("current-acquire")
-        } else if !id.isEmpty {
+        if !id.isEmpty {
             let liked = present(song["starred"])
-            Button { Task { await music.library(liked ? "unsave" : "save", item: song, kind: "songs") } } label: {
+            Button { music.toggleSongLike(song, liked: liked, presenter: presenter, host: .player) } label: {
                 Image(systemName: liked ? "heart.fill" : "heart")
                     .font(.title2)
                     .foregroundStyle(liked ? Theme.accent : .white)
@@ -248,6 +249,25 @@ private struct CurrentSongSaveButton: View {
             .accessibilityLabel(liked ? "Unlike" : "Like")
             .accessibilityIdentifier("current-like")
         }
+    }
+}
+
+private struct CurrentSongLabelsButton: View {
+    @EnvironmentObject private var music: Music
+    @EnvironmentObject private var presenter: Presenter
+
+    var body: some View {
+        Button {
+            presenter.present(.playlist(PlaylistSelection(song: music.currentSongRow)), from: .player)
+        } label: {
+            Image(systemName: "plus.circle")
+                .font(.title2)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Choose labels")
+        .accessibilityIdentifier("current-labels")
     }
 }
 

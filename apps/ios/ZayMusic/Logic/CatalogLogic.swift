@@ -95,12 +95,14 @@ func jobBucket(_ status: String) -> String {
     }
 }
 
-/// Settings copy for a YouTube Music connection that blocks imports and new downloads.
-func youtubeAttention(_ youtube: [String: Any]) -> String {
-    guard !youtube.isEmpty else { return "" }
-    if youtube["configured"] as? Bool != true { return "Connect YouTube Music in Settings to import playlists and add new songs." }
-    if youtube["verified"] as? Bool != true { return "YouTube Music needs attention. Reconnect it in Settings." }
-    return ""
+/// Only an explicit access failure on the private playlist endpoint can prompt for sign-in.
+func youtubeAccessDenied(page: String, message: String) -> Bool {
+    page == "YouTube Playlists" && (message.hasSuffix("(HTTP 412)") || message == "Server returned HTTP 412")
+}
+
+func youtubeAttention(_ youtube: [String: Any], accessDenied: Bool) -> String {
+    guard accessDenied, !youtube.isEmpty, !hasYouTubeAccess(youtube) else { return "" }
+    return "Connect YouTube Music to see your playlists."
 }
 
 /// Offline means the server could not be reached, not that the server rejected the stream.
@@ -117,11 +119,11 @@ func isOfflineError(_ error: Error?) -> Bool {
 }
 /// What the player says when an item cannot play. Never includes URLs or raw errors.
 func playbackFailureMessage(_ error: Error?, preview: Bool, local: Bool) -> String {
-    if local { return "The downloaded file can't be played. Remove the download and download it again." }
+    if local { return "This downloaded file couldn’t play. Retry to stream it instead." }
     if isOfflineError(error) {
-        return preview ? "Previews need a connection to your server." : "This song isn't downloaded. Connect to your server, or download it to play offline."
+        return preview ? "Connect to play this song." : "This song isn't downloaded. Reconnect to play it."
     }
-    return preview ? "This preview couldn't be played. Try again, or add the song to your server." : "This song couldn't be played. Check the connection and try again."
+    return preview ? "Couldn’t play this version." : "This song couldn't be played. Check the connection and try again."
 }
 
 /// The library album or artist a song belongs to, as a row `openCollection` accepts. Previews have none.
@@ -210,9 +212,9 @@ func rowSubtitle(_ row: [String: Any], kind: String) -> String {
     case "artists":
         return "Artist"
     case "playlists":
-        return "Playlist" + (count.map { " · \($0) song\($0 == 1 ? "" : "s")" } ?? "")
+        return "Label" + (count.map { " · \($0) song\($0 == 1 ? "" : "s")" } ?? "")
     case "liked":
-        return "Playlist"
+        return count.map { "\($0) song\($0 == 1 ? "" : "s")" } ?? "Favorites"
     case "genres":
         return count.map { "\($0) song\($0 == 1 ? "" : "s")" } ?? "Genre"
     default:

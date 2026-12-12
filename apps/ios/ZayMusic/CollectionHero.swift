@@ -7,7 +7,7 @@ struct CollectionHero: View {
 
     private var metadata: String {
         let context = catalog.context
-        var parts = ["owner", "artist"].compactMap { context[$0] as? String }
+        var parts = ["artist"].compactMap { context[$0] as? String }
             .filter { !$0.isEmpty && $0 != catalog.title }
         if let year = context["year"] as? Int, year > 0 { parts.append(String(year)) }
         if catalog.hasCollectionCopy {
@@ -22,7 +22,7 @@ struct CollectionHero: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ArtworkView(item: catalog.collectionKind == "liked" ? ["name": catalog.title] : catalog.context,
-                        kind: ArtKind(catalogKind: catalog.collectionKind), size: 220)
+                        kind: ArtKind(catalogKind: catalog.collectionKind), size: ["playlists", "liked"].contains(catalog.collectionKind) ? 136 : 204)
                 .frame(maxWidth: .infinity)
             VStack(alignment: .leading, spacing: 4) {
                 Text(catalog.title).font(.title2.bold()).lineLimit(3)
@@ -64,9 +64,6 @@ private struct CollectionHeroActions: View {
 
     private var secondary: some View {
         HStack(spacing: 4) {
-            if catalog.collectionKind != "newAlbums" {
-                CollectionDownloadToggle(songs: catalog.collectionTracks, offline: catalog.offline)
-            }
             CollectionLibraryActions(kind: catalog.collectionKind, item: catalog.context)
             if catalog.showsCollectionActions {
                 CollectionPageMenu(catalog: catalog, editOrder: editOrder)
@@ -87,20 +84,36 @@ private struct CollectionLibraryActions: View {
     let kind: String
     let item: [String: Any]
 
+    @State private var saving = false
     private var saved: Bool { present(item["starred"]) }
 
     var body: some View {
         switch kind {
-        case "albums":
+        case "albums", "newAlbums":
             Button(action: toggleSaved) {
-                Image(systemName: saved ? "checkmark.circle.fill" : "plus.circle")
-                    .font(.title2)
-                    .foregroundStyle(saved ? Theme.accent : Color.primary)
+                Group {
+                    if saving { ProgressView() }
+                    else {
+                        Image(systemName: saved ? "bookmark.fill" : "bookmark")
+                            .font(.title2)
+                            .foregroundStyle(saved ? Theme.accent : Color.primary)
+                    }
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(saved ? "Remove saved album" : "Save album")
+            .disabled(saving)
+            .accessibilityIdentifier("album-save")
+            Button {
+                presenter.present(.playlist(PlaylistSelection(collection: item, kind: kind)), from: host)
+            } label: {
+                Image(systemName: "plus.circle").font(.title2)
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel(saved ? "Remove from Your Library" : "Save to Your Library")
-            .accessibilityIdentifier("album-save")
+            .accessibilityLabel("Label all songs")
+            .accessibilityIdentifier("album-acquire-playlist")
         case "artists":
             Button(action: toggleSaved) {
                 Text(saved ? "Following" : "Follow").font(.subheadline.weight(.semibold))
@@ -113,30 +126,18 @@ private struct CollectionLibraryActions: View {
             }
             .accessibilityHint(saved ? "Unfollows this artist" : "Adds this artist to Your Library")
             .accessibilityIdentifier("artist-follow")
-        case "newAlbums":
-            Button {
-                Task { await music.library("acquireAlbum", item: item, kind: kind) }
-            } label: {
-                Image(systemName: "plus.circle").font(.title2)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel("Add to server")
-            .accessibilityIdentifier("album-acquire")
-            Button { presenter.present(.playlist(PlaylistSelection(album: item)), from: host) } label: {
-                Image(systemName: "text.badge.plus").font(.title2)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel("Add album to playlist")
-            .accessibilityIdentifier("album-acquire-playlist")
         default:
             EmptyView()
         }
     }
 
     private func toggleSaved() {
-        Task { await music.library(saved ? "unsave" : "save", item: item, kind: kind) }
+        guard !saving else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            await music.updateBookmark(item, kind: kind, saved: saved)
+        }
     }
 }
 
@@ -147,12 +148,13 @@ private struct CollectionPlaybackButtons: View {
     let context: [String: Any]
     let songs: [[String: Any]]
 
+    private var shuffled: Bool { ["playlists", "liked"].contains(kind) }
     private var current: Bool { music.isPlayingFrom(context) }
     private var shouldPause: Bool { current && music.playing }
 
     var body: some View {
         HStack(spacing: 8) {
-            if ["albums", "artists", "newAlbums"].contains(kind) {
+            if kind == "artists" {
                 Button { music.shuffle("off", songs: songs, context: context) } label: {
                     Image(systemName: "shuffle").font(.title2)
                         .foregroundStyle(.secondary)
@@ -163,14 +165,14 @@ private struct CollectionPlaybackButtons: View {
                 .disabled(songs.isEmpty)
             }
             Button(action: playOrPause) {
-                Image(systemName: shouldPause ? "pause.fill" : "play.fill")
+                Image(systemName: shouldPause ? "pause.fill" : (!current && shuffled ? "shuffle" : "play.fill"))
                     .font(.system(size: 24, weight: .semibold))
                     .foregroundStyle(.black)
                     .frame(width: 56, height: 56)
                     .background(Theme.accent, in: Circle())
                     .opacity(songs.isEmpty && !shouldPause ? 0.45 : 1)
             }
-            .accessibilityLabel(shouldPause ? "Pause \(title)" : "Play \(title)")
+            .accessibilityLabel(shouldPause ? "Pause \(title)" : (!current && shuffled ? "Shuffle \(title)" : "Play \(title)"))
             .accessibilityIdentifier("collection-play")
             .disabled(songs.isEmpty && !shouldPause)
         }
@@ -208,97 +210,5 @@ private struct CollectionPageMenu: View {
         }
         .accessibilityLabel("Collection actions")
         .accessibilityIdentifier("collection-actions")
-    }
-}
-
-private struct CollectionDownloadToggle: View {
-    @EnvironmentObject private var marks: DownloadStates
-    @EnvironmentObject private var music: Music
-    @State private var confirmingRemoval = false
-    @State private var updating = false
-    let songs: [[String: Any]]
-    let offline: Bool
-
-    private var state: CollectionDownload { collectionDownload(songs, marks: marks.marks) }
-
-    private var label: String {
-        switch state {
-        case .none: return "Download all"
-        case .active: return "Stop downloads"
-        case .ready: return "Remove downloads"
-        }
-    }
-
-    private var progressLabel: String {
-        if case .active(let progress) = state { return progress.formatted(.percent.precision(.fractionLength(0))) }
-        if state == .ready { return "Downloaded" }
-        return ""
-    }
-
-    var body: some View {
-        Button(action: toggle) {
-            icon
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-                .accessibilityHidden(true)
-        }
-        .accessibilityLabel(label)
-        .accessibilityValue(progressLabel)
-        .accessibilityIdentifier("collection-download")
-        .disabled(updating || downloadableRows(songs).isEmpty || (offline && state == .none))
-        .confirmationDialog("Remove downloads?", isPresented: $confirmingRemoval, titleVisibility: .visible) {
-            Button("Remove downloads", role: .destructive) { updateDownloads(remove: true) }
-        } message: {
-            Text("This removes the offline copies from this iPhone.")
-        }
-    }
-
-    @ViewBuilder private var icon: some View {
-        switch state {
-        case .none:
-            Image(systemName: "arrow.down.circle").font(.title2).foregroundStyle(.secondary)
-        case .active(let progress):
-            Gauge(value: progress) {
-                EmptyView()
-            } currentValueLabel: {
-                Image(systemName: "stop.fill").font(.system(size: 9))
-            }
-            .gaugeStyle(.accessoryCircularCapacity)
-            .tint(Theme.accent)
-            .scaleEffect(0.64)
-            .frame(width: 28, height: 28)
-        case .ready:
-            Image(systemName: "arrow.down.circle.fill").font(.title2).foregroundStyle(Theme.accent)
-        }
-    }
-
-    private func toggle() {
-        switch state {
-        case .none: music.downloadSongs(downloadableRows(songs).filter { marks.mark($0)?.ready != true })
-        case .active: updateDownloads(remove: false)
-        case .ready: confirmingRemoval = true
-        }
-    }
-
-    private func updateDownloads(remove: Bool) {
-        guard let downloads = music.downloads else { return }
-        let ids = Set(downloadableRows(songs).compactMap { song -> String? in
-            guard let mark = marks.mark(song), remove ? mark.ready : mark.active else { return nil }
-            return song["id"] as? String
-        })
-        guard !ids.isEmpty else { return }
-        updating = true
-        Task {
-            var failed = false
-            for id in ids {
-                do {
-                    if remove { try await downloads.remove(id) }
-                    else { try await downloads.cancel(id) }
-                } catch { failed = true }
-            }
-            updating = false
-            if failed { music.toasts.show("Some downloads could not be updated.", style: .error) }
-            else { music.toasts.show(remove ? "Downloads removed" : "Downloads stopped", style: .success) }
-        }
     }
 }

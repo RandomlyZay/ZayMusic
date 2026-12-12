@@ -220,3 +220,10 @@ def test_absurd_durations_demoted_not_removed():
     ranked = rank([long, short], query="iceman drake", top_artist="Drake", pinned_album="ICEMAN")
     assert len(ranked) == 2
     assert ranked[0].videoId == "s"
+
+
+def test_exact_catalog_artist_title_beats_repost_for_artist_query():
+    track = mk("studio", "Superstition", "Stevie Wonder", source="ytmusic", badges=["has-metadata"])
+    repost = mk("repost", "Stevie Wonder Superstition", "Uploader")
+    repost.views = 150_000_000
+    assert rank([repost, track], query="Stevie Wonder Superstition")[0] == track

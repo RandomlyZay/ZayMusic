@@ -32,6 +32,9 @@ struct NativeQueueSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
+            .safeAreaInset(edge: .bottom) {
+                if !music.playbackError.isEmpty { PlaybackIssue().padding(.horizontal, 12) }
+            }
             .catalogLifecycle(catalog)
             .overlay { CatalogPlaceholder(catalog: catalog) }
         }
@@ -62,7 +65,7 @@ struct NativeQueueSheet: View {
 
     private var nextFromTitle: String {
         let name = music.playContext["name"] as? String ?? ""
-        return name.isEmpty ? "Next up" : "Next from: \(name)"
+        return name.isEmpty ? "Next up" : "From \(name)"
     }
 
     private func move(_ indices: IndexSet, _ destination: Int) {
@@ -190,7 +193,7 @@ private struct QueueAutoplayFooter: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Similar songs based on what you're playing")
+            Text("Plays similar songs when the queue ends.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

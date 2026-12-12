@@ -38,7 +38,7 @@ final class LibraryLogicTests: XCTestCase {
 
     func testEmptyStatesAreSpecific() {
         XCTAssertEqual(libraryEmptyState(filter: "playlists", text: ""),
-                       ListEmptyState(title: "No playlists yet", message: "Make one and it appears here.", action: .newPlaylist))
+                       ListEmptyState(title: "No labels yet", message: "Choose + on a song to give it a label.", action: .newPlaylist))
         XCTAssertEqual(libraryEmptyState(filter: "albums", text: "").action, .search)
         XCTAssertEqual(libraryEmptyState(filter: nil, text: "").title, "")
         XCTAssertEqual(libraryEmptyState(filter: nil, text: "").action, .newPlaylist)

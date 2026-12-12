@@ -16,6 +16,7 @@ enum AppTab: String, CaseIterable {
 enum Route: Hashable {
     case page(String)
     case collection(CollectionRef)
+    case labelMix([CollectionRef])
     case settings
     case jobs(filter: String)
     case imports
@@ -83,33 +84,15 @@ struct CollectionRef: Hashable {
         for tab in AppTab.allCases {
             let path = path(for: tab)
             if let index = path.wrappedValue.firstIndex(where: {
-                guard case .collection(let ref) = $0 else { return false }
-                return ref.kind == "playlists" && ref.id == id
+                switch $0 {
+                case .collection(let ref): return ref.kind == "playlists" && ref.id == id
+                case .labelMix(let labels): return labels.contains { $0.id == id }
+                default: return false
+                }
             }) {
                 path.wrappedValue.removeSubrange(index...)
             }
         }
-    }
-
-    /// Another server owns every id, page and download the tabs hold. Screens above Settings and
-    /// the other tabs close; the tab the person is on keeps the connection page it is looking at.
-    func serverChanged() {
-        for tab in AppTab.allCases where tab != self.tab {
-            path(for: tab).wrappedValue.removeAll()
-        }
-        let current = path(for: self.tab)
-        var routes = current.wrappedValue
-        if let index = routes.lastIndex(where: { route in
-            switch route {
-            case .settings, .connection, .connectionAdvanced: return true
-            default: return false
-            }
-        }) {
-            routes.removeSubrange(routes.index(after: index)...)
-        } else {
-            routes.removeAll()
-        }
-        current.wrappedValue = routes
     }
 }
 
@@ -119,6 +102,7 @@ struct CollectionRef: Hashable {
     case .page("Downloads"): return AnyView(DownloadsScreen())
     case .page(let page): return AnyView(CatalogListScreen(page: page))
     case .collection(let ref): return AnyView(CollectionScreen(collection: ref))
+    case .labelMix(let labels): return AnyView(LabelMixScreen(labels: labels))
     case .settings: return AnyView(SettingsScreen())
     case .jobs(let filter): return AnyView(JobsScreen(page: "Jobs", filter: filter))
     case .imports: return AnyView(JobsScreen(page: "Imports"))

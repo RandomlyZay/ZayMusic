@@ -65,12 +65,11 @@ impl NativeCore {
         let id = v["id"].as_str().unwrap_or("");
         let name = v["name"].as_str().unwrap_or("").trim();
         let post = |endpoint: &str, p: Value| -> Result<Value> {
-            serde_json::from_str(&self.api(
-                "rest".into(),
-                endpoint.into(),
-                "POST".into(),
-                p.to_string(),
-            )?)
+            serde_json::from_str(&if endpoint == "createPlaylist" {
+                self.attach(endpoint, p)?
+            } else {
+                self.api("rest".into(), endpoint.into(), "POST".into(), p.to_string())?
+            })
             .map_err(|_| err("Invalid playlist response"))
         };
         let result = match op {
@@ -113,7 +112,11 @@ impl NativeCore {
                 if id.is_empty() {
                     return Err(err("Choose a playlist"));
                 }
-                let result = post("deletePlaylist", json!({"id":id}))?;
+                let result = if cfg!(target_os = "ios") {
+                    self.detach(json!({"op":"delete","id":id}))?
+                } else {
+                    post("deletePlaylist", json!({"id":id}))?
+                };
                 if let Ok(text) = self.api(
                     "fetch".into(),
                     "youtube/imports".into(),
@@ -174,14 +177,24 @@ impl NativeCore {
                             .then_some(json!({"songId":song_id,"index":index}))
                     })
                     .collect();
+                let mut retired = json!([]);
                 if !removed.is_empty() {
                     let positions: Vec<_> = removed.iter().map(|row| &row["index"]).collect();
-                    post(
-                        "updatePlaylist",
-                        json!({"playlistId":id,"songIndexToRemove":positions}),
-                    )?;
+                    if cfg!(target_os = "ios") {
+                        let expected: Vec<_> = removed.iter().map(|row| &row["songId"]).collect();
+                        retired = self.detach(json!({"op":"remove","id":id,"positions":positions,"expected":expected}))?["removedIds"].clone();
+                    } else {
+                        post(
+                            "updatePlaylist",
+                            json!({"playlistId":id,"songIndexToRemove":positions}),
+                        )?;
+                    }
                 }
-                json!({"removed":removed})
+                if retired == json!([]) {
+                    json!({"removed":removed})
+                } else {
+                    json!({"removed":removed,"removedIds":retired})
+                }
             }
             "insert" => {
                 let song_id = v["songId"]
@@ -215,10 +228,14 @@ impl NativeCore {
                     }
                 }
                 if op == "remove" {
-                    post(
-                        "updatePlaylist",
-                        json!({"playlistId":id,"songIndexToRemove":[from]}),
-                    )?
+                    if cfg!(target_os = "ios") {
+                        self.detach(json!({"op":"remove","id":id,"positions":[from],"expected":[songs[from]["id"]]}))?
+                    } else {
+                        post(
+                            "updatePlaylist",
+                            json!({"playlistId":id,"songIndexToRemove":[from]}),
+                        )?
+                    }
                 } else {
                     let to = v["to"]
                         .as_u64()
@@ -287,19 +304,18 @@ impl NativeCore {
                 .as_str()
                 .ok_or_else(|| err("Invalid playlist song"))?;
             if let Some(video) = key.strip_prefix("yt:") {
-                self.queue_acquisition(song.clone(),json!({"videoId":video,"playlistIds":[id],"overrides":{"title":song["title"],"artist":song["artist"],"album":song["album"],"track":song["track"],"year":song["year"]}}), attention)?;
+                let mut request = json!({"videoId":video,"playlistIds":[id],"overrides":{"title":song["title"],"artist":song["artist"],"album":song["album"],"track":song["track"],"year":song["year"]}});
+                if songs.len() == 1 {
+                    request["singleSave"] = json!(true);
+                }
+                self.queue_acquisition(song.clone(), request, attention)?;
                 queued += 1;
             } else {
                 ids.push(key);
             }
         }
         if !ids.is_empty() {
-            self.api(
-                "rest".into(),
-                "updatePlaylist".into(),
-                "POST".into(),
-                json!({"playlistId":id,"songIdToAdd":ids}).to_string(),
-            )?;
+            self.attach("updatePlaylist", json!({"playlistId":id,"songIdToAdd":ids}))?;
         }
         Ok(json!({"added":ids.len(),"queued":queued}))
     }

@@ -81,3 +81,40 @@ def test_worker_preserves_authenticated_failure_without_anonymous_retry(monkeypa
     assert result.status == "failed"
     assert result.error == error
     assert calls == [("video001", True)]
+
+
+def test_save_retries_only_a_verified_recording_inside_the_same_job(monkeypatch, tmp_path):
+    primary = "selected123"
+    alternate = "newsource12"
+    overrides = Overrides(title="Love", artist="Musiq Soulchild", album="Album")
+    job = store.create_job(primary, overrides=overrides)
+    attempts = []
+
+    def download(vid, *, staging, **kwargs):
+        attempts.append(vid)
+        if vid == primary:
+            raise main.DownloadError("No audio")
+        assert staging == tmp_path / "staging" / job.id
+        path = staging / "song.m4a"
+        path.write_bytes(b"mock")
+        return main.downloader.DownloadedMeta(video_id=vid, title="Love", artist="Musiq Soulchild",
+                                              path=path, ext="m4a", duration=305)
+
+    def match(vid, title):
+        return main.Candidate(videoId=vid, title=title, channel="Musiq Soulchild",
+                              durationSec=305, source="ytmusic")
+
+    monkeypatch.setattr(main.downloader, "cookies_file", lambda: "/fixture")
+    monkeypatch.setattr(main.downloader, "download", download)
+    monkeypatch.setattr(main, "_search_ytmusic", lambda *_: [
+        match(primary, "Love"), match("wronglive12", "Love (Live)"), match(alternate, "Love")])
+    monkeypatch.setattr(main.tagger, "apply_tags", lambda *args, **kwargs: {})
+    monkeypatch.setattr(main.loudness, "analyze_and_write", lambda _: None)
+    monkeypatch.setattr(main.mover, "move_to_library", lambda path, *a, **kw: path.rename(tmp_path / "song.m4a"))
+    monkeypatch.setattr(main, "_start_navidrome_scan", lambda: None)
+    main.run_job(job)
+    saved = store.get_job(job.id)
+    assert attempts == [primary, alternate]
+    assert saved.status == "done" and saved.videoId == primary
+    assert (tmp_path / "song.m4a").read_bytes() == b"mock"
+    assert not (tmp_path / "staging" / job.id).exists()

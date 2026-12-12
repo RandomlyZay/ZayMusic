@@ -15,13 +15,12 @@ struct SongRow: View {
     let play: () -> Void
 
     private var id: String { song["id"] as? String ?? "unknown" }
-    private var preview: Bool { id.hasPrefix("yt:") }
     private var current: Bool { id == music.currentSong["id"] as? String }
 
     var body: some View {
         HStack(spacing: 4) {
             playButton
-            if preview { PreviewAddButton(song: song) }
+            LabelSongButton(song: song)
             Menu {
                 SongMenu(song: song, context: context, trailingAction: trailingAction)
             } label: {
@@ -46,7 +45,7 @@ struct SongRow: View {
                 Button(role: .destructive, action: trailingAction.action) {
                     Label(trailingAction.title, systemImage: "minus.circle")
                 }
-            } else if !preview {
+            } else {
                 SongLikeButton(song: song, context: context).tint(Theme.accent)
             }
         }
@@ -54,7 +53,7 @@ struct SongRow: View {
 
     private var playButton: some View {
         Button(action: play) {
-            SongRowContent(song: song, selected: selected, trackNumber: trackNumber, current: current, preview: preview)
+            SongRowContent(song: song, selected: selected, trackNumber: trackNumber, current: current)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
         }
@@ -66,26 +65,24 @@ struct SongRow: View {
         .accessibilityActions {
             Button("Play next") { music.action("playNext", song) }
             Button("Add to queue") { music.action("playLast", song) }
-            if !preview { SongLikeButton(song: song, context: context) }
+            SongLikeButton(song: song, context: context)
         }
     }
 
     private var accessibilityStatus: String {
         var details: [String] = []
         if current { details.append(music.playing ? "Now playing" : "Paused") }
-        if let index = song["playlistIndex"] as? Int { details.append("Playlist position \(index + 1)") }
+        if let index = song["playlistIndex"] as? Int { details.append("Label position \(index + 1)") }
         return details.joined(separator: ", ")
     }
 }
 
 private struct SongRowContent: View {
-    @EnvironmentObject private var downloads: DownloadStates
     @Environment(\.dynamicTypeSize) private var typeSize
     let song: [String: Any]
     let selected: Bool?
     let trackNumber: Int?
     let current: Bool
-    let preview: Bool
 
     var body: some View {
         HStack(spacing: 10) {
@@ -119,38 +116,11 @@ private struct SongRowContent: View {
         }
     }
 
-    @ViewBuilder private var subtitle: some View {
-        if typeSize.isAccessibilitySize && (preview || downloads.mark(song) != nil) {
-            VStack(alignment: .leading, spacing: 3) {
-                badges
-                artist
-            }
-        } else {
-            HStack(spacing: 5) {
-                badges.fixedSize()
-                artist
-            }
-        }
-    }
-
-    private var artist: some View {
+    private var subtitle: some View {
         Text(song["artist"] as? String ?? "")
             .font(.subheadline)
             .foregroundStyle(.secondary)
             .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-    }
-
-    private var badges: some View {
-        HStack(spacing: 5) {
-            if preview {
-                Text("Preview")
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(Color.white.opacity(0.15), in: RoundedRectangle(cornerRadius: 3))
-            }
-            if let mark = downloads.mark(song) { DownloadRowIndicator(mark: mark) }
-        }
     }
 
     @ViewBuilder private var duration: some View {
@@ -162,52 +132,22 @@ private struct SongRowContent: View {
     }
 }
 
-private struct DownloadRowIndicator: View {
-    let mark: DownloadMark
-
-    var body: some View {
-        if mark.ready {
-            Image(systemName: "arrow.down.circle.fill")
-                .font(.caption)
-                .foregroundStyle(Theme.accent)
-                .accessibilityLabel("Downloaded")
-        } else if mark.active {
-            ProgressView(value: mark.progress)
-                .frame(width: 32)
-                .accessibilityLabel("Downloading")
-        } else if mark.failed {
-            Image(systemName: "exclamationmark.circle")
-                .font(.caption)
-                .foregroundStyle(.orange)
-                .accessibilityLabel("Download failed")
-        }
-    }
-}
-
-struct PreviewAddButton: View {
-    @EnvironmentObject private var music: Music
+struct LabelSongButton: View {
+    @EnvironmentObject private var presenter: Presenter
+    @Environment(\.presentationHost) private var host
     let song: [String: Any]
-    var size: Font = .body
 
     var body: some View {
-        let state = music.acquisitionState(for: song)
-        Button { music.action("acquire", song) } label: {
-            Group {
-                if state == .adding { ProgressView().tint(Theme.accent) }
-                else {
-                    Image(systemName: state == .queued ? "checkmark" : "plus")
-                        .font(size)
-                        .foregroundStyle(Theme.accent)
-                }
-            }
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
+        Button { presenter.present(.playlist(PlaylistSelection(song: song)), from: host) } label: {
+            Image(systemName: "plus.circle")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(state != nil)
-        .accessibilityLabel("Add to server")
-        .accessibilityValue(state == .adding ? "Adding to your server" : state == .queued ? "Queued" : "")
-        .accessibilityIdentifier("song-acquire-\(song["id"] as? String ?? "unknown")")
+        .accessibilityLabel("Choose labels for \(rowTitle(song))")
+        .accessibilityIdentifier("song-labels-\(song["id"] as? String ?? "unknown")")
     }
 }
 

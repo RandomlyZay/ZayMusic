@@ -34,6 +34,25 @@ impl NativeCore {
         self.autoplay.store(enabled, Ordering::SeqCst);
         self.radio_epoch.fetch_add(1, Ordering::SeqCst);
         self.setting("autoplay".into(), Some(json!(enabled).to_string()))?;
+        if !enabled {
+            // Radio prefetch may already have filled the queue. Remove only future
+            // recommendations, keeping the current song and all explicit requests.
+            let mut q = self.queue.lock().map_err(|_| err("Queue unavailable"))?;
+            let mut recommendations = q.upcoming_indices();
+            recommendations.retain(|&i| q.queue.get(i).is_some_and(|song| song.via_radio));
+            if !recommendations.is_empty() {
+                recommendations.sort_unstable();
+                for i in recommendations.into_iter().rev() {
+                    q.remove(i);
+                }
+                self.prepared
+                    .lock()
+                    .map_err(|_| err("Playback plan unavailable"))?
+                    .clear();
+                self.queue_revision.fetch_add(1, Ordering::SeqCst);
+                self.persist_native_queue(&q)?;
+            }
+        }
         self.notify("queue");
         Ok(())
     }

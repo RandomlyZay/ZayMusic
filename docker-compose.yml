@@ -30,6 +30,7 @@ services:
       MUSIC_DIR: /music
       STAGING_DIR: /data/staging
       DATA_DIR: /data
+      NAVIDROME_INDEX: /nav-index/navidrome.db
       NAVIDROME_URL: http://navidrome:4533
       NAVIDROME_USER: ${NAVIDROME_USER}
       NAVIDROME_PASS: ${NAVIDROME_PASS}
@@ -51,6 +52,7 @@ services:
     volumes:
       - ${MUSIC_DIR:-./music}:/music:z
       - ${ZAYFETCH_DATA_DIR:-./zayfetch/data}:/data:z
+      - ${NAVIDROME_DATA_DIR:-./navidrome}:/nav-index:ro,z
     expose: ["8080"]
     depends_on: [navidrome, pot-provider, browser]
     networks: [zay]

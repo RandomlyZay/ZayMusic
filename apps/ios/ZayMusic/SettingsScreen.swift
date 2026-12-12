@@ -6,7 +6,6 @@ struct SettingsScreen: View {
 
     var body: some View {
         Form {
-            PlaybackSettings()
             DownloadsSettings()
             ImportsSettings()
             ConnectionSettings()
@@ -18,35 +17,24 @@ struct SettingsScreen: View {
     }
 }
 
-private struct PlaybackSettings: View {
-    @EnvironmentObject private var music: Music
-
-    var body: some View {
-        Section {
-            Toggle("Autoplay", isOn: Binding(get: { music.autoplay }, set: { music.setAutoplay($0) }))
-        } header: {
-            Text("Playback")
-        } footer: {
-            Text("Keep playing similar songs when the queue ends.")
-        }
-    }
-}
-
 private struct DownloadsSettings: View {
     @EnvironmentObject private var music: Music
     @AppStorage(BackgroundDownloads.cellularPreferenceKey) private var cellularDownloads = true
 
     var body: some View {
         Section {
-            Toggle("Download using cellular", isOn: Binding(get: { cellularDownloads }, set: { BackgroundDownloads.cellularAllowed = $0 }))
-            LabeledContent("Downloaded audio", value: downloaded)
+            Toggle("Single saves over cellular", isOn: Binding(get: { cellularDownloads }, set: { BackgroundDownloads.cellularAllowed = $0 }))
             NavigationLink(value: Route.page("Downloads")) {
-                Label("Manage downloads", systemImage: "arrow.down.circle").foregroundStyle(.primary)
-            }
+                LabeledContent {
+                    Text(downloaded).foregroundStyle(.secondary)
+                } label: {
+                    Label("Offline library", systemImage: "arrow.down.circle").foregroundStyle(.primary)
+                }
+            }.accessibilityLabel("Offline library")
         } header: {
-            Text("Downloads")
+            Text("Offline listening")
         } footer: {
-            Text("When off, downloads wait for Wi-Fi, including any already running.")
+            Text("Your whole library syncs automatically. The first sync and bulk imports always wait for Wi-Fi.")
         }
     }
 
@@ -59,7 +47,12 @@ private struct ImportsSettings: View {
     @EnvironmentObject private var music: Music
 
     var body: some View {
-        Section("Downloads & imports") {
+        Section("Library") {
+            NavigationLink {
+                AnyView(RecentlyDeletedScreen())
+            } label: {
+                Label("Recently Deleted", systemImage: "trash").foregroundStyle(.primary)
+            }
             NavigationLink(value: Route.jobs(filter: "all")) {
                 Label("Jobs", systemImage: "arrow.down.app.fill").foregroundStyle(.primary)
             }
@@ -68,7 +61,7 @@ private struct ImportsSettings: View {
                 Label("Imports", systemImage: "square.and.arrow.down.fill").foregroundStyle(.primary)
             }
             NavigationLink(value: Route.youtubePlaylists) {
-                Label("YouTube playlists", systemImage: "arrow.down.to.line").foregroundStyle(.primary)
+                Label("YouTube Playlists", systemImage: "arrow.down.to.line").foregroundStyle(.primary)
             }
         }
     }
@@ -81,7 +74,7 @@ private struct ConnectionSettings: View {
         Section {
             NavigationLink(value: Route.connection) {
                 HStack(spacing: 8) {
-                    Label("Connection", systemImage: music.serverStatus.attention ? "exclamationmark.triangle" : "network")
+                    Label("YouTube Music", systemImage: music.serverStatus.attention ? "exclamationmark.triangle" : "play.rectangle")
                         .foregroundStyle(.primary)
                     Spacer(minLength: 8)
                     Text(music.serverStatus.text)
@@ -90,11 +83,9 @@ private struct ConnectionSettings: View {
                         .lineLimit(1)
                 }
             }
-            .accessibilityLabel("Connection")
+            .accessibilityLabel("YouTube Music")
             .accessibilityIdentifier("connection-status")
             .accessibilityValue(music.serverStatus.text)
-        } footer: {
-            Text("Server address, YouTube Music sign-in and advanced options.")
         }
     }
 }

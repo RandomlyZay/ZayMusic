@@ -5,8 +5,8 @@
 - Optional (free key): Last.fm for spelling correction and
   "people who listen also listen".
 
-Every public function here is total: failures return []/None and
-never raise, so a discovery outage can never fail search or radio.
+Recommendations are best-effort. Account library reads report failures so a
+signed-out response cannot look like a genuinely empty library.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import os
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import httpx
@@ -279,8 +280,66 @@ def _browser_auth() -> dict | None:
             "user-agent": _BROWSER_UA,
         }
     except Exception as e:
-        log.info("could not build YTM browser auth: %s", e)
+        log.info("could not build YTM browser auth: %s", type(e).__name__)
         return None
+
+
+# The service runs one uvicorn process with multiple request and worker
+# threads. Device-flow writes and disconnects use the same lock as refresh.
+OAUTH_LOCK = threading.RLock()
+
+
+def oauth_connected() -> bool:
+    from . import downloader
+
+    return downloader.oauth_configured() and downloader.oauth_path().is_file()
+
+
+def _oauth_client(*, force: bool = False, rejected: str | None = None):
+    """Load and rotate through ytmusicapi, preserving refresh credentials.
+
+    RefreshingToken normally refreshes on each client's first header read and
+    overwrites the shared file in-place. Re-read under the lock, persist with
+    atomic replacement, and hand the request a non-writing token snapshot.
+    """
+    from ytmusicapi import YTMusic
+    from ytmusicapi.auth.oauth import OAuthCredentials, OAuthToken
+
+    from . import downloader
+
+    with OAUTH_LOCK:
+        if not oauth_connected():
+            raise RuntimeError("No connected YouTube account")
+        credentials = OAuthCredentials(downloader.oauth_client_id(), downloader.oauth_client_secret())
+        client = YTMusic(str(downloader.oauth_path()), oauth_credentials=credentials)
+        current = getattr(client, "_token", None)
+        if current is None:
+            if force or rejected is not None:
+                raise RuntimeError("No refreshable session")
+            return client
+        token = OAuthToken(**current.as_dict())
+        # Another request may already have replaced the rejected credential.
+        if force or token.is_expiring or (rejected is not None and token.as_auth() == rejected):
+            fresh = credentials.refresh_token(token.refresh_token)
+            if not fresh.get("access_token") or int(fresh.get("expires_in") or 0) <= 0:
+                raise RuntimeError("YouTube session refresh failed")
+            token.update(fresh)
+            token.expires_in = int(fresh["expires_in"])
+            if fresh.get("refresh_token"):
+                token.refresh_token = fresh["refresh_token"]
+            downloader.write_oauth_token(token.as_dict())
+        client._token = token
+        return client
+
+
+def refresh_oauth() -> bool:
+    """Explicit session check for deployment diagnostics. Never return account data."""
+    try:
+        _oauth_client(force=True)
+        return True
+    except Exception as exc:
+        log.warning("YouTube session refresh failed (%s)", type(exc).__name__)
+        return False
 
 
 def _ytmusic_clients(authenticated: bool = True):
@@ -289,26 +348,19 @@ def _ytmusic_clients(authenticated: bool = True):
     Built lazily so a working OAuth client never pays for the others."""
     from ytmusicapi import YTMusic
 
-    from . import downloader
-
     if authenticated:
-        if downloader.oauth_configured():
+        if oauth_connected():
             try:
-                from ytmusicapi.auth.oauth import OAuthCredentials
-
-                credentials = OAuthCredentials(
-                    downloader.oauth_client_id(), downloader.oauth_client_secret()
-                )
-                yield YTMusic(str(downloader.oauth_path()), oauth_credentials=credentials)
+                yield _oauth_client()
             except Exception as e:
                 # A revoked refresh token must degrade to cookies, not raise.
-                log.info("OAuth YTM client failed, falling back to cookies: %s", e)
+                log.info("OAuth YTM client failed, falling back to cookies: %s", type(e).__name__)
         auth = _browser_auth()
         if auth:
             try:
                 yield YTMusic(auth)
             except Exception as e:
-                log.info("authenticated YTM client failed, using anonymous: %s", e)
+                log.info("authenticated YTM client failed, using anonymous: %s", type(e).__name__)
     yield YTMusic()
 
 
@@ -322,23 +374,164 @@ def ytmusic_client(authenticated: bool = True):
 
 
 def ytmusic_call(method: str, *args, **kwargs):
-    """Call a YTMusic method on each client in preference order.
+    """Prefer Music's richer metadata. OAuth can fail on Music's browse
+    endpoint while the same client still has access to YouTube Data API v3.
+    Keep anonymous fallback for public search/radio, never an account listing.
+    """
+    from ytmusicapi.auth.types import AuthType
 
-    A rejected OAuth token falls through to the browser cookies (YouTube
-    answers OAuth browse calls with HTTP 400 at times), and a stale cookie
-    falls through to anonymous: search/radio never go down with the account.
-    Private data (library, Liked Music) still needs one authenticated client
-    to work; the last error is raised when every client fails."""
     error: Exception | None = None
+    oauth = None
+    music_playlist = None
     for client in _ytmusic_clients():
+        auth = getattr(client, "auth_type", None)
+        if auth == AuthType.OAUTH_CUSTOM_CLIENT:
+            oauth = client
+        if auth == AuthType.UNAUTHORIZED and method == "get_library_playlists":
+            break
         try:
-            return getattr(client, method)(*args, **kwargs)
-        except Exception as e:
-            log.info("YTM %s failed on %s client (%s); trying the next one",
-                     method, getattr(client, "auth_type", "?"), e)
-            error = e
-    assert error is not None
-    raise error
+            value = getattr(client, method)(*args, **kwargs)
+            if method == "get_library_playlists" and not value:
+                # ytmusicapi silently maps the sign-in prompt to []. Check
+                # that this session can actually read account-scoped data.
+                if not isinstance(value, list) or not client.get_account_info().get("accountName"):
+                    raise ValueError("Unavailable Music library")
+            if method == "get_playlist":
+                if not value:
+                    raise ValueError("Unavailable Music playlist")
+                if oauth is not None:
+                    # Music may silently substitute uploads or omit rows. Read
+                    # source IDs from the owner's paginated playlist as well.
+                    music_playlist = value
+                    break
+            return value
+        except Exception as exc:
+            log.info("YTM %s failed (%s), trying the next client", method, type(exc).__name__)
+            error = exc
+    if oauth is not None and method in {"get_library_playlists", "get_playlist"}:
+        # Only a first-party OAuth header, never music.youtube.com cookies.
+        with httpx.Client(base_url="https://www.googleapis.com/youtube/v3/", timeout=_TIMEOUT,
+                          follow_redirects=False, headers={"Authorization": oauth._token.as_auth()}) as api:
+            if method == "get_library_playlists":
+                from . import store
+
+                known = {row["ytmPlaylistId"] for row in store.list_imports()}
+                return _data_music_playlists(api, known)
+            try:
+                playlist = _data_playlist(api, args[0])
+            except (httpx.HTTPError, ValueError):
+                if music_playlist is None:
+                    raise
+                return music_playlist
+            if music_playlist:
+                rich = {t["videoId"]: t for t in music_playlist.get("tracks", [])
+                        if isinstance(t, dict) and t.get("videoId")}
+                seen = {t["videoId"] for t in playlist["tracks"]}
+                playlist["tracks"] = [rich.get(t["videoId"], t) for t in playlist["tracks"]]
+                # Music may still offer a playable edition for an unavailable upload.
+                playlist["tracks"].extend(t for key, t in rich.items() if key not in seen)
+            return playlist
+    raise error or RuntimeError("No signed-in music client")
+
+
+def _data_pages(api: httpx.Client, endpoint: str, **params):
+    """Yield each complete page once. A broken continuation must not look
+    like a shorter playlist and overwrite a listener's local order.
+    """
+    seen = set()
+    while True:
+        query = {"maxResults": 50, **params}
+        try:
+            response = api.get(endpoint, params=query)
+        except httpx.TransportError:
+            response = api.get(endpoint, params=query)
+        if response.status_code == 401:
+            previous = response.request.headers["Authorization"]
+            oauth = _oauth_client(rejected=previous)
+            api.headers["Authorization"] = oauth._token.as_auth()
+            response = api.get(endpoint, params=query)
+        elif response.status_code >= 500:
+            response = api.get(endpoint, params=query)
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data.get("items"), list):
+            raise ValueError("Missing playlist data")
+        yield data["items"]
+        token = data.get("nextPageToken")
+        if not token:
+            return
+        if token in seen:
+            raise ValueError("Repeated playlist continuation")
+        seen.add(token)
+        params["pageToken"] = token
+
+
+def _data_videos(api: httpx.Client, entries: list[dict]) -> list[dict]:
+    ids = [e["contentDetails"]["videoId"] for e in entries]
+    if not ids:
+        return []
+    videos = {v["id"]: v for page in _data_pages(api, "videos", part="snippet,contentDetails",
+                                                id=",".join(dict.fromkeys(ids))) for v in page}
+    # videos.list omits inaccessible entries and can return a different order.
+    return [videos[key] for key in ids if key in videos]
+
+
+def _data_music_playlists(api: httpx.Client, known: set[str]) -> list[dict]:
+    """Data API includes regular video collections. Preserve established
+    music imports and sample the first 50 tracks for unfamiliar playlists.
+    """
+    owned = [p for page in _data_pages(api, "playlists", mine="true", part="snippet,contentDetails")
+             for p in page]
+    owned_ids = {p["id"] for p in owned}
+    # Liked Music and saved playlists from another channel aren't in mine.
+    extra = sorted((known | {"LM"}) - owned_ids)
+    for start in range(0, len(extra), 50):
+        for page in _data_pages(api, "playlists", id=",".join(extra[start:start + 50]),
+                                part="snippet,contentDetails"):
+            owned.extend(page)
+
+    def is_music(row):
+        key = row["id"]
+        if key in known or key == "LM":
+            return True
+        cache_key = f"playlist-music:{key}:{row['contentDetails']['itemCount']}"
+        cached = _cache_get(cache_key)
+        if isinstance(cached, bool):
+            return cached
+        page = next(_data_pages(api, "playlistItems", part="contentDetails", playlistId=key))
+        videos = _data_videos(api, page)
+        music = sum(v["snippet"].get("categoryId") == "10" for v in videos)
+        keep = music * 2 > len(videos)
+        _cache_put(cache_key, keep)
+        return keep
+
+    result = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for row, keep in zip(owned, pool.map(is_music, owned)):
+            if keep:
+                snippet = row["snippet"]
+                result.append({"playlistId": row["id"], "title": snippet["title"],
+                               "count": row["contentDetails"]["itemCount"],
+                               "owned": row["id"] in owned_ids,
+                               "thumbnails": list(snippet.get("thumbnails", {}).values())})
+    return result
+
+
+def _data_playlist(api: httpx.Client, playlist_id: str) -> dict:
+    from yt_dlp.utils import parse_duration
+
+    found = next(_data_pages(api, "playlists", part="snippet", id=playlist_id))
+    if not found or found[0]["id"] != playlist_id:
+        raise ValueError("Playlist unavailable")
+    tracks = []
+    for page in _data_pages(api, "playlistItems", part="contentDetails", playlistId=playlist_id):
+        for video in _data_videos(api, page):
+            snippet = video["snippet"]
+            tracks.append({"videoId": video["id"], "title": snippet["title"],
+                           "artist": snippet.get("channelTitle", "").removesuffix(" - Topic"),
+                           "duration_seconds": parse_duration(video["contentDetails"].get("duration")),
+                           "thumbnails": list(snippet.get("thumbnails", {}).values())})
+    return {"title": found[0]["snippet"]["title"], "tracks": tracks}
 
 
 def ytm_suggestions(query: str, limit: int = 8) -> list[str]:

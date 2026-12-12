@@ -7,7 +7,6 @@ struct SearchScreen: View {
     @EnvironmentObject private var music: Music
     @StateObject private var omnibar = Catalog(page: "Omnibar")
     @StateObject private var library = Catalog(page: "Search")
-    @StateObject private var youtube = Catalog(page: "New music")
     @StateObject private var genres = Catalog(page: "Genres")
     @State private var query = ""
     @State private var chip: SearchChip = .all
@@ -29,7 +28,7 @@ struct SearchScreen: View {
         if linked { return omnibar }
         switch chip {
         case .library: return library
-        case .youtube: return youtube
+        case .youtube: return omnibar
         case .all, .songs, .albums, .artists: return omnibar
         }
     }
@@ -37,6 +36,9 @@ struct SearchScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             if showsChips { chips.padding(.vertical, 4) }
+            if !music.playbackError.isEmpty && (music.hasCurrentSong || music.failedSelection != nil) {
+                PlaybackIssue().padding(.horizontal, 16)
+            }
             if text.isEmpty { browse } else { results }
         }
         .navigationTitle("Search")
@@ -50,7 +52,7 @@ struct SearchScreen: View {
     }
 
     private var chips: some View {
-        FilterChips(options: SearchChip.allCases.map { (value: $0, title: $0.title) },
+        FilterChips(options: [SearchChip.songs, .albums, .artists, .library].map { (value: $0, title: $0.title) },
                     selection: Binding(get: { chip == .all ? nil : chip },
                                        set: { chip = $0 ?? .all }))
             .accessibilityIdentifier("search-filter")
@@ -91,7 +93,7 @@ struct SearchScreen: View {
     private func catalog(for chip: SearchChip) -> Catalog {
         switch chip {
         case .library: return library
-        case .youtube: return youtube
+        case .youtube: return omnibar
         case .all, .songs, .albums, .artists: return omnibar
         }
     }
@@ -99,7 +101,6 @@ struct SearchScreen: View {
     private func connect() {
         omnibar.connect(to: music)
         library.connect(to: music)
-        youtube.connect(to: music)
         genres.connect(to: music)
     }
 
@@ -150,8 +151,8 @@ private struct SearchBrowse: View {
     var body: some View {
         List {
             if !terms.isEmpty {
-                Section("Recent searches") {
-                    ForEach(terms, id: \.self) { term in
+                Section {
+                    ForEach(terms.prefix(5), id: \.self) { term in
                         Button { repeatSearch(term) } label: {
                             Label(term, systemImage: "clock")
                                 .lineLimit(1)
@@ -165,11 +166,21 @@ private struct SearchBrowse: View {
                             Button("Delete", role: .destructive) { delete(term) }
                         }
                     }
-                    Button("Clear recent searches", role: .destructive, action: clear)
+                } header: {
+                    HStack {
+                        Text("Recent searches").font(.headline)
+                        Spacer()
+                        Button("Clear", action: clear)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .accessibilityLabel("Clear recent searches")
                         .accessibilityIdentifier("clear-recent-searches")
+                    }.textCase(nil)
                 }
             }
             Section("Browse") {
+                NavigationLink(value: Route.page("Downloads")) {
+                    Label("Available offline", systemImage: "arrow.down.circle")
+                }
                 NavigationLink(value: Route.page("All Albums")) {
                     Label("All albums", systemImage: "square.stack")
                 }
@@ -303,8 +314,7 @@ private struct SearchResults: View {
             .safeAreaInset(edge: .bottom) {
                 if selecting {
                     SelectionBar(count: selectedIDs.count,
-                                 addToPlaylist: { addSelectionToPlaylist() },
-                                 addToServer: { addSelectionToServer() })
+                                 addToPlaylist: { addSelectionToPlaylist() })
                 }
             }
         }
@@ -352,11 +362,6 @@ private struct SearchResults: View {
         presenter.present(.playlist(PlaylistSelection(songs: selected)), from: .tab)
     }
 
-    private func addSelectionToServer() {
-        guard !selected.isEmpty else { return }
-        music.acquire(selected)
-        finishSelecting()
-    }
 }
 
 /// "Did you mean", and suggestion chips when the query found nothing.
@@ -438,7 +443,7 @@ private struct ResolvedLinkHeader: View {
             Button("Done", action: finish)
                 .accessibilityIdentifier("resolved-select-done")
         } else {
-            Button(action: addAll) { Label("Add all to playlist", systemImage: "text.badge.plus") }
+            Button(action: addAll) { Label("Label all songs", systemImage: "text.badge.plus") }
                 .accessibilityIdentifier("resolved-add-all")
             Button("Select", action: start)
                 .accessibilityIdentifier("resolved-select")
@@ -455,18 +460,17 @@ private struct SearchRows: View {
     let tapped: () -> Void
 
     private var groups: [CatalogSection] { CatalogSection.make(sections, rowCount: rows.count) }
-    private var ranges: [Range<Int>] { groups.map(\.range) }
 
     var body: some View {
         ForEach(groups) { section in
             Section {
                 ForEach(CatalogRow.entries(Array(rows[section.range]), kind: catalog.kind,
                                            startingAt: section.range.lowerBound)) { entry in
-                    SearchResultRow(entry: entry, catalog: catalog, rows: rows, ranges: ranges, tapped: tapped)
+                    SearchResultRow(entry: entry, tapped: tapped)
                 }
             } header: {
                 if !section.title.isEmpty {
-                    Text(section.title).font(.title3.bold()).foregroundStyle(.primary).textCase(nil)
+                    Text(section.title == "New music" ? "Songs" : section.title == "New albums" ? "More albums" : section.title).font(.headline).foregroundStyle(.primary).textCase(nil)
                 }
             }
         }
@@ -476,16 +480,13 @@ private struct SearchRows: View {
 private struct SearchResultRow: View {
     @EnvironmentObject private var music: Music
     let entry: CatalogRow
-    let catalog: Catalog
-    let rows: [[String: Any]]
-    let ranges: [Range<Int>]
     let tapped: () -> Void
 
     var body: some View {
         if entry.id.kind == "songs" {
             SongRow(song: entry.value) {
                 tapped()
-                music.playRows(rows, sections: ranges, at: entry.index, context: catalog.playContext)
+                music.playSearchResult(entry.value)
             }
         } else {
             CollectionRow(item: entry.value, kind: entry.id.kind, page: "Search")
@@ -520,7 +521,6 @@ private struct SelectableTrackRow: View {
 private struct SelectionBar: View {
     let count: Int
     let addToPlaylist: () -> Void
-    let addToServer: () -> Void
 
     var body: some View {
         VStack(spacing: 8) {
@@ -528,22 +528,14 @@ private struct SelectionBar: View {
                 .font(.footnote).foregroundStyle(.secondary)
             HStack(spacing: 12) {
                 Button(action: addToPlaylist) {
-                    Label("Add to playlist", systemImage: "text.badge.plus")
+                    Label("Choose labels", systemImage: "text.badge.plus")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.large)
-                .accessibilityLabel("Add to playlist")
+                .accessibilityLabel("Choose labels")
                 .accessibilityValue(count == 1 ? "1 song" : "\(count) songs")
                 .accessibilityIdentifier("selection-add-playlist")
 
-                Button(action: addToServer) {
-                    Label("Add to server", systemImage: "icloud.and.arrow.up")
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .accessibilityLabel("Add to server")
-                .accessibilityValue(count == 1 ? "1 song" : "\(count) songs")
-                .accessibilityIdentifier("selection-add-server")
             }
             .disabled(count == 0)
         }

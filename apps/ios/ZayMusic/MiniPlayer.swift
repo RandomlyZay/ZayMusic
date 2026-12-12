@@ -21,13 +21,15 @@ struct LegacyPlayerInset: ViewModifier {
     @EnvironmentObject private var music: Music
     let open: () -> Void
 
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 26.1, *) {
-            content
-        } else {
-            content.safeAreaInset(edge: .bottom, spacing: 0) {
-                if music.hasCurrentSong { LegacyMiniPlayer(open: open) }
+    @EnvironmentObject private var router: Router
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if !music.playbackError.isEmpty, music.hasCurrentSong || music.failedSelection != nil,
+               router.tab != .search || !router.searchPath.isEmpty {
+                PlaybackIssue().padding(.horizontal, 12).padding(.bottom, 6)
             }
+            if #unavailable(iOS 26.1), music.hasCurrentSong { LegacyMiniPlayer(open: open) }
         }
     }
 }
@@ -79,7 +81,10 @@ private struct MiniPlayerTrack: View {
                 ArtworkView(item: music.currentSong, kind: .song, size: 40)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(music.current).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    if !artist.isEmpty {
+                    if !music.playbackError.isEmpty {
+                        Text("Couldn’t play • Tap for options")
+                            .font(.caption).foregroundStyle(.orange).lineLimit(1)
+                    } else if !artist.isEmpty {
                         Text(artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
@@ -137,7 +142,10 @@ struct PlaybackToggleButton: View {
     var fullSize = false
 
     var body: some View {
-        Button { music.togglePlayback() } label: {
+        Button {
+            if !music.playbackError.isEmpty { music.retryPlayback() }
+            else { music.togglePlayback() }
+        } label: {
             if fullSize {
                 symbol
                     .frame(width: 68, height: 68)
@@ -150,7 +158,7 @@ struct PlaybackToggleButton: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(music.playing ? "Pause" : "Play")
+        .accessibilityLabel(!music.playbackError.isEmpty ? "Retry" : music.playing ? "Pause" : "Play")
         .accessibilityValue(music.buffering ? "Buffering" : "")
     }
 
@@ -160,7 +168,7 @@ struct PlaybackToggleButton: View {
             if music.buffering {
                 ProgressView().tint(color)
             } else {
-                Image(systemName: music.playing ? "pause.fill" : "play.fill")
+                Image(systemName: !music.playbackError.isEmpty ? "arrow.clockwise" : music.playing ? "pause.fill" : "play.fill")
                     .font(fullSize ? .title.weight(.bold) : .title3)
                     .foregroundStyle(color)
             }

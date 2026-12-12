@@ -34,7 +34,8 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(configuredServer(defaults), defaultServerAddress)
         XCTAssertNil(defaults.string(forKey: "server"), "A credentialed address must not stay persisted")
         defaults.set("https://example.invalid", forKey: "server")
-        XCTAssertEqual(configuredServer(defaults), "https://example.invalid")
+        XCTAssertEqual(configuredServer(defaults), "https://fedora-server.tailfc5dc.ts.net:8445")
+        XCTAssertNil(defaults.string(forKey: "server"))
     }
     func testMixedRowsNeverBecomeSongsOrDownloads() {
         let rows: [[String: Any]] = [["id": "al", "browseKind": "albums"], ["id": "s1"], ["id": "ar", "browseKind": "artists"],
@@ -68,14 +69,18 @@ final class LogicTests: XCTestCase {
         XCTAssertTrue(isOfflineError(offline))
         XCTAssertFalse(isOfflineError(NSError(domain: NSURLErrorDomain, code: NSURLErrorBadServerResponse)))
         XCTAssertTrue(playbackFailureMessage(offline, preview: false, local: false).contains("isn't downloaded"))
-        XCTAssertTrue(playbackFailureMessage(nil, preview: true, local: false).contains("add the song to your server"))
+        XCTAssertTrue(playbackFailureMessage(nil, preview: true, local: false).contains("play this version"))
         XCTAssertTrue(playbackFailureMessage(offline, preview: false, local: true).contains("downloaded file"))
     }
     func testManagementAndNavigationHelpers() {
         XCTAssertEqual(["queued", "running", "done", "failed", "cancelled"].map(jobBucket), ["active", "active", "done", "attention", "attention"])
-        XCTAssertFalse(youtubeAttention(["configured": false]).isEmpty)
-        XCTAssertFalse(youtubeAttention(["configured": true, "verified": false]).isEmpty)
-        XCTAssertTrue(youtubeAttention(["configured": true, "verified": true]).isEmpty)
+        XCTAssertTrue(youtubeAttention(["configured": false], accessDenied: false).isEmpty)
+        XCTAssertFalse(youtubeAttention(["configured": false], accessDenied: true).isEmpty)
+        XCTAssertTrue(youtubeAttention([:], accessDenied: true).isEmpty)
+        XCTAssertTrue(youtubeAccessDenied(page: "YouTube Playlists", message: "Response (HTTP 412)"))
+        XCTAssertTrue(youtubeAccessDenied(page: "YouTube Playlists", message: "Server returned HTTP 412"))
+        XCTAssertFalse(youtubeAccessDenied(page: "Jobs", message: "Server returned HTTP 412"))
+        XCTAssertFalse(youtubeAccessDenied(page: "YouTube Playlists", message: "Server returned HTTP 502"))
         let song: [String: Any] = ["id": "s1", "album": "Fake album", "albumId": "al1", "artist": "Fake artist", "artistId": "ar1"]
         XCTAssertEqual(albumLink(song)?["id"] as? String, "al1")
         XCTAssertEqual(artistLink(song)?["name"] as? String, "Fake artist")

@@ -80,30 +80,39 @@ impl NativeCore {
                     f.value.clone()
                 })
         };
+        // A phone can lose its network or leave the app while Google is open. Only
+        // a terminal device-flow response should discard the authorization code.
+        let mut authorized = false;
         if let Some(expected) = poll {
             let result = self.fetch_management("youtube/oauth/poll", "POST", json!({}));
-            if result.as_ref().is_err()
-                || result
-                    .as_ref()
-                    .is_ok_and(|v| v["connected"] == true || v["pending"] != true)
-            {
+            let ended = match &result {
+                Ok(v) => v["connected"] == true || v["pending"] == false,
+                Err(e) => {
+                    let message = e.to_string();
+                    message.ends_with("(HTTP 400)") || message == "Server returned HTTP 400"
+                }
+            };
+            if ended {
                 let mut flow = self
                     .oauth_flow
                     .lock()
                     .map_err(|_| err("Connection unavailable"))?;
                 if flow.as_ref().is_some_and(|f| f.value == expected) {
                     *flow = None;
+                    authorized = result.is_ok_and(|v| v["connected"] == true);
                     *self
                         .oauth_error
                         .lock()
-                        .map_err(|_| err("Connection unavailable"))? =
-                        if result.as_ref().is_ok_and(|v| v["connected"] == true) {
-                            String::new()
-                        } else {
-                            "Google authorization ended. Get a new code.".into()
-                        };
+                        .map_err(|_| err("Connection unavailable"))? = if authorized {
+                        String::new()
+                    } else {
+                        "Google authorization ended. Try signing in again.".into()
+                    };
                 }
             }
+        }
+        if authorized {
+            self.notify("connection");
         }
         let raw = self.fetch_management("youtube/cookies", "GET", json!({}))?;
         let mut status = json!({});
@@ -121,17 +130,46 @@ impl NativeCore {
             "lastReloginState",
             "expiresAt",
             "expiresInDays",
-            "oauth",
         ] {
             status[key] = raw[key].clone();
         }
-        let flow = self
-            .oauth_flow
-            .lock()
-            .map_err(|_| err("Connection unavailable"))?
-            .as_ref()
-            .map(|f| f.value.clone());
-        Ok(json!({"preferences":serde_json::from_str::<Value>(&self.preferences()?).map_err(|_|err("Invalid preferences"))?,"youtube":status,"oauthFlow":flow,"oauthError":self.oauth_error.lock().map_err(|_|err("Connection unavailable"))?.clone(),"storage":serde_json::from_str::<Value>(&self.storage_stats()?).map_err(|_|err("Invalid storage totals"))?}).to_string())
+        // A stale browser session cannot invalidate a successful Google authorization.
+        // Keep the browser fields separate so Advanced can show its actual state.
+        let connected = raw["oauth"]["connected"] == true;
+        status["oauth"] = json!({
+            "connected": connected,
+            "configured": raw["oauth"]["configured"] == true,
+        });
+        let (flow, error, recovered) = {
+            let mut flow = self
+                .oauth_flow
+                .lock()
+                .map_err(|_| err("Connection unavailable"))?;
+            let mut error = self
+                .oauth_error
+                .lock()
+                .map_err(|_| err("Connection unavailable"))?;
+            let recovered =
+                (connected || raw["verified"] == true) && (flow.is_some() || !error.is_empty());
+            if recovered {
+                *flow = None;
+                error.clear();
+            }
+            (
+                flow.as_ref().map(|f| f.value.clone()),
+                error.clone(),
+                recovered,
+            )
+        };
+        // Observers may read status synchronously. Never notify while holding a lock.
+        if recovered {
+            self.notify("connection");
+        }
+        let preferences = serde_json::from_str::<Value>(&self.preferences()?)
+            .map_err(|_| err("Invalid preferences"))?;
+        let storage = serde_json::from_str::<Value>(&self.storage_stats()?)
+            .map_err(|_| err("Invalid storage totals"))?;
+        Ok(json!({"preferences":preferences, "youtube":status, "oauthFlow":flow, "oauthError":error, "storage":storage}).to_string())
     }
     /// Commands contain user input; callers must never log or persist their envelopes.
     pub fn management_command(&self, command: String) -> Result<String> {

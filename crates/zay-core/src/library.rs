@@ -22,12 +22,19 @@ impl NativeCore {
                     .as_str()
                     .filter(|s| !s.is_empty() && !s.starts_with("yt:"))
                     .ok_or_else(|| err("Choose a library item"))?;
-                let response = self.api(
-                    "rest".into(),
-                    if op == "save" { "star" } else { "unstar" }.into(),
-                    "GET".into(),
-                    json!({key:id}).to_string(),
-                )?;
+                let response = if cfg!(target_os = "ios") && kind == "albums" && op == "unsave" {
+                    self.detach(json!({"op":"unsaveAlbum","id":id}))?
+                        .to_string()
+                } else if cfg!(target_os = "ios") && kind == "albums" {
+                    self.attach("star", json!({"albumId":id}))?
+                } else {
+                    self.api(
+                        "rest".into(),
+                        if op == "save" { "star" } else { "unstar" }.into(),
+                        "GET".into(),
+                        json!({key:id}).to_string(),
+                    )?
+                };
                 let starred = if op == "save" {
                     json!(time::OffsetDateTime::now_utc()
                         .format(&time::format_description::well_known::Rfc3339)
@@ -43,6 +50,14 @@ impl NativeCore {
                     )?;
                 }
                 response
+            }
+            "likePreview" => {
+                let video = item["id"]
+                    .as_str()
+                    .and_then(|id| id.strip_prefix("yt:"))
+                    .ok_or_else(|| err("Choose a new song"))?;
+                self.queue_acquisition(item.clone(),json!({"videoId":video,"likeOnSave":true,
+                    "overrides":{"title":item["title"],"artist":item["artist"],"album":item["album"]}}), &mut attention)?
             }
             "acquireAlbum" => {
                 let id = item["browseId"]

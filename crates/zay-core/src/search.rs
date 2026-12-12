@@ -99,6 +99,10 @@ impl NativeCore {
                 done[i] = count < BATCH || added == 0;
             }
         }
+        let removed = self.removed_ids()?;
+        if let Some(songs) = result["song"].as_array_mut() {
+            songs.retain(|song| !removed.contains(song["id"].as_str().unwrap_or("")));
+        }
         Ok(result)
     }
     pub(crate) fn search_catalog(&self, page: &str, query: &str) -> Result<Value> {

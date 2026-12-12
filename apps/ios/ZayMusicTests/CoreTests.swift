@@ -177,7 +177,7 @@ final class NativeCatalogTests: XCTestCase {
         XCTAssertEqual(original, renamed)
         router.homePath = [.settings, .imports, .collection(original), .page("Albums")]
         router.libraryPath = [.page("Playlists"), .collection(renamed)]
-        router.searchPath = [.page("Liked Songs")]
+        router.searchPath = [.page("Liked Songs"), .labelMix([original, renamed])]
         router.playlistDeleted("p")
         XCTAssertEqual(router.homePath, [.settings, .imports])
         XCTAssertEqual(router.libraryPath, [.page("Playlists")])

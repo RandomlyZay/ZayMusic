@@ -29,7 +29,6 @@ extension EnvironmentValues {
 
     enum Confirmation {
         case deletePlaylist(String)
-        case deleteSong([String: Any])
     }
 
     @Published var sheet: PresentedSheet?
@@ -71,11 +70,6 @@ private struct AppPresentations: ViewModifier {
                 set: { if !$0, presenter.promptHost == host { dismiss() } })
     }
 
-    private var songToDelete: [String: Any]? {
-        if case .deleteSong(let row) = presenter.confirmation { return row }
-        return nil
-    }
-
     private var playlistToDelete: String? {
         if case .deletePlaylist(let id) = presenter.confirmation { return id }
         return nil
@@ -87,9 +81,9 @@ private struct AppPresentations: ViewModifier {
             .sheet(item: sheet) { request in
                 sheetContent(request.content)
             }
-            .alert(presenter.playlistID == nil ? "New playlist" : "Rename playlist",
+            .alert(presenter.playlistID == nil ? "New label" : "Rename label",
                    isPresented: prompt({ presenter.editingPlaylist }, dismiss: { presenter.editingPlaylist = false })) {
-                TextField("Playlist name", text: $presenter.playlistName)
+                TextField("Label name", text: $presenter.playlistName)
                 Button("Save") {
                     let id = presenter.playlistID
                     let name = presenter.playlistName
@@ -98,16 +92,11 @@ private struct AppPresentations: ViewModifier {
                 .disabled(presenter.playlistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button("Cancel", role: .cancel) {}
             }
-            .confirmationDialog("Delete playlist?", isPresented: prompt({ playlistToDelete != nil }, dismiss: { presenter.confirmation = nil }),
+            .confirmationDialog("Delete label?", isPresented: prompt({ playlistToDelete != nil }, dismiss: { presenter.confirmation = nil }),
                                 titleVisibility: .visible, presenting: playlistToDelete) { id in
-                Button("Delete playlist", role: .destructive) { Task { await music.mutatePlaylist(["op": "delete", "id": id]) } }
-            }
-            .alert("Delete song from server?", isPresented: prompt({ songToDelete != nil }, dismiss: { presenter.confirmation = nil }),
-                   presenting: songToDelete) { row in
-                Button("Cancel", role: .cancel) {}
-                Button("Delete", role: .destructive) { Task { await music.library("deleteSong", item: row, kind: "songs") } }
-            } message: { row in
-                Text("“\(rowTitle(row))” is removed from the server library for every device. Offline copies are managed separately.")
+                Button("Delete label", role: .destructive) { Task { await music.mutatePlaylist(["op": "delete", "id": id]) } }
+            } message: { _ in
+                Text("Songs without another label or saved album move to Recently Deleted for 30 days, even if liked.")
             }
     }
 

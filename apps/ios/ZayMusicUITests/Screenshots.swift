@@ -108,7 +108,7 @@ final class Screenshots: XCTestCase {
         reveal(app.buttons["row-fixture-1"], app: app)
 
         select("Library", title: "Your Library", app: app)
-        // Saved artists are rows in Your Library now: tapping opens them, the row menu removes them.
+        app.buttons["Artists"].tap()
         let artist = app.buttons["library-item-fixture-artist"]
         reveal(artist, app: app)
         artist.tap()
@@ -132,7 +132,7 @@ final class Screenshots: XCTestCase {
         artistRow.press(forDuration: 1.5)
         XCTAssertTrue(app.buttons["Unfollow"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Add to queue"].exists, "Queues the artist's songs")
-        XCTAssertFalse(app.buttons["Add to playlist"].exists, "Only albums and playlists can be added together")
+        XCTAssertFalse(app.buttons["Label all songs"].exists, "Only albums and labels offer bulk labeling")
         capture("ArtistMenu", app: app)
         app.buttons["Unfollow"].tap()
 
@@ -159,57 +159,46 @@ final class Screenshots: XCTestCase {
         }
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: song)
         waitForExpectations(timeout: 10)
-        app.buttons["All"].tap()
+        app.buttons["Albums"].tap()
         XCTAssertTrue(song.waitForExistence(timeout: 10))
         song.tap()
         openQueueSheet(app: app)
-        XCTAssertTrue(app.buttons["queue-row-fixture-3"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["queue-row-fixture-3"].exists, "Search must not queue the other results")
         XCTAssertFalse(app.buttons["queue-row-fixture-album-1"].exists, "Album rows must never be queued as songs")
         XCTAssertFalse(app.buttons["queue-row-fixture-artist"].exists, "Artist rows must never be queued as songs")
     }
     func testManagementScreens() {
         let app = launchFixtures()
         openSettings(app: app)
-        XCTAssertTrue(app.switches["Autoplay"].exists)
-        XCTAssertTrue(app.switches["Download using cellular"].exists)
+        XCTAssertFalse(app.switches["Autoplay"].exists)
+        XCTAssertTrue(app.switches["Single saves over cellular"].exists)
         XCTAssertFalse(app.sliders["settings-volume"].exists)
         XCTAssertFalse(app.buttons["Cycle repeat"].exists)
         // The connection row reports the server's state without opening anything else.
         XCTAssertTrue(app.buttons["connection-status"].waitForExistence(timeout: 10))
-        app.buttons["Connection"].tap()
-        XCTAssertTrue(app.navigationBars["Connection"].waitForExistence(timeout: 10))
-        let server = app.textFields["server-address"]
-        XCTAssertTrue(server.waitForExistence(timeout: 10))
-        // Place the cursor at the end, clear the address and finish editing with Return.
-        server.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
-        let existing = server.value as? String ?? ""
-        server.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count) + "https://fake-user:fake-secret@example.invalid\n")
-        app.buttons["Connect"].tap()
-        let rejected = app.descendants(matching: .any)["connect-result"].firstMatch
-        XCTAssertTrue(rejected.waitForExistence(timeout: 10))
-        XCTAssertEqual(rejected.label, "Use an HTTP(S) address without a username or password.", "Credentialed server addresses are never saved")
-        capture("SettingsRejectedServer", app: app)
-        reveal(app.buttons["Verify connection"], app: app)
+        app.buttons["connection-status"].tap()
+        XCTAssertTrue(app.navigationBars["YouTube Music"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.textFields["server-address"].exists)
+        XCTAssertFalse(app.buttons["connect-server"].exists)
+        capture("SettingsConnection", app: app)
         if managementFixtures {
-            let browser = app.descendants(matching: .any)["managed-browser-status"].firstMatch
-            XCTAssertTrue(browser.waitForExistence(timeout: 10))
-            XCTAssertEqual(browser.value as? String, "Fixture browser")
+            let imports = app.buttons["import-youtube-playlist"]
+            XCTAssertTrue(imports.waitForExistence(timeout: 10))
+            XCTAssertTrue(imports.isEnabled)
+            XCTAssertFalse(app.buttons["google-sign-in"].exists, "Working access never prompts for Google")
+            XCTAssertFalse(app.descendants(matching: .any)["managed-browser-status"].firstMatch.exists)
         }
-        // The API sign-in, cookies and the remote browser live one level deeper.
         let advanced = app.buttons["Advanced"]
         reveal(advanced, app: app)
         advanced.tap()
         XCTAssertTrue(app.navigationBars["Advanced"].waitForExistence(timeout: 10))
-        let connect = app.buttons["Connect Google API"]
-        reveal(connect, app: app)
-        if !managementFixtures {
-            XCTAssertFalse(connect.isEnabled, "OAuth needs a server-side client first")
-        } else {
-            connect.tap()
-            XCTAssertTrue(app.staticTexts["oauth-code"].waitForExistence(timeout: 10), "The device code is shown while authorization is pending")
-            XCTAssertTrue(app.buttons["Get a new code"].exists)
-            app.buttons["oauth-cancel"].tap()
-            XCTAssertTrue(connect.waitForExistence(timeout: 10), "Cancelling sign-in returns to Connect")
+        XCTAssertFalse(app.textFields["remote-browser-url"].exists)
+        XCTAssertFalse(app.buttons["Save browser address"].exists)
+        if managementFixtures {
+            let browser = app.descendants(matching: .any)["managed-browser-status"].firstMatch
+            let loaded = NSPredicate(format: "value == %@", "Fixture browser")
+            expectation(for: loaded, evaluatedWith: browser)
+            waitForExpectations(timeout: 10)
         }
         capture("SettingsYouTube", app: app)
         let paste = app.buttons["Paste cookies.txt contents"]
@@ -233,9 +222,9 @@ final class Screenshots: XCTestCase {
         let cleared = NSPredicate { _, _ in !cookies.exists || (cookies.value as? String ?? "").isEmpty }
         expectation(for: cleared, evaluatedWith: cookies)
         waitForExpectations(timeout: 10)
-        tapBack(to: "Connection", app: app)
+        tapBack(to: "YouTube Music", app: app)
         tapBack(to: "Settings", app: app)
-        let downloads = app.buttons["Manage downloads"]
+        let downloads = app.buttons["Offline library"]
         reveal(downloads, app: app)
         downloads.tap()
         XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 10))
@@ -260,7 +249,7 @@ final class Screenshots: XCTestCase {
                     app.buttons["Dismiss job"].tap()
                 case "Imports":
                     XCTAssertTrue(app.staticTexts["Fixture import"].waitForExistence(timeout: 10))
-                    XCTAssertTrue(app.buttons["Open playlist"].exists, "Imports open their linked playlist")
+                    XCTAssertTrue(app.buttons["Open label"].exists, "Imports open their linked label")
                     XCTAssertTrue(app.buttons["Show failed jobs"].exists, "Imports with failures link to Jobs")
                     app.buttons["Track details"].firstMatch.tap()
                     XCTAssertTrue(app.staticTexts["Fixture import track"].waitForExistence(timeout: 10))
@@ -268,7 +257,8 @@ final class Screenshots: XCTestCase {
                     app.buttons["Done"].tap()
                 default:
                     XCTAssertTrue(app.staticTexts["Fixture YouTube playlist"].waitForExistence(timeout: 10))
-                    XCTAssertTrue(app.buttons["Import playlist"].exists)
+                    XCTAssertTrue(app.buttons["Import playlist"].isEnabled)
+                    XCTAssertFalse(app.buttons["connection-warning"].exists)
                 }
             }
             capture(page.replacingOccurrences(of: " ", with: ""), app: app)
@@ -317,6 +307,7 @@ final class Screenshots: XCTestCase {
         first.tap()
 
         select("Library", title: "Your Library", app: app)
+        app.buttons["Albums"].tap()
         XCTAssertTrue(app.buttons["library-item-fixture-album-1"].waitForExistence(timeout: 10))
         openQueueSheet(app: app)
         let actions = app.buttons["queue-actions-fixture-2"]
@@ -339,23 +330,27 @@ final class Screenshots: XCTestCase {
         selectHome(app)
         XCTAssertTrue(app.buttons["shortcut-fixture-album-1"].waitForExistence(timeout: 10), "Home shows recent shortcuts")
         capture("Home", app: app)
-        let songForPlaylist = app.buttons["song-actions-fixture-4"]
+        let songForPlaylist = app.buttons["song-labels-fixture-4"]
         reveal(songForPlaylist, app: app)
         songForPlaylist.tap()
-        let addToPlaylist = app.buttons["Add to playlist"]
-        XCTAssertTrue(addToPlaylist.waitForExistence(timeout: 10))
-        addToPlaylist.tap()
-        XCTAssertTrue(app.navigationBars["Add to playlist"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Choose labels"].waitForExistence(timeout: 10))
         let selectedSong = app.staticTexts["playlist-selected-song"]
         XCTAssertTrue(selectedSong.waitForExistence(timeout: 10))
         XCTAssertEqual(selectedSong.label, "Fixture song 4", "The sheet must receive the selected recording on its first presentation")
         let playlistChoice = app.descendants(matching: .any)["playlist-choice-fixture-playlist"].firstMatch
         XCTAssertTrue(playlistChoice.waitForExistence(timeout: 10))
-        capture("PlaylistPicker", app: app)
+        capture("LabelPicker", app: app)
         reveal(playlistChoice, app: app)
+        let saveLabels = app.navigationBars["Choose labels"].buttons["Done"]
+        XCTAssertFalse(saveLabels.isEnabled)
         playlistChoice.tap()
-        XCTAssertTrue(app.navigationBars["Add to playlist"].exists, "Saving keeps the picker open")
-        app.navigationBars["Add to playlist"].buttons["Done"].tap()
+        XCTAssertTrue(saveLabels.isEnabled, "Label changes are staged until Done")
+        playlistChoice.tap()
+        XCTAssertFalse(saveLabels.isEnabled, "Toggling back cancels the draft")
+        playlistChoice.tap()
+        saveLabels.tap()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: saveLabels)
+        waitForExpectations(timeout: 10)
         select("Search", title: "Search", app: app)
         XCTAssertTrue(app.searchFields["Songs, artists or a YouTube link"].waitForExistence(timeout: 10))
         capture("Search", app: app)
@@ -367,18 +362,16 @@ final class Screenshots: XCTestCase {
         XCTAssertTrue(app.staticTexts["Fixture song 1"].waitForExistence(timeout: 10))
         capture("Liked", app: app)
         tapBack(to: "Your Library", app: app)
-        app.staticTexts["Downloads"].tap()
+        app.buttons["library-sort"].tap()
+        app.buttons["Downloads"].tap()
         XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 10))
-        let offline = app.staticTexts["Offline fixture"]
+        let offline = app.descendants(matching: .any)["downloads-storage"].firstMatch
         XCTAssertTrue(offline.waitForExistence(timeout: 10))
         capture("Downloads", app: app)
-        offline.press(forDuration: 1)
-        XCTAssertTrue(app.buttons["Retry download"].waitForExistence(timeout: 10))
-        app.buttons["Remove download"].tap()
-        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: offline)
-        waitForExpectations(timeout: 10)
+        XCTAssertTrue(app.buttons["downloads-sync"].exists)
+        XCTAssertFalse(app.buttons["Remove download"].exists)
         tapBack(to: "Your Library", app: app)
-        // Playlists are rows in Your Library now, so they open straight from the list.
+        // Labels are the default Library filter.
         let playlistRow = app.buttons["library-item-fixture-playlist"]
         reveal(playlistRow, app: app)
         playlistRow.tap()
@@ -400,35 +393,35 @@ final class Screenshots: XCTestCase {
         let handle = origin.withOffset(CGVector(dx: trailingX, dy: playlistTrack.frame.midY - window.frame.minY))
         let destination = origin.withOffset(CGVector(dx: trailingX, dy: firstTrack.frame.midY - window.frame.minY - 12))
         handle.press(forDuration: 0.2, thenDragTo: destination)
-        expectation(for: NSPredicate(format: "value == %@", "Playlist position 1"), evaluatedWith: playlistTrack)
+        expectation(for: NSPredicate(format: "value == %@", "Label position 1"), evaluatedWith: playlistTrack)
         waitForExpectations(timeout: 10)
         done.tap()
         reveal(playlistTrack, app: app)
         playlistTrack.swipeLeft()
-        app.buttons["Remove from this playlist"].tap()
+        app.buttons["Remove from this label"].tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: playlistTrack)
         waitForExpectations(timeout: 10)
-        capture("PlaylistTracks", app: app)
+        capture("LabelTracks", app: app)
         let undo = app.buttons["Undo"]
         XCTAssertTrue(undo.waitForExistence(timeout: 5))
         undo.tap()
         reveal(playlistTrack, app: app)
-        XCTAssertEqual(playlistTrack.value as? String, "Playlist position 1")
+        XCTAssertEqual(playlistTrack.value as? String, "Label position 1")
         selectHome(app)
         XCTAssertFalse(app.navigationBars["Fixture playlist"].exists, "A collection header must not leak into Home")
         reveal(app.buttons["row-fixture-1"], app: app)
         capture("HomeRestored", app: app)
         select("Library", title: "Fixture playlist", app: app)
         XCTAssertTrue(app.buttons["row-fixture-4"].waitForExistence(timeout: 10), "Returning to Library must preserve its edited playlist")
-        capture("PlaylistRestored", app: app)
+        capture("LabelRestored", app: app)
         playlistActions.tap()
         XCTAssertTrue(app.buttons["Edit order"].waitForExistence(timeout: 10))
         capture("CollectionActions", app: app)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).tap()
-        // The toolbar "+" creates a playlist and opens it; the row's menu renames and deletes it.
+        // The toolbar "+" creates a label and opens it; the row's menu renames and deletes it.
         tapBack(to: "Your Library", app: app)
         app.buttons["library-new-playlist"].tap()
-        let nameField = app.alerts.textFields["Playlist name"]
+        let nameField = app.alerts.textFields["Label name"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 10))
         nameField.typeText("Native mix")
         app.alerts.buttons["Create"].tap()
@@ -437,22 +430,22 @@ final class Screenshots: XCTestCase {
         let created = app.staticTexts["Native mix"]
         XCTAssertTrue(created.waitForExistence(timeout: 10))
         created.press(forDuration: 1.5)
-        app.buttons["Rename playlist"].tap()
-        let renameField = app.alerts.textFields["Playlist name"]
+        app.buttons["Rename label"].tap()
+        let renameField = app.alerts.textFields["Label name"]
         XCTAssertTrue(renameField.waitForExistence(timeout: 10))
         renameField.tap()
         renameField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Native mix".count) + "Renamed mix")
         app.alerts.buttons["Save"].tap()
         let renamed = app.staticTexts["Renamed mix"]
         XCTAssertTrue(renamed.waitForExistence(timeout: 10))
-        capture("Playlists", app: app)
+        capture("Labels", app: app)
         renamed.press(forDuration: 1.5)
-        app.buttons["Delete playlist"].tap()
-        app.buttons["Delete playlist"].tap()
+        app.buttons["Delete label"].tap()
+        app.buttons["Delete label"].tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: renamed)
         waitForExpectations(timeout: 10)
         openSettings(app: app)
-        XCTAssertTrue(app.switches["Autoplay"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.switches["Autoplay"].exists)
         capture("Settings", app: app)
         tapBackToHome(app)
         let firstSong = app.buttons["row-fixture-1"]

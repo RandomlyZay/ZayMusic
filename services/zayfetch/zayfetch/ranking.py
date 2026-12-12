@@ -161,6 +161,13 @@ def score(
         # ("Hotline Bling" should beat "Hotline Bling (1950s Motown Choir Gospel)").
         # Single-word queries skip this so live/cover/remix variants stay neutral.
         query_norm = _normalize(query)
+        # An exact artist and song from the music catalog should outrank a
+        # popular repost with those same words in an uploader-written title.
+        if c.source == "ytmusic" and c.channel and c.title and _alnum(query) in {
+            _alnum(f"{_core_channel(c.channel)} {c.title}"),
+            _alnum(f"{c.title} {_core_channel(c.channel)}"),
+        }:
+            s += 48
         if len(substantive) > 1 and any(_normalize(v) == query_norm for v in variants):
             s += 12
         # Exact intent: every substantive query word covered by artist/title
@@ -223,10 +230,6 @@ def score(
             s += 18
         elif catalog_loose_other_match:
             s += 8
-    if has_embedded_metadata(c):
-        s += 3
-    if _MV_RE.search(c.title):
-        s -= 1  # soft demotion only
         # Album queries ("Drake Views") never match track titles ("9"),
         # so album-expanded tracks need their own bonus or they drown
         # under unrelated same-artist songs and get truncated by limit.
@@ -350,3 +353,31 @@ def album_score(title: str, artist: str, query: str = "") -> float:
     if substantive and all(t in haystack for t in substantive):
         s += 10
     return round(s, 4)
+
+
+def same_recording(
+    candidate: Candidate, artist: str, title: str, duration: float,
+    *, explicit: bool | None = None,
+) -> bool:
+    """Conservative automatic recovery. Fuzzy results stay user-selectable only."""
+    if candidate.source != "ytmusic" or not math.isfinite(duration) or duration <= 0:
+        return False
+    if not math.isfinite(candidate.durationSec) or abs(candidate.durationSec - duration) > 2:
+        return False
+    if explicit is not None and candidate.explicit != explicit:
+        return False
+
+    def canonical(text: str) -> str:
+        # Keep Unicode letters and all qualifiers such as Live, Remix and Clean.
+        return " ".join(re.findall(r"[^\W_]+", text.casefold()))
+
+    def recording_name(text: str) -> str:
+        return canonical(re.sub(r"\s*[\[(]official audio[\])]\s*$", "", text, flags=re.I))
+
+    artist_name = canonical(artist.removesuffix(" - Topic"))
+    song_name = recording_name(title)
+    return bool(
+        artist_name and song_name
+        and canonical(candidate.channel.removesuffix(" - Topic")) == artist_name
+        and recording_name(candidate.title) == song_name
+    )

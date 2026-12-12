@@ -17,7 +17,7 @@ func playerHeaderText(context: [String: Any], viaRadio: Bool) -> PlayerHeaderTex
     }
     let caption: String
     switch kind {
-    case "playlists": caption = "PLAYING FROM PLAYLIST"
+    case "playlists": caption = "PLAYING FROM LABEL"
     case "albums": caption = "PLAYING FROM ALBUM"
     case "artists": caption = "PLAYING FROM ARTIST"
     default: return PlayerHeaderText(title: "Now playing")

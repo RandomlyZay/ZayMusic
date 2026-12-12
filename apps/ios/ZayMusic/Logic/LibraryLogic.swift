@@ -69,13 +69,13 @@ func libraryEmptyState(filter: String?, text: String) -> ListEmptyState {
     }
     switch filter {
     case "playlists":
-        return ListEmptyState(title: "No playlists yet", message: "Make one and it appears here.", action: .newPlaylist)
+        return ListEmptyState(title: "No labels yet", message: "Choose + on a song to give it a label.", action: .newPlaylist)
     case "albums":
         return ListEmptyState(title: "No saved albums yet", message: "Save an album to find it here.", action: .search)
     case "artists":
         return ListEmptyState(title: "No followed artists yet", message: "Follow artists to find them here.", action: .search)
     default:
-        return ListEmptyState(title: "", message: "Your saved playlists, albums and artists appear here.", action: .newPlaylist)
+        return ListEmptyState(title: "", message: "Your labels, albums and artists appear here.", action: .newPlaylist)
     }
 }
 
@@ -95,7 +95,7 @@ func catalogListEmptyState(page: String) -> ListEmptyState {
     case "Artists":
         return ListEmptyState(title: "No followed artists yet", message: "Artists you follow appear here.")
     case "Playlists":
-        return ListEmptyState(title: "No playlists yet", message: "Make one from Your Library.")
+        return ListEmptyState(title: "No labels yet", message: "Make one from Your Library.")
     case "Recently Added":
         return ListEmptyState(title: "Nothing added recently", message: "New albums appear here when your library changes.")
     case "Recently Played":
@@ -103,7 +103,7 @@ func catalogListEmptyState(page: String) -> ListEmptyState {
     case "Recent Songs":
         return ListEmptyState(title: "No listening history yet", message: "Songs you play appear here.")
     case "Recent Collections":
-        return ListEmptyState(title: "No recent collections", message: "Playlists and albums you play appear here.")
+        return ListEmptyState(title: "No recent collections", message: "Labels and albums you play appear here.")
     default:
         return ListEmptyState(title: "Nothing here yet", message: "This list is empty.")
     }

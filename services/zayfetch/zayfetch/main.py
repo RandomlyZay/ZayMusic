@@ -17,13 +17,13 @@ from typing import Any
 import httpx
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from . import catalog, discovery, downloader, importer, loudness, mover, ranking, session, store, tagger
-from . import album_order, library
-from . import preview as previews
+from . import album_order, library, labels
+from . import iphone_audio, preview as previews
 from .downloader import DownloadError, ytdlp_cmd
 from .models import (
     Candidate,
@@ -121,9 +121,16 @@ def run_job(job: FetchJob) -> None:
     job_dir.mkdir(parents=True, exist_ok=True)
     cover: Path | None = None
 
+    last_progress = 0.0
+
     def on_prog(p: float, stage: str) -> None:
+        nonlocal last_progress
         if _is_cancelled(job_id):
             raise DownloadError("cancelled")
+        now = time.monotonic()
+        if now - last_progress < 0.5:
+            return
+        last_progress = now
         store.update_job(job_id, progress=p * 0.85, stage=stage, heartbeat=True)
 
     try:
@@ -135,17 +142,32 @@ def run_job(job: FetchJob) -> None:
                              result=existing, heartbeat=True)
             return
         store.update_job(job_id, stage="download", progress=0.0, heartbeat=True)
-        # Premium-first: the connected YouTube Music account is the
-        # acquisition path. No probing, swapping, or rescuing — gated
-        # label albums just download like any other track.
-        if not downloader.cookies_file():
+        if not downloader.cookies_file() and not discovery.oauth_connected():
             raise DownloadError(downloader.COOKIES_REQUIRED_MESSAGE)
-        meta = downloader.download(
-            job.videoId,
-            staging=staging,
-            on_progress=on_prog,
-            cancel_check=lambda: _is_cancelled(job_id),
-        )
+
+        def acquire(source_id: str) -> downloader.DownloadedMeta:
+            return downloader.download(
+                source_id,
+                # Alternate inputs stay inside this job's cleanup boundary.
+                staging=job_dir,
+                on_progress=on_prog,
+                cancel_check=lambda: _is_cancelled(job_id),
+            )
+
+        try:
+            meta = acquire(job.videoId)
+        except DownloadError as exc:
+            if str(exc) == "cancelled" or _is_cancelled(job_id) or not job.overrides:
+                raise
+            # yt-dlp already retries the original download. Fail over only
+            # when the provider confirms the original recording's duration.
+            alternate = _alternate_source(job.videoId, job.overrides.artist or "",
+                                          job.overrides.title or "", None)
+            if not alternate:
+                raise
+            if _is_cancelled(job_id):
+                raise DownloadError("cancelled") from exc
+            meta = acquire(alternate)
         if not meta.path:
             raise DownloadError("no file produced")
         meta = downloader.normalize_for_library(meta)
@@ -256,9 +278,6 @@ def run_job(job: FetchJob) -> None:
         try:
             if job_dir.exists() and shutil.rmtree:
                 shutil.rmtree(job_dir, ignore_errors=True)
-            download_dir = staging / job.videoId
-            if download_dir.exists():
-                shutil.rmtree(download_dir, ignore_errors=True)
         except Exception:
             pass
 
@@ -321,6 +340,12 @@ def _navidrome_song_path(song_id: str) -> str:
     if not isinstance(path, str) or not path:
         raise HTTPException(status_code=404, detail="Song has no library file")
     return path
+
+
+def _track_file(song_id: str) -> Path:
+    if os.environ.get("NAVIDROME_INDEX"):
+        return labels.indexed_file(song_id)
+    return _resolve_library_file(_navidrome_song_path(song_id))
 
 
 def _resolve_library_file(song_path: str) -> Path:
@@ -389,7 +414,7 @@ def _existing_download_result(video_id: str, overrides: Overrides | None,
         return None
     try:
         song = importer._navidrome_get("getSong", id=song_id).get("song") or {}
-        path = _resolve_library_file(str(song.get("path") or ""))
+        path = labels.indexed_file(song_id) if os.environ.get("NAVIDROME_INDEX") else _resolve_library_file(str(song.get("path") or ""))
     except (importer.ImportError_, httpx.HTTPError, HTTPException):
         return None
     return JobResult(path=str(path.relative_to(MUSIC_DIR.resolve())), songId=song_id,
@@ -399,12 +424,45 @@ def _existing_download_result(video_id: str, overrides: Overrides | None,
                      durationSec=float(song.get("duration") or 0), codec=path.suffix.lstrip("."))
 
 
+@app.get("/library/sync", dependencies=[Depends(require_token)])
+def sync_library(revision: str = ""):
+    data = labels.snapshot()
+    if data["revision"] == revision:
+        return {"revision": revision, "unchanged": True}
+    return data
+
+
+@app.get("/library/trash", dependencies=[Depends(require_token)])
+def recently_deleted():
+    return labels.recently_deleted()
+
+
+@app.post("/library/restore", dependencies=[Depends(require_token)])
+def restore_song(body: dict):
+    return labels.restore(body.get("id"))
+
+
+@app.post("/library/attach", dependencies=[Depends(require_token)])
+def attach_songs(body: dict):
+    return labels.attach(body)
+
+
+@app.post("/library/detach", dependencies=[Depends(require_token)])
+def detach_songs(body: dict):
+    if body.get("op") not in ("delete", "remove", "unsaveAlbum") or not body.get("id"):
+        raise HTTPException(400, "Choose a label or saved album.")
+    if body["op"] == "remove" and not (isinstance(body.get("positions"), list)
+                                      and isinstance(body.get("expected"), list)):
+        raise HTTPException(400, "Choose songs to remove.")
+    return labels.detach(body, labels.indexed_file)
+
+
 @app.delete("/music/{song_id}", response_model=OkResponse, dependencies=[Depends(require_token)])
 def delete_music(song_id: str) -> OkResponse:
     """Permanently delete one library track and ask Navidrome to rescan."""
     if len(song_id) > 256:
         raise HTTPException(status_code=400, detail="invalid song id")
-    path = _resolve_library_file(_navidrome_song_path(song_id))
+    path = _track_file(song_id)
     try:
         path.unlink()
     except OSError as exc:
@@ -431,7 +489,7 @@ def edit_music_tags(song_id: str, body: Any = Body(default=None)) -> SongTagsRes
         request = SongTagsRequest.model_validate(body)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=_tag_validation_detail(exc)) from exc
-    path = _resolve_library_file(_navidrome_song_path(song_id))
+    path = _track_file(song_id)
     try:
         tags, changed = tagger.edit_song_tags(path, request.edits())
     except tagger.UnsupportedTagFormat as exc:
@@ -457,20 +515,14 @@ def _tag_validation_detail(exc: ValidationError) -> str:
 
 
 async def worker_loop() -> None:
-    """One-at-a-time queue consumer with heartbeats (§9.6)."""
-    tick = 0
+    """Claim one job per lane. The store excludes recordings already in progress."""
     while True:
         try:
-            store.requeue_stale_heartbeats(60)
-            job = store.next_queued()
+            job = await asyncio.to_thread(store.next_queued)
             if job:
-                # run sync work in a thread so the event loop stays responsive
                 await asyncio.to_thread(run_job, job)
             else:
                 await asyncio.sleep(0.75)
-            tick += 1
-            if tick % 8 == 0:
-                store.requeue_stale_heartbeats(60)
         except asyncio.CancelledError:
             break
         except Exception:
@@ -486,7 +538,8 @@ def ensure_worker() -> None:
         _worker_started = True
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(worker_loop())
+            for _ in range(max(1, min(4, int(os.getenv("ZAYFETCH_WORKERS", "1"))))):
+                loop.create_task(worker_loop())
         except RuntimeError:
             # no running loop yet — started from lifespan
             pass
@@ -507,6 +560,8 @@ async def reconcile_loop() -> None:
             await asyncio.to_thread(importer.reconcile_imports)
             await asyncio.to_thread(library.reconcile_album_saves)
             await asyncio.to_thread(importer.reconcile_job_targets)
+            await asyncio.to_thread(labels.purge, labels.indexed_file, _start_navidrome_scan)
+            await asyncio.to_thread(labels.resolve_pending)
         except asyncio.CancelledError:
             break
         except Exception:
@@ -684,9 +739,9 @@ async def _startup() -> None:
     Path(os.environ.get("STAGING_DIR", "/data/staging")).mkdir(parents=True, exist_ok=True)
     MUSIC_DIR.mkdir(parents=True, exist_ok=True)
     store.get_conn()
-    # Single worker only: ensure_worker is idempotent via _worker_started,
-    # so exactly one queue consumer exists. (A previous version reset the
-    # flag and called it twice — two concurrent workers could claim two jobs.)
+    # This is a single-process service. Only a new process may reclaim a
+    # running job. A long metadata lookup never starts a second download.
+    store.resume_interrupted_jobs()
     ensure_worker()
     ensure_reconciler()
     _reprobe_youtube_status()
@@ -865,9 +920,9 @@ async def youtube_oauth_poll() -> dict:
     try:
         token = await run_in_threadpool(_oauth_credentials().token_from_code, device_code)
     except Exception as e:  # noqa: BLE001
-        log.warning("oauth poll failed: %s", e)
+        log.warning("oauth poll failed: %s", type(e).__name__)
         raise HTTPException(
-            status_code=400, detail="Google rejected the sign-in. Start again."
+            status_code=502, detail="Could not check Google sign-in. Retry shortly."
         ) from e
     if not isinstance(token, dict):
         raise HTTPException(status_code=502, detail="Google returned an unexpected response.")
@@ -882,21 +937,23 @@ async def youtube_oauth_poll() -> dict:
     if not token.get("access_token") or not token.get("refresh_token"):
         raise HTTPException(status_code=502, detail="Google returned an incomplete token.")
     access_expires = int(token.get("expires_in") or 0)
-    downloader.write_oauth_token({
-        "scope": token.get("scope"),
-        "token_type": token.get("token_type") or "Bearer",
-        "access_token": token["access_token"],
-        "refresh_token": token["refresh_token"],
-        "expires_in": int(token.get("refresh_token_expires_in") or access_expires),
-        "expires_at": int(time.time()) + access_expires,
-    })
+    with discovery.OAUTH_LOCK:
+        downloader.write_oauth_token({
+            "scope": token.get("scope"),
+            "token_type": token.get("token_type") or "Bearer",
+            "access_token": token["access_token"],
+            "refresh_token": token["refresh_token"],
+            "expires_in": access_expires,
+            "expires_at": int(time.time()) + access_expires,
+        })
     downloader.remove_device_code()
     return {"connected": True}
 
 
 @app.delete("/youtube/oauth", dependencies=[Depends(require_token)])
 def youtube_oauth_delete() -> dict:
-    removed = downloader.remove_oauth()
+    with discovery.OAUTH_LOCK:
+        removed = downloader.remove_oauth()
     return {"ok": True, "removed": removed}
 
 
@@ -907,14 +964,16 @@ def youtube_oauth_delete() -> dict:
 
 def _import_http_error(exc: Exception) -> HTTPException:
     if isinstance(exc, importer.ImportError_):
-        status = 412 if not downloader.cookies_file() else 502
+        status = 412 if not (downloader.cookies_file() or discovery.oauth_connected()) else 502
         return HTTPException(status_code=status, detail=str(exc))
     log.warning("import failed: %s", exc)
     return HTTPException(status_code=502, detail="Import failed. Try again in a moment.")
 
 
 def _require_youtube() -> None:
-    """Import needs a live, verified connection — not just a stored cookie file."""
+    """Playlist access and the browser used for audio have independent lifetimes."""
+    if discovery.oauth_connected():
+        return
     if not downloader.cookies_file():
         raise HTTPException(status_code=412, detail=downloader.COOKIES_REQUIRED_MESSAGE)
     if not _youtube_status().get("verified") and not _reverify_youtube().get("verified"):
@@ -1289,6 +1348,17 @@ def _search_providers(
     return _search_both(q, count)
 
 
+@app.api_route("/audio/{song_id}", methods=["GET", "HEAD"], dependencies=[Depends(require_token)])
+def iphone_rendition(song_id: str) -> FileResponse:
+    """Range-capable AAC for playback and offline downloads of library Opus."""
+    if len(song_id) > 256:
+        raise HTTPException(400, "Invalid song id")
+    path = _track_file(song_id)
+    if path.suffix.lower() not in {".opus", ".ogg", ".oga", ".webm"}:
+        raise HTTPException(415, "Use the original audio for this song")
+    return iphone_audio.rendition(path)
+
+
 def _extract_preview_url(video_id: str) -> str:
     try:
         return previews.audio_url(video_id)
@@ -1302,62 +1372,160 @@ def _resolve_playable_url(
     title: str = "",
     expected_dur: float | None = None,
 ) -> str:
-    """Playable audio URL for one video.
-
-    Premium-first: authenticated yt-dlp plays gated uploads directly.
-    Without a connected account, public uploads still work and a failure
-    gets an actionable error instead of a source swap."""
+    """Extract a specific upload, distinguishing a missing connection."""
     try:
         return _extract_preview_url(video_id)
     except HTTPException:
-        if not downloader.cookies_file():
+        if not (downloader.cookies_file() or discovery.oauth_connected()):
             raise HTTPException(status_code=412, detail=downloader.COOKIES_REQUIRED_MESSAGE)
         raise
 
 
-@app.get("/preview/{video_id}", dependencies=[Depends(require_token)])
+def _alternate_source(video_id: str, artist: str, title: str, duration: float | None) -> str | None:
+    """Pick one alternate music-catalog upload, never a fuzzy cover or remix."""
+    if not artist.strip() or not title.strip():
+        return None
+    candidates = _search_ytmusic(f"{artist} {title}", 25)
+    selected = next((item for item in candidates if item.videoId == video_id), None)
+    if selected:
+        artist, title = selected.channel, selected.title
+        duration = selected.durationSec or duration
+    if not duration:
+        return None
+    for item in candidates:
+        if (item.videoId != video_id and re.fullmatch(r"[A-Za-z0-9_-]{11}", item.videoId)
+                and ranking.same_recording(item, artist, title, duration,
+                                           explicit=selected.explicit if selected else None)):
+            return item.videoId
+    return None
+
+
+async def _open_audio(client: httpx.AsyncClient, video_id: str, artist: str,
+                      title: str, duration: float | None, headers: dict) -> httpx.Response:
+    """Retry once with a fresh URL. Only an opening probe can change recordings."""
+    track = (video_id, artist, title, duration)
+    source = previews.pinned_source(track)
+    opening = not headers or headers["Range"].lower().startswith("bytes=0-")
+    # Keep a hard bound even if every resolution or CDN request fails.
+    for attempt in range(3):
+        if attempt == 2:
+            if not opening or not duration:
+                break
+            if source == video_id:
+                alternate = await run_in_threadpool(_alternate_source, video_id, artist, title, duration)
+                if not alternate:
+                    break
+                source = alternate
+            else:
+                source = video_id
+
+        url = None
+        try:
+            url = await run_in_threadpool(_resolve_playable_url, source, artist, title, duration)
+            response = await client.send(client.build_request("GET", url, headers=headers), stream=True)
+            if response.status_code == 416:
+                await response.aclose()
+                raise HTTPException(416, "Requested range unavailable")
+            mime = response.headers.get("Content-Type", "").partition(";")[0].lower()
+            if response.status_code in (200, 206) and mime in {"audio/mp4", "audio/x-m4a", "video/mp4"}:
+                if attempt == 2:
+                    previews.pin_source(track, source)
+                return response
+            await response.aclose()
+        except HTTPException as exc:
+            if exc.status_code != 502:
+                raise
+        except (OSError, subprocess.TimeoutExpired, httpx.HTTPError) as exc:
+            log.info("Audio transport failed (%s)", type(exc).__name__)
+        if url:
+            previews.discard_url(url)
+    raise HTTPException(502, "Couldn't play this recording. Retry or choose another version.")
+
+
+# Some media servers accept small probes but reject unbounded reads.
+# Preserve the client-visible byte range while reading bounded chunks.
+_AUDIO_CHUNK = 512 * 1024
+
+
+def _audio_request(raw: str) -> tuple[dict, int | None, int | None]:
+    match = re.fullmatch(r"bytes=(\d{1,18})-(\d{0,18})", raw or "bytes=0-", re.I)
+    if not match:
+        return {"Range": raw}, None, None
+    start = int(match[1])
+    end = int(match[2]) if match[2] else None
+    limit = start + _AUDIO_CHUNK - 1
+    return {"Range": f"bytes={start}-{min(limit, end) if end is not None else limit}"}, start, end
+
+
+@app.api_route("/preview/{video_id}", methods=["GET", "HEAD"], dependencies=[Depends(require_token)])
 async def preview(
     video_id: str,
     request: Request,
-    artist: str = Query(default=""),
-    title: str = Query(default=""),
+    artist: str = Query(default="", max_length=512),
+    title: str = Query(default="", max_length=512),
     duration: float | None = Query(default=None),
 ) -> StreamingResponse:
-    """Stream new-music audio, forwarding byte ranges for seeking."""
+    """Stream AAC, preserving byte ranges. HEAD probes need no audio body."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
         raise HTTPException(status_code=400, detail="invalid video id")
+    client = httpx.AsyncClient(timeout=httpx.Timeout(20, connect=6), follow_redirects=True,
+                               headers={"User-Agent": _BROWSER_UA})
+    raw = request.headers.get("range", "")
+    headers, start, requested_end = _audio_request(raw)
     try:
-        url = await run_in_threadpool(_resolve_playable_url, video_id, artist, title, duration)
-        client = httpx.AsyncClient(timeout=30, follow_redirects=True,
-                                   headers={"User-Agent": _BROWSER_UA})
-        headers = {"Range": request.headers["range"]} if "range" in request.headers else {}
-        try:
-            upstream = await client.send(client.build_request("GET", url, headers=headers), stream=True)
-        except Exception:
-            await client.aclose()
-            raise
-        if upstream.status_code not in (200, 206):
+        async with asyncio.timeout(45):
+            upstream = await _open_audio(client, video_id, artist, title, duration, headers)
+    except TimeoutError as exc:
+        await client.aclose()
+        raise HTTPException(504, "Timed out loading audio. Try again.") from exc
+    except BaseException:
+        await client.aclose()
+        raise
+
+    passthrough = {k.lower(): v for k, v in upstream.headers.items()
+                   if k.lower() in ("content-type", "content-length", "content-range", "accept-ranges")}
+    passthrough["cache-control"] = "private, no-store"
+    status = upstream.status_code
+    span = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", passthrough.get("content-range", ""))
+    last = end = 0
+    if status == 206 and span and start is not None:
+        first, last, size = map(int, span.groups())
+        end = min(size - 1, requested_end if requested_end is not None else size - 1)
+        if first != start or last < first or last > end:
             await upstream.aclose()
             await client.aclose()
-            raise HTTPException(status_code=502, detail="Audio is unavailable for this track")
+            raise HTTPException(502, "Unexpected audio range")
+        passthrough["content-length"] = str(end - start + 1)
+        passthrough["accept-ranges"] = "bytes"
+        if raw:
+            passthrough["content-range"] = f"bytes {start}-{end}/{size}"
+        else:
+            status = 200
+            passthrough.pop("content-range")
 
-        async def chunks():
-            try:
-                async for chunk in upstream.aiter_bytes():
+    async def chunks():
+        part = upstream
+        cursor = last + 1
+        try:
+            if request.method == "HEAD":
+                return
+            while True:
+                async for chunk in part.aiter_bytes():
                     yield chunk
-            finally:
-                await upstream.aclose()
-                await client.aclose()
+                if cursor > end:
+                    break
+                await part.aclose()
+                stop = min(cursor + _AUDIO_CHUNK - 1, end)
+                part = await _open_audio(client, video_id, artist, title, duration,
+                                         {"Range": f"bytes={cursor}-{stop}"})
+                if part.status_code != 206 or part.headers.get("content-range") != f"bytes {cursor}-{stop}/{size}":
+                    raise RuntimeError("Audio version or range changed during playback")
+                cursor = stop + 1
+        finally:
+            await part.aclose()
+            await client.aclose()
 
-        passthrough = {k: v for k, v in upstream.headers.items()
-                       if k.lower() in ("content-type", "content-length", "content-range", "accept-ranges")}
-        passthrough["Cache-Control"] = "private, no-store"
-        return StreamingResponse(chunks(), status_code=upstream.status_code, headers=passthrough)
-    except HTTPException:
-        raise
-    except (OSError, subprocess.TimeoutExpired, httpx.HTTPError) as exc:
-        log.warning("preview failed for %s: %s", video_id, exc)
-        raise HTTPException(status_code=502, detail="Audio is unavailable for this track") from exc
+    return StreamingResponse(chunks(), status_code=status, headers=passthrough)
 
 
 @app.post("/preview/warm", dependencies=[Depends(require_token)])
@@ -1457,14 +1625,16 @@ async def create_job(request: Request) -> JobResponse:
     if reusable:
         if targets:
             store.add_job_targets(reusable.id, targets)
+        labels.remember(reusable.id, single=bool(targets and body.get("singleSave")), liked=bool(body.get("likeOnSave")))
         return JobResponse(job=reusable)
     existing = await run_in_threadpool(_existing_download_result, video_id, overrides)
     # Premium-first: YouTube jobs exist only for a connected account.
-    if not existing and not downloader.cookies_file():
+    if not existing and not downloader.cookies_file() and not discovery.oauth_connected():
         raise HTTPException(status_code=412, detail=downloader.COOKIES_REQUIRED_MESSAGE)
     job = store.create_job(videoId=video_id, url=url, overrides=overrides, existing_result=existing)
     if targets:
         store.add_job_targets(job.id, targets)
+    labels.remember(job.id, single=bool(targets and body.get("singleSave")), liked=bool(body.get("likeOnSave")))
     ensure_worker()
     return JobResponse(job=job)
 

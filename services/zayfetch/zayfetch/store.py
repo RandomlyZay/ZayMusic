@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .models import FetchJob, JobResult, Overrides
+from .models import FetchJob, ImportTrack, JobResult, Overrides
 
 _LOCK = threading.Lock()
 _CONN: sqlite3.Connection | None = None
@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS imports (
   ytm_playlist_id TEXT NOT NULL,
   name TEXT NOT NULL,
   navidrome_playlist_id TEXT,
+  sync_pending INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -63,6 +64,12 @@ CREATE TABLE IF NOT EXISTS import_items (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_import_items_import ON import_items(import_id, position);
+CREATE INDEX IF NOT EXISTS idx_import_items_video ON import_items(import_id, video_id);
+CREATE TABLE IF NOT EXISTS import_exclusions (
+  source TEXT NOT NULL,
+  video_id TEXT NOT NULL,
+  PRIMARY KEY (source, video_id)
+);
 
 CREATE TABLE IF NOT EXISTS album_saves (
   id TEXT PRIMARY KEY,
@@ -99,7 +106,10 @@ def get_conn() -> sqlite3.Connection:
         _data_dir().mkdir(parents=True, exist_ok=True)
         _CONN = sqlite3.connect(_db_path(), check_same_thread=False)
         _CONN.row_factory = sqlite3.Row
+        _CONN.execute("PRAGMA journal_mode=WAL").fetchone()
         _CONN.executescript(SCHEMA)
+        if not any(row["name"] == "sync_pending" for row in _CONN.execute("PRAGMA table_info(imports)")):
+            _CONN.execute("ALTER TABLE imports ADD COLUMN sync_pending INTEGER NOT NULL DEFAULT 0")
         columns = {row["name"] for row in _CONN.execute("PRAGMA table_info(jobs)")}
         if "identity_key" not in columns:
             _CONN.execute("ALTER TABLE jobs ADD COLUMN identity_key TEXT")
@@ -159,12 +169,12 @@ def _find_reusable_job(conn: sqlite3.Connection, video_id: str, overrides: Overr
         "ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, requested_at DESC",
         (video_id, identity, exclude_id),
     ).fetchall()
-    root = Path(os.environ.get("MUSIC_DIR", "/music")).resolve()
     for row in rows:
         job = _row_to_job(row)
         if job.status in ("queued", "running"):
             return job
         if job.result and job.result.path:
+            root = Path(os.environ.get("MUSIC_DIR", "/music")).resolve()
             path = (root / job.result.path).resolve()
             if path.is_relative_to(root) and path.is_file():
                 return job
@@ -180,36 +190,39 @@ def find_reusable_job(video_id: str, overrides: Overrides | None = None, *,
 
 def create_job(videoId: str, url: str | None = None,
                overrides: Overrides | None = None, *, existing_result: JobResult | None = None) -> FetchJob:
+    with _LOCK, get_conn() as conn:
+        job_id = _ensure_job(conn, videoId, url, overrides, existing_result)
+        return _row_to_job(conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+
+
+def _ensure_job(conn, videoId, url, overrides, existing_result=None) -> str:
+    """Caller owns the lock and transaction, also used by batched imports."""
+    reusable = _find_reusable_job(conn, videoId, overrides)
+    if reusable:
+        return reusable.id
     job_id = uuid.uuid4().hex[:12]
-    with _LOCK:
-        conn = get_conn()
-        # Check and insert under the same lock: concurrent saves/imports reuse one job.
-        reusable = _find_reusable_job(conn, videoId, overrides)
-        if reusable:
-            return reusable
-        identity = song_identity(overrides.title, overrides.artist) if overrides else None
-        if not identity and existing_result:
-            identity = song_identity(existing_result.title, existing_result.artist)
-        now = _now()
-        conn.execute(
-            "INSERT INTO jobs (id, status, videoId, identity_key, url, overrides_json, progress, stage, "
-            "requested_at, finished_at, result_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                job_id,
-                "done" if existing_result else "queued",
-                videoId,
-                identity,
-                url,
-                overrides.model_dump_json(exclude_none=True) if overrides else None,
-                1 if existing_result else 0,
-                "existing" if existing_result else "queued",
-                now,
-                now if existing_result else None,
-                existing_result.model_dump_json() if existing_result else None,
-            ),
-        )
-        conn.commit()
-    return get_job(job_id)  # type: ignore[return-value]
+    identity = song_identity(overrides.title, overrides.artist) if overrides else None
+    if not identity and existing_result:
+        identity = song_identity(existing_result.title, existing_result.artist)
+    now = _now()
+    conn.execute(
+        "INSERT INTO jobs (id, status, videoId, identity_key, url, overrides_json, progress, stage, "
+        "requested_at, finished_at, result_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            job_id,
+            "done" if existing_result else "queued",
+            videoId,
+            identity,
+            url,
+            overrides.model_dump_json(exclude_none=True) if overrides else None,
+            1 if existing_result else 0,
+            "existing" if existing_result else "queued",
+            now,
+            now if existing_result else None,
+            existing_result.model_dump_json() if existing_result else None,
+        ),
+    )
+    return job_id
 
 
 def get_job(job_id: str) -> FetchJob | None:
@@ -283,21 +296,34 @@ def find_active_job(video_id: str) -> FetchJob | None:
     return _row_to_job(row) if row else None
 
 
+def resume_interrupted_jobs() -> int:
+    """Startup only. No previous worker survives a service restart."""
+    with _LOCK, get_conn() as conn:
+        return conn.execute(
+            "UPDATE jobs SET status='queued', stage='queued', progress=0, error=NULL, "
+            "started_at=NULL, finished_at=NULL, heartbeat_at=NULL WHERE status='running'"
+        ).rowcount
+
+
 def next_queued() -> FetchJob | None:
-    """Claim the oldest queued job (single worker, §9.6)."""
-    with _LOCK:
-        conn = get_conn()
-        row = conn.execute(
-            "SELECT * FROM jobs WHERE status = 'queued' ORDER BY requested_at ASC LIMIT 1"
-        ).fetchone()
-        if not row:
-            return None
-        conn.execute(
-            "UPDATE jobs SET status='running', started_at=?, heartbeat_at=? WHERE id=?",
-            (_now(), _now(), row["id"]),
-        )
-        conn.commit()
-    return get_job(row["id"])
+    """Atomically claim one recording, preferring explicit label saves to bulk imports."""
+    now = _now()
+    with _LOCK, get_conn() as conn:
+        row = conn.execute("""
+            UPDATE jobs SET status='running', started_at=?, heartbeat_at=?
+            WHERE id=(
+                SELECT q.id FROM jobs q
+                WHERE q.status='queued' AND NOT EXISTS (
+                    SELECT 1 FROM jobs r WHERE r.status='running'
+                    AND (r.videoId=q.videoId OR r.identity_key=q.identity_key)
+                )
+                ORDER BY EXISTS (SELECT 1 FROM job_playlist_targets t WHERE t.job_id=q.id) DESC,
+                         q.requested_at ASC, q.rowid ASC
+                LIMIT 1
+            )
+            RETURNING *
+        """, (now, now)).fetchone()
+    return _row_to_job(row) if row else None
 
 
 def update_job(
@@ -406,6 +432,7 @@ def _row_to_import(row: sqlite3.Row) -> dict[str, Any]:
         "ytmPlaylistId": row["ytm_playlist_id"],
         "name": row["name"],
         "playlistId": row["navidrome_playlist_id"],
+        "syncPending": bool(row["sync_pending"]),
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -470,6 +497,7 @@ def update_import(import_id: str, **fields: Any) -> dict[str, Any] | None:
         "name": "name",
         "navidrome_playlist_id": "navidrome_playlist_id",
         "playlistId": "navidrome_playlist_id",
+        "sync_pending": "sync_pending",
     }
     with _LOCK:
         conn = get_conn()
@@ -494,6 +522,71 @@ def delete_import(import_id: str) -> bool:
         cur = conn.execute("DELETE FROM imports WHERE id = ?", (import_id,))
         conn.commit()
         return cur.rowcount > 0
+
+
+def preserve_import_exclusions(row: dict, song_ids: set[str]) -> None:
+    """Keep deliberate removals when a label or its whole import is recreated."""
+    if not song_ids:
+        return
+    with _LOCK, get_conn() as conn:
+        removed = [(row["ytmPlaylistId"], video) for video, song in conn.execute(
+            "SELECT video_id, song_id FROM import_items WHERE import_id=?", (row["id"],))
+            if song in song_ids]
+        conn.executemany("INSERT OR IGNORE INTO import_exclusions VALUES (?,?)", removed)
+
+
+def import_exclusions(source: str) -> set[str]:
+    with _LOCK:
+        return {r[0] for r in get_conn().execute(
+            "SELECT video_id FROM import_exclusions WHERE source=?", (source,))}
+
+
+def seed_import_items(import_id: str, tracks: list[ImportTrack]) -> None:
+    """One transaction for a complete pull, no transaction for a no-op."""
+    known = {item["videoId"]: item for item in list_import_items(import_id)}
+    row = get_import(import_id)
+    if not row:
+        return
+    seen = import_exclusions(row["ytmPlaylistId"])
+    additions, edits = [], []
+    now = _now()
+    for track in tracks:
+        if track.videoId in seen:
+            continue
+        seen.add(track.videoId)
+        item = known.get(track.videoId)
+        if item is None:
+            additions.append((uuid.uuid4().hex[:12], import_id, track.position, track.videoId,
+                              track.title, track.artist, track.album, track.durationSec, now))
+        elif item["position"] != track.position or item["status"] == "failed":
+            retry = item["status"] == "failed"
+            edits.append((track.position, "pending" if retry else item["status"],
+                          None if retry else item["jobId"], None if retry else item["error"],
+                          now, import_id, track.videoId))
+    if not additions and not edits:
+        return
+    with _LOCK, get_conn() as conn:
+        conn.executemany("INSERT INTO import_items "
+                         "(id, import_id, position, video_id, title, artist, album, duration_sec, updated_at) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", additions)
+        conn.executemany("UPDATE import_items SET position=?, status=?, job_id=?, error=?, updated_at=? "
+                         "WHERE import_id=? AND video_id=?", edits)
+        conn.execute("UPDATE imports SET sync_pending=1, updated_at=? WHERE id=?", (now, import_id))
+
+
+def apply_import_updates(import_id: str, updates: dict[str, tuple], queued: dict[str, Overrides]) -> None:
+    """Commit item state and job ids together, never while resolving a network request."""
+    if not updates and not queued:
+        return
+    now = _now()
+    with _LOCK, get_conn() as conn:
+        for video, overrides in queued.items():
+            updates[video] = ("downloading", None, _ensure_job(conn, video, None, overrides), None)
+        conn.executemany("UPDATE import_items SET status=?, song_id=?, job_id=?, error=?, updated_at=? "
+                         "WHERE import_id=? AND video_id=?",
+                         [(*value, now, import_id, video) for video, value in updates.items()])
+        if any(value[0] == "done" for value in updates.values()):
+            conn.execute("UPDATE imports SET sync_pending=1, updated_at=? WHERE id=?", (now, import_id))
 
 
 def add_import_item(

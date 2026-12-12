@@ -3,7 +3,7 @@ import XCTest
 
 final class PlayerLogicTests: XCTestCase {
     func testPlayerHeaderDescribesAndLinksKnownCollections() {
-        for (kind, caption) in [("playlists", "PLAYLIST"), ("albums", "ALBUM"), ("artists", "ARTIST")] {
+        for (kind, caption) in [("playlists", "LABEL"), ("albums", "ALBUM"), ("artists", "ARTIST")] {
             let context = ["kind": kind, "id": "collection", "name": "Road trip"]
             XCTAssertEqual(playerHeaderText(context: context, viaRadio: false),
                            PlayerHeaderText(caption: "PLAYING FROM \(caption)", title: "Road trip", collectionKind: kind))

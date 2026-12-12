@@ -9,8 +9,6 @@ enum CatalogChange {
     case queue
     case recentContexts
     case management
-    /// Another server replaced this one: every row, id and cached page belongs to the old server.
-    case server
 }
 
 @MainActor final class Catalog: ObservableObject {
@@ -23,6 +21,7 @@ enum CatalogChange {
     @Published private(set) var loading = false
     @Published private(set) var loaded = false
     @Published private(set) var error: String?
+    @Published private(set) var accessDenied = false
     @Published private(set) var offline = false
     @Published private(set) var hasCollectionCopy = false
     @Published private(set) var savingPlaylist = false
@@ -119,6 +118,7 @@ enum CatalogChange {
         let query = self.query
         let emptySearch = Self.searchPages.contains(page) && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         loading = true
+        accessDenied = false
         if rows.isEmpty { error = nil }
         defer {
             if generation == request {
@@ -194,6 +194,9 @@ enum CatalogChange {
                 rows = []
                 sections = []
             }
+            if case CoreError.Failure(let message) = error {
+                accessDenied = youtubeAccessDenied(page: page, message: message)
+            }
             // Recent listening is optional on an empty search.
             self.error = emptySearch ? nil : (collection == nil ? "Could not load \(title.lowercased()). Check your connection." : "Could not open this collection. Check your connection.")
         }
@@ -229,6 +232,9 @@ enum CatalogChange {
         if keepRecentContexts { extras["contexts"] = extra["contexts"] }
         extra = extras
         sections = extras["sections"] as? [[String: Any]] ?? []
+        if page == "Omnibar", !isYouTubeLink(query) {
+            (rows, sections) = musicResults(rows, query: query)
+        }
         if !collectionKind.isEmpty { hasCollectionCopy = true }
         error = nil
     }
@@ -240,7 +246,7 @@ enum CatalogChange {
         let song = updated.remove(at: from)
         updated.insert(song, at: target)
         savePlaylist(["op": "move", "from": from, "to": target, "songId": songId],
-                     rows: updated, failure: "Could not save the playlist order.")
+                     rows: updated, failure: "Could not save the label order.")
     }
 
     func removePlaylistTrack(_ song: [String: Any]) {
@@ -249,9 +255,11 @@ enum CatalogChange {
         var updated = rows
         updated.remove(at: index)
         savePlaylist(["op": "remove", "index": index, "songId": songId],
-                     rows: updated, failure: "Could not remove the song.") { music in
+                     rows: updated, failure: "Could not remove the song.") { music, result in
             let core = music.core
-            music.toasts.show("Removed from \(self.title)", style: .success) {
+            let removed = result["removedIds"] as? [String] ?? []
+            let message = removed.contains(songId) ? "Moved to Recently Deleted for 30 days" : "Removed from \(self.title)"
+            music.toasts.show(message, style: .success) {
                 Task {
                     await self.playlistWrite?.value
                     guard self.music?.core === core else { return }
@@ -263,7 +271,7 @@ enum CatalogChange {
 
     private func restorePlaylistTrack(_ song: [String: Any], at index: Int, id songId: String) {
         guard index <= rows.count else {
-            music?.toasts.show("Could not restore the song. The playlist changed.", style: .error)
+            music?.toasts.show("Could not restore the song. The label changed.", style: .error)
             return
         }
         var updated = rows
@@ -273,7 +281,7 @@ enum CatalogChange {
     }
 
     private func savePlaylist(_ command: [String: Any], rows updated: [[String: Any]], failure: String,
-                              isUndo: Bool = false, onSuccess: ((Music) -> Void)? = nil) {
+                              isUndo: Bool = false, onSuccess: ((Music, [String: Any]) -> Void)? = nil) {
         guard !savingPlaylist, !deleted, ownsPlaylist, let id = collection?.id, let music, let core = music.core,
               isUndo || !offline else { return }
         let before = rows
@@ -294,9 +302,9 @@ enum CatalogChange {
             savingPlaylist = false
             playlistWrite = nil
             guard !deleted, music.core === core else { return }
-            if result != nil {
+            if let result {
                 music.changes.send(.playlists(id: id, deleted: false))
-                onSuccess?(music)
+                onSuccess?(music, decodeJSON(result))
                 if isUndo { music.toasts.show("Song restored", style: .success) }
             } else {
                 rows = before
@@ -307,10 +315,6 @@ enum CatalogChange {
     }
 
     private func catalogChanged(_ change: CatalogChange) {
-        if case .server = change {
-            serverChanged()
-            return
-        }
         if case .playlists(let id, true) = change, collection?.kind == "playlists", collection?.id == id {
             deleted = true
             generation += 1
@@ -335,25 +339,6 @@ enum CatalogChange {
         guard concerns(change), loaded || loading else { return }
         if loading { refreshAfterLoad = true }
         else { Task { [weak self] in await self?.refresh() } }
-    }
-
-    /// A new server invalidates every row on the page, so it is cleared before the fresh read.
-    /// The saved copy is not shown: it belongs to the server that was replaced.
-    private func serverChanged() {
-        generation += 1
-        rows = []
-        sections = []
-        extra = [:]
-        offline = false
-        error = nil
-        loaded = false
-        hasCollectionCopy = false
-        showsPreviousResults = false
-        // A load still running answers for the old server: its result is ignored, and so is its
-        // cleanup, so the new load starts now.
-        loading = false
-        refreshAfterLoad = false
-        Task { [weak self] in await self?.read() }
     }
 
     nonisolated private static func fixtureSongs() -> [[String: Any]] {
@@ -381,6 +366,9 @@ enum CatalogChange {
                 || rows.contains { catalogRowKind($0, fallback: kind) == "playlists" && $0["id"] as? String == id }
         case .library(let id, let itemKind, _):
             if Self.managementPages.contains(page) { return false }
+            if id.isEmpty && itemKind == "songs" {
+                return collection != nil || ["Library", "Home", "Liked Songs", "Albums", "Playlists"].contains(page)
+            }
             if itemKind == "songs" && page == "Liked Songs" { return true }
             if (itemKind == "albums" && page == "Albums") || (itemKind == "artists" && page == "Artists") { return true }
             return page == "Library" || (collection?.kind == itemKind && collection?.id == id)
@@ -395,8 +383,6 @@ enum CatalogChange {
             return page == "Recent Collections" || (page == "Library" && decodeJSON(query)["sort"] as? String == "recent")
         case .management:
             return Self.managementPages.contains(page)
-        case .server:
-            return true
         }
     }
 }

@@ -1,149 +1,92 @@
 import SwiftUI
+import UIKit
 
-/// The server this iPhone talks to, and the YouTube Music session it needs for imports.
-/// The API sign-in, cookies and remote browser live one level deeper, under Advanced.
 struct ConnectionScreen: View {
     @EnvironmentObject private var music: Music
-    @EnvironmentObject private var router: Router
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var connection = ConnectionStatusModel()
-    @State private var server = ""
-    @State private var currentAddress = ""
     @State private var pending: String?
-    @State private var feedback: [String: SettingsResult] = [:]
-    @State private var confirmDisconnect = false
-    @State private var loaded = false
+    @State private var failed = false
 
     var body: some View {
         Form {
-            // Boxed so the form does not become one very large type on the main thread's small stack.
-            AnyView(bannerSection)
-            AnyView(serverSection)
-            AnyView(youtubeSection)
-            AnyView(advancedSection)
-        }
-        .navigationTitle("Connection")
-        .refreshable { await refresh() }
-        .task { await load() }
-        // Sign-in is the only thing worth waiting for: poll while a code is pending, then stop.
-        .task(id: connection.signingIn) { await pollWhileSigningIn() }
-        .confirmationDialog("Disconnect YouTube cookies?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
-            Button("Disconnect", role: .destructive) {
-                perform("disconnect", "youtube", ["op": "disconnectCookies"], success: "Cookies disconnected.")
-            }
-        } message: {
-            Text("Acquisitions that need YouTube Music sign-in stop until you reconnect.")
-        }
-    }
-
-    @ViewBuilder private var bannerSection: some View {
-        if connection.unavailable {
             Section {
-                Label(connection.value.isEmpty
-                      ? "Can't reach server. Check the address and your network."
-                      : "Connection lost. Showing last known status",
-                      systemImage: "exclamationmark.triangle.fill")
-                    .font(.subheadline)
-                    .foregroundStyle(.orange)
-                Button("Retry") { Task { await refresh() } }
-                    .accessibilityIdentifier("connection-retry")
+                AnyView(status)
+            }
+            Section {
+                NavigationLink(value: Route.connectionAdvanced) {
+                    Label("Advanced", systemImage: "slider.horizontal.3").foregroundStyle(.primary)
+                }
+            }
+        }
+        .navigationTitle("YouTube Music")
+        .refreshable { await refresh() }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            await refresh()
+        }
+        .task(id: connection.signingIn && scenePhase == .active) {
+            while connection.signingIn && scenePhase == .active && !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                await refresh()
             }
         }
     }
 
-    @ViewBuilder private var serverSection: some View {
-        Section {
-            if !currentAddress.isEmpty {
-                LabeledContent("Connected to", value: currentAddress)
-                    .accessibilityIdentifier("current-server")
-            }
-            TextField("Server address", text: $server, prompt: Text(defaultServerAddress))
-                .keyboardType(.URL)
-                .textContentType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("server-address")
-            PendingButton(title: "Connect", pending: pending == "connect", enabled: pending == nil && !trimmedAddress.isEmpty,
-                          identifier: "connect-server") {
-                connectNow()
-            }
-            if let result = feedback["server"] {
-                SettingsFeedback(result: result, identifier: "connect-result")
-            }
-        } header: {
-            Text("Server")
-        } footer: {
-            Text("Connecting switches this iPhone in place. Each server keeps its own downloads and history.")
-        }
-    }
-
-    @ViewBuilder private var youtubeSection: some View {
-        Section {
-            if connection.value.isEmpty {
-                if connection.unavailable {
-                    Text("Can't read the YouTube Music status.").foregroundStyle(.secondary)
-                } else {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text("Checking connection…").foregroundStyle(.secondary)
-                    }
+    @ViewBuilder private var status: some View {
+        if connection.unavailable {
+            Label("Can’t reach the server", systemImage: "wifi.slash")
+            Button("Retry") { Task { await refresh() } }
+                .accessibilityIdentifier("connection-retry")
+        } else if connection.value.isEmpty {
+            ProgressView("Checking connection…")
+        } else if connection.connected {
+            Label("Connected", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(Theme.accent)
+                .accessibilityIdentifier("youtube-session")
+            NavigationLink(value: Route.youtubePlaylists) {
+                Label("Import a playlist", systemImage: "square.and.arrow.down")
+            }.accessibilityIdentifier("import-youtube-playlist")
+        } else {
+            if connection.signingIn {
+                AnyView(authorization)
+            } else if connection.oauth["configured"] as? Bool == true {
+                PendingButton(title: "Sign in with Google", pending: pending != nil, identifier: "google-sign-in") {
+                    perform("oauthStart")
                 }
             } else {
-                LabeledContent("Session", value: youtubeSessionState(connection.youtube))
-                    .accessibilityIdentifier("youtube-session")
-                LabeledContent("Managed browser", value: youtubeBrowserState(connection.youtube))
-                    .accessibilityElement(children: .combine)
-                    .accessibilityValue(youtubeBrowserState(connection.youtube))
-                    .accessibilityIdentifier("managed-browser-status")
-                let help = youtubeBrowserHelp(connection.youtube)
-                if !help.isEmpty { Text(help).font(.footnote).foregroundStyle(.secondary) }
-                if connection.youtube["selfRelogin"] as? Bool == true {
-                    Text("The server reconnects the managed session automatically.").font(.footnote).foregroundStyle(.secondary)
-                }
-                if let state = youtubeReloginState(connection.youtube) {
-                    LabeledContent("Last reconnect", value: state)
-                }
-                if let days = (connection.youtube["expiresInDays"] as? NSNumber)?.intValue {
-                    LabeledContent("Cookies expire", value: days <= 0 ? "Expired" : "In \(days) day\(days == 1 ? "" : "s")")
-                }
-                if let text = connection.youtube["message"] as? String, !text.isEmpty { Text(text).font(.footnote) }
+                Text("YouTube Music isn’t connected. Browser access is available in Advanced.")
+                    .foregroundStyle(.secondary)
             }
-            PendingButton(title: "Verify connection", pending: pending == "verify", enabled: pending == nil) {
-                perform("verify", "youtube", ["op": "verifyConnection"], success: "Connection checked.")
+            if failed || !connection.oauthError.isEmpty {
+                Text(failed ? "Couldn’t update sign-in. Try again." : connection.oauthError)
+                    .font(.footnote).foregroundStyle(.orange)
+                    .accessibilityIdentifier("oauth-error")
             }
-            if connection.youtube["configured"] as? Bool == true {
-                PendingButton(title: "Disconnect cookies", role: .destructive, pending: false, enabled: pending == nil) {
-                    confirmDisconnect = true
-                }
-            }
-            if let result = feedback["youtube"] {
-                SettingsFeedback(result: result, identifier: "youtube-result")
-            }
-        } header: {
-            Text("YouTube Music")
-        } footer: {
-            Text("Sign in once in the server's managed browser. ZayMusic never stores YouTube credentials on this iPhone.")
         }
     }
 
-    private var advancedSection: some View {
-        Section {
-            NavigationLink(value: Route.connectionAdvanced) {
-                Label("Advanced", systemImage: "slider.horizontal.3").foregroundStyle(.primary)
+    @ViewBuilder private var authorization: some View {
+        if let code = connection.flow["user_code"] as? String {
+            Text("Enter this code on Google’s sign-in page.").font(.subheadline)
+            Text(code).font(.title2.monospaced().weight(.semibold))
+                .textSelection(.enabled).privacySensitive()
+                .accessibilityIdentifier("oauth-code")
+            if let text = connection.flow["verification_url"] as? String, let url = URL(string: text) {
+                Button {
+                    UIPasteboard.general.setItems([["public.utf8-plain-text": code]], options: [
+                        .localOnly: true, .expirationDate: Date().addingTimeInterval(300)
+                    ])
+                    UIApplication.shared.open(url)
+                } label: {
+                    Label("Copy code and open Google", systemImage: "safari")
+                }
             }
-        } footer: {
-            Text("Google API sign-in, manual cookies and the remote browser.")
+            ProgressView("Waiting for authorization…")
+            PendingButton(title: "Cancel sign-in", role: .cancel, pending: pending != nil, identifier: "oauth-cancel") {
+                perform("oauthCancel")
+            }
         }
-    }
-
-    private var trimmedAddress: String { server.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    private func load() async {
-        if !loaded {
-            currentAddress = music.currentServerAddress ?? ""
-            server = currentAddress
-            loaded = true
-        }
-        await refresh()
     }
 
     private func refresh() async {
@@ -151,40 +94,14 @@ struct ConnectionScreen: View {
         music.serverStatus = connectionStatus(reachable: !connection.unavailable, youtube: connection.youtube)
     }
 
-    private func pollWhileSigningIn() async {
-        guard connection.signingIn else { return }
-        while !Task.isCancelled {
-            do { try await Task.sleep(for: .seconds(4)) } catch { break }
-            await refresh()
-        }
-    }
-
-    private func connectNow() {
+    private func perform(_ operation: String) {
         guard pending == nil else { return }
-        let typed = server
-        pending = "connect"
-        feedback["server"] = nil
+        pending = operation
+        failed = false
         Task {
-            let outcome = await music.connect(to: typed)
-            pending = nil
-            feedback["server"] = SettingsResult(text: outcome.message, failed: !outcome.succeeded)
-            guard outcome.succeeded else { return }
-            currentAddress = music.currentServerAddress ?? typed
-            server = currentAddress
-            router.serverChanged()
-            await refresh()
-        }
-    }
-
-    private func perform(_ id: String, _ section: String, _ command: [String: Any], success: String) {
-        guard pending == nil else { return }
-        pending = id
-        feedback[section] = nil
-        Task {
-            let ok = await music.manage(command)
+            failed = !(await music.manage(["op": operation]))
             await refresh()
             pending = nil
-            feedback[section] = SettingsResult(text: ok ? success : "That didn't work. Check the connection and try again.", failed: !ok)
         }
     }
 }

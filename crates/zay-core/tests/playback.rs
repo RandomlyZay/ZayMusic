@@ -186,3 +186,81 @@ fn native_offline_downloads_require_library_songs_and_skip_mixed_preview_rows() 
     );
     assert_eq!(parse(&core.downloads().unwrap()), json!([]));
 }
+
+#[test]
+fn search_keeps_explicit_queue_and_drops_unrelated_results() {
+    let root = Root::new("search-requests");
+    let core = root.core("http://127.0.0.1:9");
+    core.play_rows(songs().to_string(), 0, "{}".into()).unwrap();
+    core.queue_command(json!({"op":"playLast","songs":[{"id":"request"}]}).to_string())
+        .unwrap();
+    let state = parse(
+        &core
+            .play_search(json!({"id":"chosen"}).to_string())
+            .unwrap(),
+    );
+    assert_eq!(state["current"]["id"], "chosen");
+    assert_eq!(ids(&state["upcoming"]), ["request"]);
+}
+
+#[test]
+fn sync_warms_label_order_and_likes_without_opening_them() {
+    let root = Root::new("offline-sync");
+    let core = root.core("http://127.0.0.1:9");
+    let value = json!({"songs":[{"id":"a","starred":"2026-01-01","albumId":"album","track":2},{"id":"b","albumId":"album","track":1},{"id":"unindexed","albumId":"album","track":0,"discNumber":0}],
+        "labels":[{"id":"label","name":"A label","songIds":["a","b"]}],"albums":[{"id":"album","name":"An album"}],"removed":["c"]});
+    core.cache_library(value.to_string()).unwrap();
+    let label = parse(
+        &core
+            .cached_collection("playlists".into(), "label".into())
+            .unwrap(),
+    );
+    assert_eq!(ids(&label["rows"]), ["a", "b"]);
+    assert_eq!(label["rows"][1]["playlistIndex"], 1);
+    let album = parse(
+        &core
+            .cached_collection("albums".into(), "album".into())
+            .unwrap(),
+    );
+    assert_eq!(ids(&album["rows"]), ["b", "a", "unindexed"]);
+    let likes = parse(
+        &core
+            .cached_page("Liked Songs".into(), String::new())
+            .unwrap(),
+    );
+    assert_eq!(ids(&likes["rows"]), ["a"]);
+    assert!(core.cache_library("{}".into()).is_err());
+    assert_eq!(
+        parse(
+            &core
+                .cached_collection("playlists".into(), "label".into())
+                .unwrap()
+        ),
+        label
+    );
+}
+
+#[test]
+fn disabling_autoplay_removes_prefetched_radio_but_keeps_explicit_requests_after_restart() {
+    let root = Root::new("autoplay-prefetch");
+    let core = root.core("http://127.0.0.1:9");
+    core.set_autoplay(true).unwrap();
+    core.play_search(json!({"id":"seed","title":"Chosen"}).to_string())
+        .unwrap();
+    core.queue_command(json!({"op":"radio","songs":[{"id":"r1","title":"Playing"},{"id":"r2","title":"Suggested"}]}).to_string()).unwrap();
+    core.queue_command(json!({"op":"next"}).to_string())
+        .unwrap();
+    let before = parse(&core.queue_command(json!({"op":"playLast","songs":[{"id":"request","title":"Explicit","viaRadio":true}]}).to_string()).unwrap());
+    assert_eq!(ids(&before["upcoming"]), ["request", "r2"]);
+    core.set_autoplay(false).unwrap();
+    let after = parse(&core.queue_command("{}".into()).unwrap());
+    assert_eq!(after["current"]["id"], "r1");
+    assert_eq!(ids(&after["upcoming"]), ["request"]);
+    drop(core);
+    let core =
+        zay_core::NativeCore::new("http://127.0.0.1:9".into(), root.0.to_string_lossy().into())
+            .unwrap();
+    let resumed = parse(&core.queue_command("{}".into()).unwrap());
+    assert_eq!(resumed["autoplay"], false);
+    assert_eq!(ids(&resumed["upcoming"]), ["request"]);
+}

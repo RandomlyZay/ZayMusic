@@ -171,7 +171,7 @@ private struct CollectionTrackRows: View {
     private func row(_ entry: CatalogRow, songs: [[String: Any]]) -> AnyView {
         let album = ["albums", "newAlbums"].contains(catalog.collectionKind)
         let removal = catalog.ownsPlaylist && !catalog.offline && !editingOrder
-            ? SongRow.TrailingAction(title: "Remove from this playlist") { catalog.removePlaylistTrack(entry.value) } : nil
+            ? SongRow.TrailingAction(title: "Remove from this label") { catalog.removePlaylistTrack(entry.value) } : nil
         return AnyView(SongRow(song: entry.value, context: SongMenu.Context(page: catalog.page, collection: catalog.collection),
                                trackNumber: album ? (entry.value["track"] as? Int).flatMap { $0 > 0 ? $0 : nil } ?? entry.index + 1 : nil, trailingAction: removal) {
             guard !editingOrder else { return }

@@ -38,3 +38,42 @@ func homeSongPages(_ count: Int, rowsPerPage: Int = 3) -> [Range<Int>] {
         start..<min(count, start + size)
     }
 }
+
+/// Pin Liked Songs and leave room for a label even after a run of album plays.
+func quickPlayItems(recent: [[String: Any]], labels: [[String: Any]]) -> [[String: Any]] {
+    let liked = ["kind": "liked", "id": "liked", "name": "Liked Songs"]
+    var choices: [[String: Any]] = [liked]
+    let fresh = Dictionary(labels.compactMap { label -> (String, [String: Any])? in
+        guard let id = label["id"] as? String else { return nil }
+        var label = label
+        label["kind"] = "playlists"
+        return (id, label)
+    }, uniquingKeysWith: { first, _ in first })
+    let recentLabel = recent.first { $0["kind"] as? String == "playlists" }
+    let firstLabel = recentLabel ?? labels.first
+    var seen: Set<String> = []
+    for item in [firstLabel].compactMap({ $0 }) + recent + labels {
+        guard let id = item["id"] as? String else { continue }
+        let kind = item["kind"] as? String ?? "playlists"
+        guard ["playlists", "albums", "artists", "newAlbums"].contains(kind),
+              seen.insert(kind + ":" + id).inserted else { continue }
+        if kind == "playlists" {
+            if !fresh.isEmpty && fresh[id] == nil { continue }
+            choices.append(fresh[id] ?? item)
+        } else { choices.append(item) }
+        if choices.count == 6 { break }
+    }
+    return choices
+}
+
+/// Shortcut tiles already cover recently played collections. Limit secondary shelves
+/// and put recent songs above discovery, so the first screen always has a way back in.
+func listeningShelves(_ extra: [String: Any]) -> [HomeShelf] {
+    let all = homeShelves(extra)
+    let order = ["recentlyPlayedSongs", "rediscover", "topSongs", "recentlyAddedAlbums"]
+    let sorted = order.compactMap { id in all.first { $0.id == id } }
+    return sorted.prefix(3).map { shelf in
+        let title = shelf.id == "recentlyPlayedSongs" ? "Recently played" : shelf.title
+        return HomeShelf(id: shelf.id, title: title, kind: shelf.kind, items: Array(shelf.items.prefix(9)))
+    }
+}

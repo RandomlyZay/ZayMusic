@@ -7,14 +7,14 @@ struct HomeScreen: View {
     @StateObject private var catalog = Catalog(page: "Home")
 
     private var shortcuts: [[String: Any]] { catalog.recentContexts }
-    private var shelves: [HomeShelf] { homeShelves(catalog.extra) }
+    private var shelves: [HomeShelf] { listeningShelves(catalog.extra) }
     private var hasContent: Bool { !shortcuts.isEmpty || !shelves.isEmpty }
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 24) {
+            LazyVStack(alignment: .leading, spacing: 20) {
                 HomeStatusBanner(catalog: catalog, hasContent: hasContent)
-                if !shortcuts.isEmpty { HomeShortcuts(items: shortcuts) }
+                if hasContent { HomeShortcuts(recent: shortcuts, sync: music.librarySync) }
                 ForEach(shelves) { shelf in
                     HomeShelfSection(shelf: shelf)
                 }
@@ -68,7 +68,7 @@ private struct HomeStatusBanner: View {
     let hasContent: Bool
 
     var body: some View {
-        if catalog.offline, hasContent {
+        if catalog.offline, hasContent, catalog.error == nil {
             Label("Offline · showing saved music", systemImage: "icloud.slash")
                 .font(.subheadline)
                 .foregroundStyle(.orange)
@@ -90,13 +90,16 @@ private struct HomeStatusBanner: View {
 
 /// Spotify-style Home shortcuts to the collections played most recently.
 private struct HomeShortcuts: View {
-    let items: [[String: Any]]
+    let recent: [[String: Any]]
+    @ObservedObject var sync: LibrarySync
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
 
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 8) {
-            ForEach(CatalogRow.entries(Array(items.prefix(8)), kind: "contexts")) { entry in
+        let items = quickPlayItems(recent: recent, labels: sync.labels)
+        LazyVGrid(columns: typeSize.isAccessibilitySize ? [GridItem(.flexible())] : columns, spacing: 8) {
+            ForEach(CatalogRow.entries(items, kind: "contexts")) { entry in
                 HomeShortcutTile(item: entry.value)
             }
         }
@@ -112,13 +115,17 @@ private struct HomeShortcutTile: View {
     private var source: String { item["kind"] as? String ?? "playlists" }
     private var id: String { item["id"] as? String ?? "unknown" }
     private var current: Bool { music.isPlayingFrom(item) }
+    private var action: String {
+        if current { return music.playing ? "Pause" : "Resume" }
+        return source == "playlists" || source == "liked" ? "Shuffle" : "Play"
+    }
 
     var body: some View {
         HStack(spacing: 0) {
             Button { router.openCollection(source, row: item) } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     ArtworkView(item: source == "liked" ? ["name": "Liked Songs"] : item,
-                                kind: source == "liked" ? .liked : ArtKind(catalogKind: source), size: 56)
+                                kind: source == "liked" ? .liked : ArtKind(catalogKind: source), size: 46)
                     Text(rowTitle(item))
                         .font(.footnote.weight(.semibold))
                         .lineLimit(2)
@@ -135,18 +142,16 @@ private struct HomeShortcutTile: View {
                     if current && music.playing {
                         PlayingIndicator().font(.footnote.weight(.bold))
                     } else {
-                        Image(systemName: "play.fill")
+                        Image(systemName: ["playlists", "liked"].contains(source) ? "shuffle" : "play.fill")
                             .font(.caption.weight(.bold))
-                            .foregroundStyle(.black)
+                            .foregroundStyle(Color.primary)
                     }
                 }
-                .frame(width: 32, height: 32)
-                .background(current && music.playing ? Color.white.opacity(0.14) : Theme.accent, in: Circle())
-                .frame(width: 44, height: 56)
+                .frame(width: 44, height: 48)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(current && music.playing ? "Pause" : "Play") \(rowTitle(item))")
+            .accessibilityLabel("\(action) \(rowTitle(item))")
             .accessibilityIdentifier("shortcut-play-\(id)")
         }
         .background(Theme.elevated, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -213,7 +218,7 @@ private struct HomeShelfHeader: View {
 
     var body: some View {
         Text(title)
-            .font(.title2.bold())
+            .font(.title3.bold())
             .padding(.horizontal, 16)
             .accessibilityAddTraits(.isHeader)
     }
@@ -253,7 +258,7 @@ private struct HomePlaceholder: View {
             ContentUnavailableView {
                 Label("Find something to play", systemImage: "music.note")
             } description: {
-                Text("Playlists, albums and songs you play will show up here.")
+                Text("Your labels, albums and recent songs will show up here.")
             } actions: {
                 Button("Search") { router.select(.search) }
                     .accessibilityIdentifier("home-search")

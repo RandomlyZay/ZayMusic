@@ -71,6 +71,17 @@ pub(crate) fn sanitize_error(detail: &str) -> String {
 
 #[uniffi::export]
 impl NativeCore {
+    pub fn play_search(&self, song_json: String) -> Result<String> {
+        let song: Value =
+            serde_json::from_str(&song_json).map_err(|_| err("Invalid search result"))?;
+        if song["id"].as_str().is_none_or(str::is_empty) {
+            return Err(err("Choose a song"));
+        }
+        self.queue_command(
+            json!({"op":"set","fromSearch":true,"shuffleMode":"off","context":{},"songs":[song]})
+                .to_string(),
+        )
+    }
     pub fn play_rows(
         &self,
         songs_json: String,

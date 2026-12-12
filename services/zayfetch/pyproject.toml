@@ -14,7 +14,7 @@ dependencies = [
     # [default] pulls yt-dlp-ejs: the JS challenge solver scripts that solve
     # YouTube's "n" signature (pip installs don't bundle them, and without
     # them gated/premium tracks extract no audio formats).
-    "yt-dlp[default]==2026.10.26",
+    "yt-dlp[default]==2026.12.6",
     "curl_cffi>=0.17.0",
     "musicbrainzngs>=0.7.1",
     # PO Token provider plugin: authenticated YouTube sessions need a

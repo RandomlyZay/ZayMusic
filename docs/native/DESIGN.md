@@ -71,33 +71,24 @@ clients use the same palette.
 
 ## iPhone (SwiftUI, iOS 17)
 
-- `TabView`: Home, Search, Library, each with its own `NavigationStack(path:)`. Settings
-  is a gear on Home. Re-tapping a tab returns to its first page. The tint is the green
-  accent; text stays white or secondary.
-- Song rows: 48 pt art (the track number on album pages), title, artist, download mark and
-  a trailing "…" with the same grouped menu as a long press. Leading swipe is Add to queue,
-  trailing is Like. YouTube songs show a "+" that adds them to the server. The playing row
-  is green with a small animated indicator.
-- Words: "Save to Your Library" stars an album or artist. "Add to server" downloads a YouTube
-  song or album to the server. There are two queue verbs: Play next and Add to queue.
-- Home: greeting, shortcut tiles, then horizontal shelves.
-- Library: filter chips and a sort menu, Liked Songs pinned, then playlists, albums and
-  artists. "+" creates a playlist.
-- Collections: cover, title, meta, a download toggle (arrow, ring, green arrow), one "…"
-  menu and a green circular Play. Play shuffles playlists and Liked Songs. Artists show
-  Popular, albums, then singles. Edit order uses drag handles and saves once.
-- Search: the stock search bar, one row of chips, recent searches and genres when empty.
-- Add to playlist: the sheet stays open. Each tap saves at once and ticks; a second tap
-  removes. Creating a playlist adds the song and keeps the sheet open.
-- Mini player: hidden until a song is loaded; previous, play/pause, next.
-- Now Playing: "Playing from …" header, full-width art, a background from the cover's colour,
-  seek, and transport. AirPlay is bottom left and Queue bottom right. There is no volume
-  slider: the hardware buttons are the volume.
-- Queue: one sheet, opened from Now Playing. Drag handles reorder across Next in queue, Next
-  from and Autoplay.
-- Feedback: a short toast above the mini player and inside sheets, with Undo where it helps.
-  Never insert a message as a list row.
-- Each empty page says what belongs there and offers the next step.
+- Home, Search and Library have independent navigation stacks. Home has recent music,
+  quick shuffles and a short set of recommendations. Settings lives on Home.
+- Tap a song to play it. Search starts one recording, keeps the explicit queue and
+  lets Autoplay supply related music afterwards. Failed playback offers Retry
+  and other versions. The player and queue share the same playback state.
+- The + button stages label changes. Done adds new memberships before removing
+  the old ones. A heart is independent and requires a home for the song.
+- Labels and Liked Songs shuffle. Saved albums stay in track order and count as
+  a home. The album + applies labels to all tracks. A label mix matches all
+  the selected labels by default and can switch to any.
+- Removing the last home retires the phone copy and starts 30-day server
+  recovery. Undo or Recently Deleted can recover a song. Future imports respect
+  deliberate removals.
+- Library audio syncs automatically. Initial and bulk downloads wait for Wi-Fi.
+  Individual saves can use cellular. When space is limited, preserve downloaded
+  music and prioritize liked songs.
+- The server address is fixed. Google authorization is renewed on the server.
+  The separate browser session and its diagnostics live in Advanced.
 
 ## Accessibility and test hooks
 

@@ -8,14 +8,23 @@ final class ConnectionLogicTests: XCTestCase {
         XCTAssertTrue(connectionStatus(reachable: false, youtube: [:]).attention)
     }
 
-    func testStatusLineNamesYouTubeProblems() {
-        XCTAssertEqual(connectionStatus(reachable: true, youtube: ["configured": false]),
-                       ConnectionStatus(level: .attention, text: "YouTube Music not connected"))
-        XCTAssertEqual(connectionStatus(reachable: true, youtube: ["configured": true, "verified": false]),
-                       ConnectionStatus(level: .attention, text: "YouTube Music needs attention"))
-        XCTAssertEqual(connectionStatus(reachable: true, youtube: ["configured": true, "verified": true]),
-                       ConnectionStatus(level: .connected, text: "Connected"))
-        XCTAssertFalse(connectionStatus(reachable: true, youtube: ["configured": true, "verified": true]).attention)
+    func testMissingCookiesAreNotAnAlarm() {
+        for youtube: [String: Any] in [[:], ["configured": false], ["configured": true, "verified": false]] {
+            XCTAssertFalse(connectionStatus(reachable: true, youtube: youtube).attention)
+        }
+    }
+
+    func testEitherWorkingSessionAllowsImportsWithoutPrompting() {
+        let cases: [[String: Any]] = [
+            ["configured": true, "verified": true],
+            ["configured": false, "oauth": ["connected": true]],
+            ["configured": true, "verified": false, "browser": "signed_out", "lastReloginState": "needs_human",
+             "oauth": ["connected": true]],
+        ]
+        for youtube in cases {
+            XCTAssertEqual(connectionStatus(reachable: true, youtube: youtube), ConnectionStatus(level: .connected, text: "Connected"))
+            XCTAssertTrue(youtubeAttention(youtube, accessDenied: true).isEmpty)
+        }
     }
 
     func testCheckingIsNotAnAlarm() {
@@ -24,18 +33,13 @@ final class ConnectionLogicTests: XCTestCase {
         XCTAssertFalse(checking.attention)
     }
 
-    func testConnectMessagesArePlainAndNeverEchoTheAddress() {
-        XCTAssertEqual(ServerConnectOutcome.connected(imports: true).message, "Connected.")
-        XCTAssertEqual(ServerConnectOutcome.invalidAddress.message, "Use an HTTP(S) address without a username or password.")
-        XCTAssertFalse(ServerConnectOutcome.connected(imports: true).message.contains("http"))
-        XCTAssertFalse(ServerConnectOutcome.unreachable.message.contains("http"))
-    }
-
-    func testOnlyConnectedOutcomesAreSuccesses() {
-        XCTAssertTrue(ServerConnectOutcome.connected(imports: false).succeeded)
-        XCTAssertTrue(ServerConnectOutcome.alreadyConnected.succeeded)
-        XCTAssertFalse(ServerConnectOutcome.invalidAddress.succeeded)
-        XCTAssertFalse(ServerConnectOutcome.unreachable.succeeded)
-        XCTAssertFalse(ServerConnectOutcome.unavailable.succeeded)
+    func testOnlyTheProductionGatewayCanAdvertiseTheManagedBrowser() {
+        let browser = "https://fedora-server.tailfc5dc.ts.net:8446/vnc.html"
+        XCTAssertEqual(managedBrowserURL(["remoteBrowserUrl": browser])?.absoluteString, browser)
+        for invalid in ["https://other.invalid:8446", "https://user@fedora-server.tailfc5dc.ts.net:8446",
+                        "http://fedora-server.tailfc5dc.ts.net:8446", browser + "?redirect=elsewhere", defaultServerAddress] {
+            XCTAssertNil(managedBrowserURL(["remoteBrowserUrl": invalid]))
+        }
+        XCTAssertNil(managedBrowserURL([:]))
     }
 }

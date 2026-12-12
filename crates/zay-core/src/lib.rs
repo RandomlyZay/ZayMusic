@@ -13,6 +13,7 @@ pub mod playlists;
 pub mod queue;
 pub mod radio;
 pub mod search;
+mod sync;
 use model::Song;
 use queue::Queue;
 use rusqlite::{params, Connection};
@@ -188,7 +189,15 @@ impl NativeCore {
                 if let Some(context) = &context {
                     self.record_context(context.to_string())?;
                 }
+                // Search replaces the previous listening context, never explicit requests.
+                let queued = if v["fromSearch"] == true {
+                    q.repeat = queue::Repeat::Off;
+                    std::mem::take(&mut q.secondary_queue)
+                } else {
+                    vec![]
+                };
                 q.set(songs, selected);
+                q.secondary_queue = queued;
                 q.context = context;
             }
             "next" => {
@@ -484,6 +493,23 @@ impl NativeCore {
                 });
             }
         }
+        if service == "rest"
+            && matches!(
+                endpoint.as_str(),
+                "getStarred2" | "getAlbum" | "getSongsByGenre" | "getRandomSongs"
+            )
+        {
+            let removed = self.removed_ids()?;
+            for key in ["starred2", "album", "songList", "randomSongs"] {
+                if let Some(rows) = body
+                    .get_mut(key)
+                    .and_then(|v| v.get_mut("song"))
+                    .and_then(Value::as_array_mut)
+                {
+                    rows.retain(|song| !removed.contains(song["id"].as_str().unwrap_or("")));
+                }
+            }
+        }
         Ok(body.to_string())
     }
     pub fn media_url(&self, song_json: String, download: bool) -> Result<String> {
@@ -496,12 +522,18 @@ impl NativeCore {
                 |r| r.get::<_, String>(0),
             ) {
                 let path = self.root.join(path);
-                if path.is_file() {
+                if path.is_file() && !downloads::legacy_audio(&path.to_string_lossy()) {
                     return url::Url::from_file_path(path)
                         .map(String::from)
                         .map_err(|_| err("Invalid offline path"));
                 }
             }
+        }
+        if downloads::needs_aac(&s) {
+            let id: String = url::form_urlencoded::byte_serialize(s.id.as_bytes()).collect();
+            return self
+                .endpoint("fetch", &format!("audio/{id}"))
+                .map(String::from);
         }
         if let Some(preview) = s.preview_url {
             return self

@@ -30,11 +30,12 @@ struct CollectionMenu: View {
 
     private var playbackActions: some View {
         Group {
-            Button {
-                if let songs { music.playCollection(songs, context: collection) }
-                else { music.playShortcut(collection) }
-            } label: { Label("Play", systemImage: "play.fill") }
-            .disabled(songs?.isEmpty == true)
+            if songs == nil {
+                let shuffle = ["playlists", "liked"].contains(kind)
+                Button { music.playShortcut(collection) } label: {
+                    Label(shuffle ? "Shuffle" : "Play", systemImage: shuffle ? "shuffle" : "play.fill")
+                }
+            }
             if album { shuffleButton("Shuffle", density: "off", symbol: "shuffle") }
             Button { enqueue(last: false) } label: {
                 Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward")
@@ -54,38 +55,36 @@ struct CollectionMenu: View {
 
     private var collectionActions: some View {
         Group {
-            if kind == "newAlbums" {
+            if kind == "newAlbums" && songs == nil {
                 Button { Task { await music.library("acquireAlbum", item: collection, kind: kind) } } label: {
-                    Label("Add to server", systemImage: "plus.circle")
+                    Label("Save album", systemImage: "bookmark")
                 }
-            } else {
-                CollectionDownloadActions(kind: kind, item: collection, songs: songs)
             }
-            if album || kind == "playlists" {
+            if (album && songs == nil) || kind == "playlists" {
                 Button {
                     presenter.present(.playlist(PlaylistSelection(collection: collection, kind: kind)), from: host)
-                } label: { Label("Add to playlist", systemImage: "text.badge.plus") }
+                } label: { Label("Label all songs", systemImage: "tag") }
                 .disabled(songs?.isEmpty == true)
             }
         }
     }
 
     @ViewBuilder private var managementActions: some View {
-        if kind == "albums" || kind == "artists" {
+        if songs == nil && (kind == "albums" || kind == "artists") {
             let saved = present(item["starred"]) || page == (kind == "albums" ? "Albums" : "Artists")
-            Button { Task { await music.library(saved ? "unsave" : "save", item: collection, kind: kind) } } label: {
+            Button { Task { await music.updateBookmark(collection, kind: kind, saved: saved) } } label: {
                 if kind == "albums" {
-                    Label(saved ? "Remove from Your Library" : "Save to Your Library", systemImage: saved ? "minus.circle" : "plus.circle")
+                    Label(saved ? "Remove saved album" : "Save album", systemImage: saved ? "bookmark.slash" : "bookmark")
                 } else {
                     Label(saved ? "Unfollow" : "Follow", systemImage: saved ? "person.badge.minus" : "person.badge.plus")
                 }
             }
         } else if kind == "playlists", item["readonly"] as? Bool != true {
             Button { presenter.editPlaylist(id: id, name: rowTitle(item), from: host) } label: {
-                Label("Rename playlist", systemImage: "pencil")
+                Label("Rename label", systemImage: "pencil")
             }
             Button(role: .destructive) { presenter.confirm(.deletePlaylist(id), from: host) } label: {
-                Label("Delete playlist", systemImage: "trash")
+                Label("Delete label", systemImage: "trash")
             }
         }
     }
@@ -120,46 +119,17 @@ struct CollectionMenu: View {
     }
 }
 
-private struct CollectionDownloadActions: View {
-    @EnvironmentObject private var music: Music
-    @EnvironmentObject private var states: DownloadStates
-    let kind: String
-    let item: [String: Any]
-    let songs: [[String: Any]]?
-
-    var body: some View {
-        let downloadable = songs.map(downloadableRows)
-        let ready = downloadable.map { collectionDownload($0, marks: states.marks) == .ready } ?? false
-        let canRemove = downloadable?.contains { states.mark($0) != nil } ?? false
-
-        if !ready, downloadable?.isEmpty != true {
-            Button {
-                if let downloadable { music.downloadSongs(downloadable) }
-                else { music.downloadCollection(kind, row: item) }
-            } label: { Label("Download", systemImage: "arrow.down.circle") }
-        }
-        // Only a page that has loaded its songs knows whether there is anything to remove.
-        if canRemove, let downloadable {
-            Button(role: .destructive) {
-                Task { await music.removeCollectionDownloads(downloadable) }
-            } label: { Label("Remove download", systemImage: "trash") }
-        }
-    }
-}
-
 extension Music {
-    func removeCollectionDownloads(_ songs: [[String: Any]]) async {
-        guard let downloads else {
-            toasts.show("Downloads are unavailable.", style: .error)
-            return
+    /// A bookmark owns album tracks independently of their labels. Undo
+    /// re-establishes that home for every track in its original order.
+    func updateBookmark(_ item: [String: Any], kind: String, saved: Bool) async {
+        let source = core
+        let operation = kind == "newAlbums" ? "acquireAlbum" : (saved ? "unsave" : "save")
+        guard await library(operation, item: item, kind: kind),
+              source === core, kind == "albums", saved else { return }
+        toasts.show("Removed saved album", style: .success) { [weak self] in
+            guard let self, self.core === source else { return }
+            Task { await self.library("save", item: item, kind: "albums") }
         }
-        let ids = Set(downloadableRows(songs).compactMap { $0["id"] as? String }).filter { downloadStates.marks[$0] != nil }
-        var failed = 0
-        for id in ids {
-            do { try await downloads.remove(id) }
-            catch { failed += 1 }
-        }
-        if failed == 0 { toasts.show("Downloads removed", style: .success) }
-        else { toasts.show("Could not remove \(failed) of \(ids.count) downloads.", style: .error) }
     }
 }

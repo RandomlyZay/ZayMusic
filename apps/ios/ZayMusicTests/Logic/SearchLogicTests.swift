@@ -85,3 +85,18 @@ final class SearchLogicTests: XCTestCase {
         }
     }
 }
+
+extension SearchLogicTests {
+    func testUnifiedResultsPreferExactSongsAndKeepDifferentVersions() {
+        let rows: [[String: Any]] = [
+            ["id": "library", "title": "Love (Live)", "artist": "Musiq Soulchild", "duration": 303],
+            ["id": "al", "title": "Love", "browseKind": "albums"],
+            ["id": "yt:studio", "title": "Love", "artist": "Musiq Soulchild", "duration": 305],
+            ["id": "yt:live", "title": "Love (Live)", "artist": "Musiq Soulchild", "duration": 304],
+            ["id": "yt:other", "title": "Love (Live)", "artist": "Musiq Soulchild", "duration": 240]
+        ]
+        let output = musicResults(rows, query: "love musiq soulchild")
+        XCTAssertEqual(output.rows.compactMap { $0["id"] as? String }, ["yt:studio", "library", "yt:other", "al"])
+        XCTAssertEqual(output.sections.compactMap { $0["start"] as? Int }, [0, 3])
+    }
+}

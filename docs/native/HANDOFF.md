@@ -20,7 +20,7 @@
 - `./scripts/native-local-checks.sh` passes: core, Swift bridge, the app's logic tests,
   the app and both test bundles against the iOS SDK, gateway and ZayFetch.
 - The iPhone app's UX overhaul (tabs, navigation, Library, Search, player, queue, downloads,
-  playlist sheet, settings) is on `main`. DESIGN.md describes it.
+  label picker, settings) is on `main`. DESIGN.md describes it.
 - Linux release installed on mypc, SHA-256 matched. The client is paused (AGENTS.md).
 - Apple run 40991220776 at 98ab134 (archive repo; same tree as the squashed commit): 18 unit and 4 UI tests passed.
   That was the last simulator run, and it predates the UX overhaul.
@@ -32,4 +32,4 @@
 Only owner device checks remain (TESTING.md): the overhauled screens, LiveContainer background pause over
 30 s, locked auto-next, audible gapless playback, airplane-mode offline, Tailscale
 on Wi-Fi/cellular, and mypc hardware media keys. Fix whatever those checks reveal.
-The tag-edit endpoint is deployed on devbox only.
+Production runs on fedora-server. See README.md for release and recovery details.

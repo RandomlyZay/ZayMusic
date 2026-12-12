@@ -347,3 +347,46 @@ fn attention_summary_refreshes_server_failures_without_opening_jobs() {
     let offline: Value = serde_json::from_str(&core.attention_summary(true).unwrap()).unwrap();
     assert_eq!(offline["server"], 2);
 }
+
+#[test]
+fn authorized_google_session_clears_stale_codes_and_errors_even_without_browser_cookies() {
+    struct ConnectionCounter(std::sync::Arc<AtomicU64>);
+    impl zay_core::CoreObserver for ConnectionCounter {
+        fn changed(&self, topic: String) {
+            if topic == "connection" {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+    for expires_in in [0, 600] {
+        let root = Root::new();
+        let connected = json!({
+            "browser": "signed_out", "configured": false, "verified": false,
+            "oauth": {"configured": true, "connected": true, "email": "must-not-escape"}
+        });
+        let (url, worker) = server(vec![
+            (
+                "POST /api/fetch/youtube/oauth/start",
+                json!({"user_code":"FAKE-CODE","verification_url":"https://example.invalid/verify","expires_in":expires_in}),
+            ),
+            ("GET /api/fetch/youtube/cookies", connected.clone()),
+            ("GET /api/fetch/youtube/cookies", connected),
+        ]);
+        let core = root.core(&url);
+        let count = std::sync::Arc::new(AtomicU64::new(0));
+        core.set_observer(Some(Box::new(ConnectionCounter(count.clone()))));
+        core.management_command(json!({"op":"oauthStart"}).to_string())
+            .unwrap();
+        for _ in 0..2 {
+            let text = core.management_status().unwrap();
+            assert!(!text.contains("must-not-escape"));
+            let status: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(status["youtube"]["oauth"]["connected"], true);
+            assert_eq!(status["youtube"]["verified"], false);
+            assert!(status["oauthFlow"].is_null());
+            assert_eq!(status["oauthError"], "");
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        worker.join().unwrap();
+    }
+}

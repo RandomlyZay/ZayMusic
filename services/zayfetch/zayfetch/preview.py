@@ -36,13 +36,21 @@ FALLBACK_TTL = 5 * 3600
 # never runs out mid-stream.
 EXPIRY_MARGIN = 600
 WARM_WORKERS = 2
-FORMAT = "bestaudio[ext=m4a]/bestaudio"
+# AVFoundation needs a directly seekable AAC stream. A WebM stream or
+# manifest here gives a misleading successful response and silence on iPhone.
+FORMAT = "bestaudio[ext=m4a][protocol=https]"
 
 _cache: OrderedDict[str, tuple[float, str]] = OrderedDict()
 _inflight: dict[str, Future[str]] = {}
+# Keep the upload identity independent of the CDN URL, which can expire or
+# be revoked midway through a play. Scope it to the exact requested track.
+type Track = tuple[str, str, str, float | None]
+_sources: OrderedDict[Track, tuple[float, str]] = OrderedDict()
+_SOURCE_TTL = 24 * 3600
 _lock = threading.Lock()
 _warm_pool = ThreadPoolExecutor(max_workers=WARM_WORKERS, thread_name_prefix="preview-warm")
 _local = threading.local()
+_plugin_lock = threading.Lock()
 
 
 class Unavailable(Exception):
@@ -85,6 +93,36 @@ def _store(video_id: str, url: str) -> None:
             _cache.popitem(last=False)
 
 
+def pinned_source(track: Track) -> str:
+    with _lock:
+        entry = _sources.get(track)
+        if entry and entry[0] > time.monotonic():
+            _sources.move_to_end(track)
+            return entry[1]
+        _sources.pop(track, None)
+        return track[0]
+
+
+def pin_source(track: Track, source: str) -> None:
+    """Subsequent HEAD and byte ranges must stay in the same encoded file."""
+    with _lock:
+        if source == track[0]:
+            _sources.pop(track, None)
+        else:
+            _sources[track] = (time.monotonic() + _SOURCE_TTL, source)
+            _sources.move_to_end(track)
+            while len(_sources) > CACHE_MAX:
+                _sources.popitem(last=False)
+
+
+def discard_url(url: str) -> None:
+    """Forget a rejected CDN URL without losing the upload identity or racing a refresh."""
+    with _lock:
+        for key, (_, cached_url) in list(_cache.items()):
+            if cached_url == url:
+                del _cache[key]
+
+
 def _claim(video_id: str) -> tuple[Future[str], bool]:
     """The shared future for this video, and whether the caller must run it."""
     with _lock:
@@ -109,8 +147,8 @@ def _run(video_id: str, fut: Future[str]) -> None:
         fut.set_result(url)
         log.info("preview: extracted %s extract_ms=%d", video_id, (time.monotonic() - started) * 1000)
     except BaseException as e:  # noqa: BLE001 — waiters must always be released
-        log.info("preview: extraction failed for %s after %d ms: %s",
-                 video_id, (time.monotonic() - started) * 1000, e)
+        log.info("preview extraction failed after %d ms (%s)",
+                 (time.monotonic() - started) * 1000, type(e).__name__)
         fut.set_exception(e if isinstance(e, Exception) else Unavailable(str(e)))
     finally:
         with _lock:
@@ -154,7 +192,7 @@ def extract_once(video_id: str, *, with_cookies: bool) -> str | None:
     except _NoAudio:
         return None
     except Exception as e:  # noqa: BLE001 — any embedding problem falls back to the CLI
-        log.warning("preview: in-process yt-dlp failed for %s (%s); using the CLI", video_id, e)
+        log.warning("preview extraction unavailable (%s); using the CLI", type(e).__name__)
         return _extract_cli(video_id, with_cookies=with_cookies)
 
 
@@ -164,23 +202,21 @@ class _NoAudio(Exception):
 
 def _ydl_options(with_cookies: bool) -> dict[str, Any]:
     """In-process equivalent of ``downloader.ytdlp_cmd`` for URL extraction."""
-    youtube: dict[str, list[str]] = {}
+    youtube = {"player_client": list(downloader.AUDIO_CLIENTS)}
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
         "format": FORMAT,
         "skip_download": True,
-        "socket_timeout": 20,
+        "socket_timeout": 8,
+        "retries": 1,
+        "extractor_retries": 1,
         "extractor_args": {"youtube": youtube},
     }
     cookies = downloader.cookies_file() if with_cookies else ""
     if cookies:
         opts["cookiefile"] = cookies
-        youtube["player_client"] = ["web_music"]
-        # The per-request client-config download adds ~1 s and is not
-        # needed for web_music with a PO token.
-        youtube["player_skip"] = ["configs"]
         if downloader.POT_PROVIDER_URL:
             opts["extractor_args"]["youtubepot-bgutilhttp"] = {"base_url": [downloader.POT_PROVIDER_URL]}
     try:
@@ -208,9 +244,12 @@ def _ydl(with_cookies: bool):
     current = instances.get(with_cookies)
     if current and current[0] == key:
         return current[1]
-    ydl = yt_dlp.YoutubeDL(_ydl_options(with_cookies))
-    # The jar is loaded; stop YoutubeDL writing it back over the file the
-    # session manager owns.
+    # First initialization registers process-global format providers.
+    with _plugin_lock:
+        ydl = yt_dlp.YoutubeDL(_ydl_options(with_cookies))
+    # yt-dlp initializes its cookie jar lazily. Materialize it before
+    # suppressing write-back to the session manager's file.
+    _ = ydl.cookiejar
     ydl.params["cookiefile"] = None
     instances[with_cookies] = (key, ydl)
     return ydl
@@ -233,10 +272,12 @@ def _extract_in_process(video_id: str, *, with_cookies: bool) -> str:
 def _extract_cli(video_id: str, *, with_cookies: bool) -> str | None:
     try:
         result = subprocess.run(
-            downloader.ytdlp_cmd("--no-playlist", "-f", FORMAT, "-g",
+            downloader.ytdlp_cmd("--no-playlist", "--extractor-args",
+                                 f"youtube:player_client={','.join(downloader.AUDIO_CLIENTS)}",
+                                 "-f", FORMAT, "-g",
                                  f"https://www.youtube.com/watch?v={video_id}",
                                  with_cookies=with_cookies),
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=20,
         )
     except (OSError, subprocess.TimeoutExpired) as e:
         log.info("preview extraction failed for %s: %s", video_id, e)

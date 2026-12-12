@@ -6,6 +6,9 @@ import errno
 import os
 import re
 import shutil
+import threading
+
+_MOVE_LOCK = threading.Lock()
 from pathlib import Path
 
 _INVALID = re.compile(r'[/\\:*?"<>|]')
@@ -82,7 +85,15 @@ def move_to_library(
     dest = canonical_path(
         music_root, artist=artist, album=album, track=track, title=title, ext=ext
     )
-    moved = move_atomic(src, dest)
+    # Different recordings can share normalized tags and a canonical name.
+    # Never replace a library original, even on two simultaneous arrivals.
+    with _MOVE_LOCK:
+        original = dest
+        index = 1
+        while dest.exists():
+            index += 1
+            dest = original.with_name(f"{original.stem} ({index}){original.suffix}")
+        moved = move_atomic(src, dest)
     if cover_path and cover_path.is_file():
         cover = moved.parent / "cover.jpg"
         if not cover.exists():

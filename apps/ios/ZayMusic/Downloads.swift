@@ -2,35 +2,64 @@ import Foundation
 import UIKit
 
 func nativeFixtureMode() -> Bool {
-    ProcessInfo.processInfo.arguments.contains("--fixtures") || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    #if DEBUG
+    return ProcessInfo.processInfo.arguments.contains("--fixtures") || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    #else
+    return false
+    #endif
 }
 extension Notification.Name {
     static let nativeDownloadsChanged = Notification.Name("ZayMusic.downloadsChanged")
+    static let nativeSessionDrained = Notification.Name("ZayMusic.sessionDrained")
+    static let nativeTransferEnded = Notification.Name("ZayMusic.transferEnded")
     /// The Wi-Fi-only download preference changed; live transfers adapt before doing more work.
     static let nativeDownloadsCellularChanged = Notification.Name("ZayMusic.downloadsCellularChanged")
 }
 
 final class NativeEnvironment {
     static let shared = NativeEnvironment()
-    /// The live session. Switching servers replaces both together, so the app delegate and Music
-    /// never read different cores.
-    var core: NativeCore?
-    var downloads: BackgroundDownloads?
+    let core: NativeCore?
+    let downloads: BackgroundDownloads?
     private init() {
-        let server = nativeFixtureMode() ? (ProcessInfo.processInfo.environment["ZAY_FIXTURE_SERVER"] ?? "https://example.invalid") : configuredServer()
-        // Each server owns its own directory; the one in use today keeps the existing directory.
-        core = try? NativeCore(server: server, directory: nativeServerDirectory(for: server).path)
-        downloads = core.map { BackgroundDownloads(core: $0) }
+        let server: String
+        #if DEBUG
+        if nativeFixtureMode() {
+            server = ProcessInfo.processInfo.environment["ZAY_FIXTURE_SERVER"].flatMap(validatedServerAddress) ?? "https://example.invalid"
+        } else { server = configuredServer() }
+        #else
+        server = configuredServer()
+        #endif
+        let live = try? NativeCore(server: server, directory: nativeServerDirectory(for: server).path)
+        core = live
+        // Previous builds let a manually entered browser URL override the sign-in destination.
+        _ = try? live?.setting(key: "remoteBrowserUrl", value: "null")
+        downloads = live.map { BackgroundDownloads(core: $0, server: server) }
     }
 }
 final class BackgroundSessionEvents: @unchecked Sendable {
     static let shared = BackgroundSessionEvents()
     private let lock = NSLock()
-    private var handlers: [String: () -> Void] = [:]
-    func store(_ identifier: String, handler: @escaping () -> Void) { lock.lock(); handlers[identifier] = handler; lock.unlock() }
-    func complete(_ identifier: String) {
-        lock.lock(); let handler = handlers.removeValue(forKey: identifier); lock.unlock()
-        DispatchQueue.main.async { handler?() }
+    private var handlers: [String: (id: UUID, handler: () -> Void)] = [:]
+
+    func store(_ identifier: String, handler: @escaping () -> Void) {
+        lock.lock()
+        let previous = handlers.updateValue((UUID(), handler), forKey: identifier)
+        lock.unlock()
+        if let previous { DispatchQueue.main.async { previous.handler() } }
+    }
+
+    func token(_ identifier: String) -> UUID? {
+        lock.lock()
+        defer { lock.unlock() }
+        return handlers[identifier]?.id
+    }
+
+    func complete(_ identifier: String, matching token: UUID? = nil) {
+        lock.lock()
+        guard token == nil || handlers[identifier]?.id == token else { lock.unlock(); return }
+        let handler = handlers.removeValue(forKey: identifier)?.handler
+        lock.unlock()
+        if let handler { DispatchQueue.main.async { handler() } }
     }
 }
 final class NativeAppDelegate: NSObject, UIApplicationDelegate {
@@ -68,9 +97,6 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     /// Songs the cellular switch still intends to restart. An explicit cancel clears the mark.
     private var switching: Set<String> = []
     private var cellularObserver: NSObjectProtocol?
-    /// Set while the session is being closed for a server switch; new work must not start then.
-    private var closing = false
-    private var invalidated: (() -> Void)?
     lazy var session: URLSession = {
         let configuration = URLSessionConfiguration.background(withIdentifier: "io.zaymusic.downloads")
         configuration.httpMaximumConnectionsPerHost = 2
@@ -80,7 +106,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         // overrule them all, so switching cellular back on would do nothing until a relaunch.
         return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }()
-    init(core: NativeCore) {
+    init(core: NativeCore, server: String = defaultServerAddress) {
         self.core = core
         super.init()
         cellularObserver = NotificationCenter.default.addObserver(forName: .nativeDownloadsCellularChanged, object: nil, queue: nil) { [weak self] _ in
@@ -90,7 +116,14 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
             var active: [[String: Any]] = []
             for task in tasks {
                 let ticket = decodeJSON(task.taskDescription ?? "{}")
-                guard let id = ticket["id"] as? String, let generation = ticket["ticket"] as? UInt64,
+                // Stale background tasks may still target the old host. Recover their
+                // missing tickets below and let the sync coordinator retry on production.
+                guard let url = task.originalRequest?.url, var origin = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+                    task.cancel(); continue
+                }
+                origin.path = ""; origin.query = nil; origin.fragment = nil
+                guard let address = origin.string, serverOriginKey(address) == serverOriginKey(server),
+                      let id = ticket["id"] as? String, let generation = ticket["ticket"] as? UInt64,
                       (try? core.downloadActive(id: id, ticket: generation)) == true else { task.cancel(); continue }
                 active.append(ticket)
                 _ = try? core.beginDownload(id: id, ticket: generation, taskKey: "ios:\(task.taskIdentifier)")
@@ -103,6 +136,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
                 self.waitingToRestore = []
                 waiting.forEach { $0() }
                 self.changed()
+                NotificationCenter.default.post(name: .nativeTransferEnded, object: self)
             }
             // A preference changed while the app was closed applies to restored transfers too.
             self.commands.async { self.reenqueueForCellularChange() }
@@ -120,43 +154,13 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         }
     }
 
-    /// Closes this session for good, so its identifier can be reused for another server. Tasks
-    /// still running belong to the server being left, so they are cancelled and not marked failed.
-    func shutdown() async {
-        beginClosing()
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            storeInvalidated { continuation.resume() }
-            // Tasks are created on this queue after checking `isClosing`. Closing here means none
-            // can be created on a closed session, which raises an exception.
-            commands.async { self.session.invalidateAndCancel() }
-        }
-    }
-
-    private func beginClosing() {
-        lock.lock()
-        closing = true
-        lock.unlock()
-    }
-
-    private func storeInvalidated(_ done: @escaping () -> Void) {
-        lock.lock()
-        invalidated = done
-        lock.unlock()
-    }
-
-    private var isClosing: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return closing
-    }
-
-    func enqueueMany(_ songs: [[String: Any]]) async -> (started: Int, failed: Int) {
+    func enqueueMany(_ songs: [[String: Any]], cellularIDs: Set<String>) async -> (started: Int, failed: Int) {
         await withCheckedContinuation { continuation in
             whenRestored {
                 var started = 0
                 var failed = 0
                 for song in songs {
-                    do { if try self.enqueue(song) { started += 1 } }
+                    do { if try self.enqueue(song, wifiOnly: !cellularIDs.contains(song["id"] as? String ?? "")) { started += 1 } }
                     catch { failed += 1 }
                 }
                 self.changed()
@@ -165,15 +169,14 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         }
     }
 
-    private func enqueue(_ song: [String: Any]) throws -> Bool {
-        guard !isClosing else { throw CocoaError(.fileNoSuchFile) }
+    private func enqueue(_ song: [String: Any], wifiOnly: Bool) throws -> Bool {
         let plan = decodeJSON(try core.queueDownload(songJson: encodeJSON(song)))
         if plan["ready"] as? Bool == true || plan["state"] as? String == "downloading" { return false }
         guard let text = plan["url"] as? String, let url = URL(string: text),
               let id = plan["id"] as? String, let ticket = plan["ticket"] as? UInt64 else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        let task = makeTask(id: id, ticket: ticket, song: song, url: url)
+        let task = makeTask(id: id, ticket: ticket, song: song, url: url, wifiOnly: wifiOnly)
         do {
             guard try core.beginDownload(id: id, ticket: ticket, taskKey: "ios:\(task.taskIdentifier)") else {
                 task.cancel()
@@ -190,44 +193,24 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     /// Every task records its ticket, its song and the cellular permission it was created with.
     /// A request always carries the current permission; resume data is never reused because it
     /// embeds the old request and would keep (or keep refusing) cellular access.
-    private func makeTask(id: String, ticket: UInt64, song: [String: Any], url: URL) -> URLSessionDownloadTask {
+    private func makeTask(id: String, ticket: UInt64, song: [String: Any], url: URL, wifiOnly: Bool) -> URLSessionDownloadTask {
         var request = URLRequest(url: url)
-        request.allowsCellularAccess = Self.cellularAllowed
+        request.allowsCellularAccess = !wifiOnly && Self.cellularAllowed
         request.timeoutInterval = 60
         let task = session.downloadTask(with: request)
-        task.taskDescription = encodeJSON(["id": id, "ticket": ticket, "song": song, "cellular": Self.cellularAllowed])
+        task.taskDescription = encodeJSON(["id": id, "ticket": ticket, "song": song, "cellular": request.allowsCellularAccess, "wifiOnly": wifiOnly])
         return task
     }
 
-    func cancel(_ id: String) async throws {
-        try await updateDownloads(ids: [id]) { try self.core.cancelDownload(id: id) }
-    }
-
-    func remove(_ id: String) async throws {
-        try await updateDownloads(ids: [id]) {
-            try self.core.cancelDownload(id: id)
-            try self.core.deleteDownload(id: id)
-        }
-    }
-
-    func removeAll() async throws {
-        try await updateDownloads(ids: nil) { try self.core.deleteAllDownloads() }
-    }
-
-    private func updateDownloads(ids: [String]?, _ update: @escaping () throws -> Void) async throws {
+    /// Only an explicit tombstone from a complete snapshot removes a local copy.
+    func remove(_ ids: [String]) async throws {
+        guard !ids.isEmpty else { return }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             whenRestored {
-                guard !self.isClosing else {
-                    continuation.resume(throwing: CocoaError(.fileNoSuchFile))
-                    return
+                let result = Result {
+                    for id in ids { try self.core.deleteDownload(id: id) }
                 }
-                let result = Result { try update() }
-                if let ids {
-                    ids.forEach { self.switching.remove($0); self.restarting.remove($0) }
-                } else {
-                    self.switching.removeAll()
-                    self.restarting.removeAll()
-                }
+                ids.forEach { self.switching.remove($0); self.restarting.remove($0) }
                 // Only cancel obsolete tickets. A retry can create a new active task before this callback.
                 self.session.getAllTasks { tasks in
                     for task in tasks {
@@ -246,21 +229,20 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     /// Each switch cancels the old ticket in the catalog and starts a new task with a new
     /// ticket, so a song can neither be lost nor run twice.
     private func reenqueueForCellularChange() {
-        guard !isClosing else { return }
         let target = Self.cellularAllowed
         session.getAllTasks { tasks in
-            var pending: [(task: URLSessionDownloadTask, id: String, ticket: UInt64, song: [String: Any])] = []
+            var pending: [(task: URLSessionDownloadTask, id: String, ticket: UInt64, song: [String: Any], wifiOnly: Bool)] = []
             for task in tasks {
                 guard let download = task as? URLSessionDownloadTask else { continue }
                 let value = decodeJSON(download.taskDescription ?? "{}")
                 guard let id = value["id"] as? String, let ticket = value["ticket"] as? UInt64 else { continue }
                 let permission = value["cellular"] as? Bool ?? true
-                guard permission != target, let song = value["song"] as? [String: Any] ?? self.storedSong(id) else { continue }
-                pending.append((download, id, ticket, song))
+                let wifiOnly = value["wifiOnly"] as? Bool ?? true
+                guard permission != (target && !wifiOnly), let song = value["song"] as? [String: Any] ?? self.storedSong(id) else { continue }
+                pending.append((download, id, ticket, song, wifiOnly))
             }
             guard !pending.isEmpty else { return }
             self.commands.async {
-                guard !self.isClosing else { return }
                 for item in pending {
                     // A cancel may have landed between the snapshot and the serial queue.
                     guard (try? self.core.downloadActive(id: item.id, ticket: item.ticket)) == true else { continue }
@@ -269,7 +251,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
                     // request with the new permission. Resume data is not reused: it embeds the
                     // old request, so it could keep using cellular (or keep refusing it).
                     item.task.cancel()
-                    self.restart(id: item.id, song: item.song)
+                    self.restart(id: item.id, song: item.song, wifiOnly: item.wifiOnly)
                 }
             }
         }
@@ -282,16 +264,16 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
 
     /// Runs on the commands queue. The catalog ticket moves first, so the cancelled task's
     /// late `didCompleteWithError` can never mark the fresh record failed.
-    private func restart(id: String, song: [String: Any], attempt: Int = 0, tracked: Bool = false) {
+    private func restart(id: String, song: [String: Any], wifiOnly: Bool, attempt: Int = 0, tracked: Bool = false) {
         // A cancel or removal that arrived first owns the song now; never restart it.
-        guard switching.contains(id), !isClosing else {
+        guard switching.contains(id) else {
             restarting.remove(id)
             return
         }
         if !tracked, !restarting.insert(id).inserted { return }
         guard restored else {
             waitingToRestore.append { [weak self] in
-                self?.restart(id: id, song: song, attempt: attempt, tracked: true)
+                self?.restart(id: id, song: song, wifiOnly: wifiOnly, attempt: attempt, tracked: true)
             }
             return
         }
@@ -301,7 +283,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
             if plan["ready"] as? Bool != true, plan["state"] as? String != "downloading" {
                 guard let text = plan["url"] as? String, let url = URL(string: text),
                       let ticket = plan["ticket"] as? UInt64 else { throw CocoaError(.fileReadCorruptFile) }
-                let task = makeTask(id: id, ticket: ticket, song: song, url: url)
+                let task = makeTask(id: id, ticket: ticket, song: song, url: url, wifiOnly: wifiOnly)
                 guard try core.beginDownload(id: id, ticket: ticket, taskKey: "ios:\(task.taskIdentifier)") else {
                     task.cancel()
                     throw CocoaError(.fileWriteUnknown)
@@ -313,7 +295,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
             // record stays put instead of being reported as a failure.
             if attempt < 3 {
                 commands.asyncAfter(deadline: .now() + 2) { [weak self] in
-                    self?.restart(id: id, song: song, attempt: attempt + 1, tracked: true)
+                    self?.restart(id: id, song: song, wifiOnly: wifiOnly, attempt: attempt + 1, tracked: true)
                 }
                 return
             }
@@ -342,9 +324,8 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         changed()
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        defer { NotificationCenter.default.post(name: .nativeTransferEnded, object: self) }
         guard let error else { return }
-        // A server switch cancels its own tasks; that is not a failed download.
-        guard !isClosing else { return }
         let value = decodeJSON(task.taskDescription ?? "{}")
         guard let id = value["id"] as? String, let ticket = value["ticket"] as? UInt64 else { return }
         // A transfer we cancelled for a Wi-Fi-only switch, a cancel or a retry is not a
@@ -354,19 +335,19 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         try? core.failDownload(id: id, ticket: ticket, reason: "transport")
         changed()
     }
-    func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
-        lock.lock()
-        let done = invalidated
-        invalidated = nil
-        lock.unlock()
-        done?()
-    }
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        if let identifier = session.configuration.identifier { BackgroundSessionEvents.shared.complete(identifier) }
+        guard let identifier = session.configuration.identifier,
+              let token = BackgroundSessionEvents.shared.token(identifier) else { return }
+        // Give the coordinator time to refill the bounded window before iOS suspends
+        // the app again. Completion is taken exactly once by BackgroundSessionEvents.
+        NotificationCenter.default.post(name: .nativeSessionDrained, object: self, userInfo: ["token": token])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+            BackgroundSessionEvents.shared.complete(identifier, matching: token)
+        }
     }
     private func changed(force: Bool = true) {
         lock.lock()
-        if !force && Date().timeIntervalSince(lastNotification) < 0.25 { lock.unlock(); return }
+        if !force && Date().timeIntervalSince(lastNotification) < 1.0 { lock.unlock(); return }
         lastNotification = Date(); lock.unlock()
         NotificationCenter.default.post(name: .nativeDownloadsChanged, object: nil)
     }

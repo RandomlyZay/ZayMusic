@@ -63,6 +63,7 @@ extension Music {
             switch topic {
             case "queue": self?.changes.send(.queue)
             case "attention": self?.refreshAttention()
+            case "connection": self?.changes.send(.management)
             default: break
             }
         })

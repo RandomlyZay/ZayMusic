@@ -118,3 +118,18 @@ def test_move_copies_external_cover_art_for_formats_without_embedded_art(tmp_pat
 
     assert dest.exists()
     assert (dest.parent / "cover.jpg").read_bytes() == b"image"
+
+
+def test_concurrent_distinct_recordings_keep_both_originals(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from zayfetch.mover import move_to_library
+
+    def move(value):
+        source = tmp_path / str(value)
+        source.write_bytes(bytes([value]))
+        return move_to_library(source, tmp_path / "music", artist="Artist", album="Album",
+                               title="Song", track=None, ext="opus")
+
+    with ThreadPoolExecutor(2) as pool:
+        paths = list(pool.map(move, (1, 2)))
+    assert [path.read_bytes() for path in paths] == [bytes([1]), bytes([2])]

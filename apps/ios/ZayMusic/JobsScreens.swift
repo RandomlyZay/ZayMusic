@@ -28,6 +28,11 @@ struct JobsScreen: View {
                 .accessibilityHint("Opens connection settings")
                 .accessibilityIdentifier("connection-warning")
             }
+            if catalog.page == "Imports", !catalog.rows.isEmpty {
+                NavigationLink(value: Route.youtubePlaylists) {
+                    Label("Import a YouTube playlist", systemImage: "plus")
+                }
+            }
             CatalogStatusRows(catalog: catalog)
             if catalog.page == "Jobs" && !catalog.rows.isEmpty {
                 JobSummary(rows: catalog.rows, filter: $filter)
@@ -44,7 +49,10 @@ struct JobsScreen: View {
             CatalogPlaceholder(catalog: catalog,
                                connectionWarning: connectionWarning.isEmpty ? nil : connectionWarning)
         }
-        .task { await checkConnection() }
+        .task(id: catalog.accessDenied) {
+            connectionWarning = ""
+            if catalog.accessDenied { await checkConnection() }
+        }
         .onAppear { visible = true }
         .onDisappear { visible = false }
         .task(id: visible) {
@@ -74,7 +82,7 @@ struct JobsScreen: View {
         guard let core = music.core,
               let text = await Task.detached(operation: { try? core.managementStatus() }).value,
               !Task.isCancelled else { return }
-        connectionWarning = youtubeAttention(decodeJSON(text)["youtube"] as? [String: Any] ?? [:])
+        connectionWarning = youtubeAttention(decodeJSON(text)["youtube"] as? [String: Any] ?? [:], accessDenied: catalog.accessDenied)
     }
 
     /// Every 3 s while something is running, every 20 s otherwise, and only while this page is on screen.
@@ -171,7 +179,6 @@ private struct ManagementEmptyRow: View {
     private var action: (title: String, route: Route)? {
         switch page {
         case "Imports": return ("See your YouTube playlists", .youtubePlaylists)
-        case "YouTube Playlists": return ("Open connection settings", .connection)
         default: return nil
         }
     }
@@ -387,7 +394,7 @@ private struct ImportRow: View {
     private var actions: [ManagementAction] {
         var actions: [ManagementAction] = []
         if let playlistId {
-            actions.append(ManagementAction(id: "open", title: "Open playlist") {
+            actions.append(ManagementAction(id: "open", title: "Open label") {
                 router.openCollection("playlists", row: ["id": playlistId, "name": title])
             })
         }

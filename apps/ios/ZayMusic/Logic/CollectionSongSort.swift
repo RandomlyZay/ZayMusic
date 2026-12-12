@@ -7,7 +7,7 @@ enum CollectionSongSort: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .custom: return "Custom order"
+        case .custom: return "Original order"
         case .recentlyAdded: return "Recently added"
         case .title: return "Title"
         case .artist: return "Artist"

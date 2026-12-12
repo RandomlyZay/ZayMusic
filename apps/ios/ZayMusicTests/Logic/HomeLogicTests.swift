@@ -46,3 +46,22 @@ final class HomeLogicTests: XCTestCase {
         XCTAssertEqual(homeSongPages(7).flatMap { Array($0) }, Array(0..<7))
     }
 }
+
+extension HomeLogicTests {
+    func testHomePinsLikedAndOneLabelWithoutRepeatingIt() {
+        let albums = (1...12).map { ["kind": "albums", "id": String($0)] }
+        let labels = [["id": "1", "name": "Mix"], ["id": "2", "name": "Favorites"]]
+        let shortcuts = quickPlayItems(recent: albums, labels: labels)
+        XCTAssertEqual(shortcuts.count, 6)
+        XCTAssertEqual(shortcuts.compactMap { $0["kind"] as? String }.prefix(3), ["liked", "playlists", "albums"])
+        let repeats = quickPlayItems(recent: [["kind": "playlists", "id": "2", "name": "Old name"]], labels: labels)
+        XCTAssertEqual(repeats.compactMap { $0["name"] as? String }, ["Liked Songs", "Favorites", "Mix"])
+    }
+
+    func testHomePrioritizesRecentlyPlayedOverSecondaryShelves() {
+        let sections: [[String: Any]] = ["topSongs", "recentlyPlayedCollections", "rediscover", "recentlyPlayedSongs", "recentlyAddedAlbums"].map {
+            ["id": $0, "title": $0, "kind": "songs", "items": [["id": "one"]]]
+        }
+        XCTAssertEqual(listeningShelves(["shelves": sections]).map(\.id), ["recentlyPlayedSongs", "rediscover", "topSongs"])
+    }
+}

@@ -49,19 +49,21 @@ belong in native settings or test command lines.
 3. Listen to a continuous album on iPhone and mypc, including real Navidrome Opus/AAC.
    Repeat with shuffle/repeat and priority insertions. Silent WAV tests cannot
    establish whether real audio has a gap.
-4. Download tracks, albums and playlists; close/reopen; enable airplane mode;
-   browse and play offline. Confirm files survive restart.
+4. Let the library sync on Wi-Fi. Relaunch in airplane mode, open a previously
+   unvisited label and play a downloaded track. Check an album plays in order.
 5. Reach the server over Tailscale on Wi-Fi and cellular. Interrupt and restore
    connectivity during playback and background downloads.
 6. On mypc verify MPRIS metadata, play/pause, next/previous, seek and hardware media
    keys while another application has keyboard focus.
 7. Check calls, Bluetooth/headphone removal, ReplayGain, failed imports, retries,
    large/concurrently edited playlists and downloads while suspended.
-8. Reorder the queue and a playlist by dragging, and use Undo after removing a song.
-9. Turn off "Download using cellular" during a download on cellular: it should wait for
-   Wi-Fi, then continue when the switch goes back on.
-10. Connect to another server and back in Settings → Connection. Downloads and history for
-   each server should still be there.
+8. Stage a label move with + and Done, then remove the final home. Check Undo,
+   Recently Deleted and automatic recovery of the phone copy.
+9. Start an import on cellular. Only individual new saves should transfer until
+   Wi-Fi returns. Check low-space behavior retains existing downloads.
+10. Upgrade from the old build. Confirm the app reaches fedora-server without
+    entering a URL. Search for Love by Musiq Soulchild, play and seek, then check
+    the explicit queue, Autoplay and a failed song's Retry and other versions.
 11. On iOS 27 check the glass tabs, mini-player touch targets, collection sheets and
    Now Playing at the phone's display/text sizes.
 
@@ -104,7 +106,7 @@ Logs: `build/attention-*.log`, `build/linux-recovery-*.log`; screenshots under
 `build/native-screenshots/`. The current Linux release is installed on mypc with
 a matching SHA-256.
 
-Backend tag editing is deployed on devbox only. An empty native tag-edit request
+Backend tag editing is served by ZayFetch. An empty native tag-edit request
 was rejected through the live gateway before file lookup; no real library song was
 edited. Test tag edits on a disposable track first.
 

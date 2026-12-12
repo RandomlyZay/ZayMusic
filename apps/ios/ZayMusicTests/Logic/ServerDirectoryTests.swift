@@ -75,4 +75,28 @@ final class ServerDirectoryTests: XCTestCase {
         defaults.removeObject(forKey: serverLegacyOwnerKey)
         defaults.removeObject(forKey: "server")
     }
+
+    func testProductionReusesTheDevboxCatalogAndIgnoresTheOldAddress() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(previousServerAddress, forKey: "server")
+        XCTAssertEqual(configuredServer(defaults), "https://fedora-server.tailfc5dc.ts.net:8445")
+        XCTAssertNil(defaults.string(forKey: "server"))
+        XCTAssertEqual(productionDataDirectory(root: root, legacyOwner: serverLegacyOwner(defaults)), root)
+        XCTAssertEqual(serverLegacyOwner(defaults), previousServerAddress)
+    }
+
+    func testProductionReusesNestedDevboxDataWithoutOpeningAnUnrelatedCatalog() throws {
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let other = "https://other.invalid"
+        let previous = serverDataDirectory(root: parent, server: previousServerAddress, legacyOwner: other)
+        let fresh = productionDataDirectory(root: parent, legacyOwner: other)
+        XCTAssertNotEqual(fresh, parent)
+        XCTAssertNotEqual(fresh, previous)
+        try FileManager.default.createDirectory(at: previous, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        try Data().write(to: previous.appendingPathComponent("catalog.sqlite"))
+        XCTAssertEqual(productionDataDirectory(root: parent, legacyOwner: other), previous)
+    }
 }

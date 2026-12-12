@@ -466,16 +466,20 @@ def refresh_cookies_from_browser() -> bool:
         return False
 
 
+# The default TV client can return valid-looking CDN URLs that always
+# respond 403. Either of these authenticated clients may lack AAC alone.
+AUDIO_CLIENTS = ("tv_downgraded", "web_music")
+
+
 def ytdlp_cmd(*args: str, with_cookies: bool = True) -> list[str]:
     """yt-dlp argv with the standard self-hosted hardening:
 
     - Deno is used automatically when installed (yt-dlp's recommended JS
       runtime for the EJS challenge solver). If only Node is present it
       is passed explicitly.
-    - With an account connected: ``--cookies`` plus the ``web_music``
-      client and the PO Token provider. Authenticated sessions are served
-      SABR-only formats by the web/mweb clients; ``web_music`` with a GVS
-      PO token is the combination that actually returns audio formats.
+    - With an account connected use its cookies and provider, but keep
+      yt-dlp's authenticated player selection. Forcing only web_music
+      can produce zero playable audio streams even for public tracks.
     - ``with_cookies=False`` explicitly skips account authentication.
       Downloads and playback never drop a connected account on failure.
     - Chrome impersonation when curl_cffi is installed. Without curl_cffi
@@ -487,7 +491,6 @@ def ytdlp_cmd(*args: str, with_cookies: bool = True) -> list[str]:
         cmd += ["--js-runtimes", "node"]
     if with_cookies and cookies_file():
         cmd += ["--cookies", cookies_file()]
-        cmd += ["--extractor-args", "youtube:player_client=web_music"]
         if POT_PROVIDER_URL:
             cmd += ["--extractor-args", f"youtubepot-bgutilhttp:base_url={POT_PROVIDER_URL}"]
     try:
@@ -507,6 +510,8 @@ def build_cmd(video_id: str, staging: Path, *, playlist: bool = False,
         refresh_cookies_from_browser()
     url = f"https://www.youtube.com/watch?v={video_id}"
     cmd = ytdlp_cmd(
+        "--extractor-args", f"youtube:player_client={','.join(AUDIO_CLIENTS)}",
+        "--http-chunk-size", "512K",
         "-f", "bestaudio/best",
         "--socket-timeout", "30",
         "--retries", "3",

@@ -144,14 +144,13 @@ class _FakeNavidrome:
 def _install_navidrome(monkeypatch):
     fake = _FakeNavidrome()
 
-    def create(name, song_ids):
+    def create(name, song_ids, **kwargs):
         created = fake.create(name, song_ids)
         # New playlists keep their id; keep old ones for delete assertions.
         return created
 
     monkeypatch.setattr(importer, "navidrome_create_playlist", create)
     monkeypatch.setattr(importer, "navidrome_playlist_song_ids", fake.entries)
-    monkeypatch.setattr(importer, "navidrome_delete_playlist", fake.delete)
     monkeypatch.setattr(importer, "navidrome_replace_playlist_songs", fake.replace)
     return fake
 
@@ -246,26 +245,42 @@ def test_sync_skips_library_probe_while_download_running(monkeypatch):
     assert probes == ["vid00000002"]  # queued job → nothing to look up yet
 
 
-def test_navidrome_delete_playlist_uses_id_param(monkeypatch):
-    captured = {}
-    monkeypatch.setattr(importer, "_navidrome_post",
-                        lambda endpoint, data=None, **params: captured.update(endpoint=endpoint, data=data) or {})
-    importer.navidrome_delete_playlist("pl-123")
-    assert captured["endpoint"] == "deletePlaylist"
-    assert captured["data"] == {"id": "pl-123"}
+def test_remove_import_keeps_link_when_retention_cannot_verify_track(monkeypatch):
+    from zayfetch import labels
+    from fastapi import HTTPException
+
+    fake, _, created = _import_with(monkeypatch, [_track("vid00000001", "A", "X")], {"vid00000001": "song-1"})
+    def fail(*_):
+        raise HTTPException(409, "Track changed")
+    monkeypatch.setattr(labels, "detach", fail)
+    with pytest.raises(HTTPException):
+        importer.remove_import(created.id)
+    assert fake.entries(created.playlistId) == ["song-1"]
+    assert store.get_import(created.id)
 
 
-def test_remove_import_deletes_playlist_and_record(monkeypatch):
-    _connected(monkeypatch)
-    fake = _install_navidrome(monkeypatch)
-    monkeypatch.setattr(importer.discovery, "ytmusic_call", lambda method, *a, **k: _ytm_playlist([
-        _track("vid00000001", "Song A", "Artist A"),
-    ]))
-    monkeypatch.setattr(importer, "find_library_song", lambda track: "song-1")
-    created = importer.create_import("PL1")
+def test_remove_import_retires_last_home_and_reimport_skips_deleted_tracks(monkeypatch, tmp_path):
+    from zayfetch import labels
+    fake, state, created = _import_with(monkeypatch, [_track("vid00000001", "A", "X")],
+                                        {"vid00000001": "song-1", "vid00000002": "song-2"})
+    track = tmp_path / "track.opus"
+    track.write_bytes(b"original")
+    monkeypatch.setattr(labels, "indexed_file", lambda _: track)
+    monkeypatch.setattr(labels, "inventory", lambda: ([{"id": created.playlistId, "songIds": ["song-1"]}], [], []))
+    monkeypatch.setattr(labels.library, "all_songs", lambda: [{"id": "song-1", "title": "A", "artist": "X"}])
+    def delete(endpoint, data):
+        assert endpoint == "deletePlaylist"
+        fake.delete(data["id"])
+    monkeypatch.setattr(importer, "_navidrome_post", delete)
     importer.remove_import(created.id)
-    assert fake.deleted[-1] == created.playlistId
+    assert fake.deleted == [created.playlistId]
     assert importer.list_imports() == []
+    assert labels.recently_deleted()["songs"][0]["id"] == "song-1"
+    assert track.read_bytes() == b"original"
+    state["tracks"].append(_track("vid00000002", "B", "Y"))
+    fresh = importer.create_import("PL1")
+    assert fake.entries(fresh.playlistId) == ["song-2"]
+    assert importer.pull_import(fresh.id).total == 1
 
 
 def test_reconcile_preserves_order(monkeypatch):
@@ -468,3 +483,148 @@ def test_retry_from_downloads_resumes_a_failed_import(monkeypatch):
     monkeypatch.setattr(importer, "find_library_song", lambda track: "song-1")
     store.update_job(job_id, status="done")
     assert importer.sync_import(created.id).done == 1
+
+
+def test_transient_pull_failure_keeps_existing_label_and_retries_after_restart(monkeypatch):
+    import httpx
+
+    library = {"vid00000001": "song-1", "vid00000002": "song-2"}
+    fake, state, created = _import_with(monkeypatch, [_track("vid00000001", "A", "X")], library)
+    state["tracks"].append(_track("vid00000002", "B", "Y"))
+    with monkeypatch.context() as outage:
+        def transient(_):
+            raise httpx.ReadTimeout("timeout")
+        outage.setattr(importer, "navidrome_playlist_song_ids", transient)
+        importer.pull_import(created.id)
+        assert fake.playlists == {created.playlistId: ["song-1"]}
+        assert store.get_import(created.id)["syncPending"]
+    store._CONN.close()
+    store._CONN = None
+    importer.reconcile_imports()
+    assert fake.playlists == {created.playlistId: ["song-1", "song-2"]}
+    assert not store.get_import(created.id)["syncPending"]
+
+
+def test_retries_finished_items_if_remote_write_failed_and_respects_removals(monkeypatch):
+    from zayfetch import labels
+
+    library = {"vid00000001": "removed", "vid00000002": "new"}
+    fake, state, created = _import_with(monkeypatch, [_track("vid00000001", "A", "X")], library)
+    fake.playlists[created.playlistId] = ["mine"]
+    monkeypatch.setattr(labels, "excluded", lambda _: {"removed"})
+    state["tracks"].append(_track("vid00000002", "B", "Y"))
+    with monkeypatch.context() as outage:
+        def transient(*args):
+            raise importer.ImportError_("Busy")
+        outage.setattr(importer, "navidrome_replace_playlist_songs", transient)
+        importer.pull_import(created.id)
+        assert fake.entries(created.playlistId) == ["mine"]
+    importer.reconcile_imports()
+    assert fake.entries(created.playlistId) == ["mine", "new"]
+    assert not store.get_import(created.id)["syncPending"]
+
+
+def test_only_definitive_subsonic_missing_label_counts_as_deleted(monkeypatch):
+    import httpx
+
+    def lookup(code):
+        response = httpx.Response(200, request=httpx.Request("GET", "https://example.test/"),
+                                  json={"subsonic-response": {"status": "failed", "error": {"code": code}}})
+        monkeypatch.setattr(importer, "_navidrome_get", lambda *a, **k: importer._unwrap(response))
+        return importer.navidrome_playlist_song_ids("label")
+
+    assert lookup(70) is None
+    with pytest.raises(importer.ImportError_):
+        lookup(40)
+    monkeypatch.setattr(importer, "_navidrome_get", lambda *a, **k: {
+        "playlist": {"id": "label", "songCount": 2, "entry": [{"id": "only-one"}]}})
+    with pytest.raises(importer.ImportError_):
+        importer.navidrome_playlist_song_ids("label")
+
+
+def test_lost_creation_response_recovers_same_label_without_duplicating(monkeypatch):
+    import httpx
+
+    _connected(monkeypatch)
+    monkeypatch.setattr(importer.discovery, "ytmusic_call", lambda *a, **kw: _ytm_playlist([
+        _track("vid00000001", "Song A", "Artist A")]))
+    monkeypatch.setattr(importer, "find_library_song", lambda track: "song-1")
+    playlists = []
+
+    def get(endpoint, **kw):
+        if endpoint == "getPlaylists":
+            return {"playlists": {"playlist": playlists}}
+        assert endpoint == "getPlaylist" and kw["id"] == "one"
+        return {"playlist": playlists[0]}
+
+    def post(endpoint, data):
+        if endpoint == "createPlaylist":
+            playlists.append({"name": data["name"], "id": "one", "songCount": 1,
+                              "entry": [{"id": "song-1"}]})
+            raise httpx.ReadTimeout("write committed but response lost")
+        assert endpoint == "updatePlaylist"
+        playlists[0]["name"] = data["name"]
+        return {}
+
+    monkeypatch.setattr(importer, "_navidrome_get", get)
+    monkeypatch.setattr(importer, "_navidrome_post", post)
+    created = importer.create_import("PL1")
+    assert created.playlistId is None
+    importer.reconcile_imports()
+    assert len(playlists) == 1
+    assert playlists[0]["name"] == "Road Trip"
+    assert store.get_import(created.id)["playlistId"] == "one"
+
+
+def test_batch_seed_one_commit_no_steady_state_writes(monkeypatch):
+    fake = _install_navidrome(monkeypatch)
+    row = store.create_import(ytm_playlist_id="PL1", name="Road Trip")
+    tracks = [importer.ImportTrack(videoId=f"v{n:010}", title=str(n), artist="A", position=n) for n in range(500)]
+    statements = []
+    store.get_conn().set_trace_callback(statements.append)
+    importer._seed_items(row["id"], tracks + tracks)
+    assert statements.count("COMMIT") == 1
+    monkeypatch.setattr(importer, "find_library_song", lambda _: None)
+    model = importer.sync_import(row["id"])
+    assert model.total == model.pending == 500 and len(fake.playlists) == 1
+    assert statements.count("COMMIT") <= 4
+    statements.clear()
+    importer._seed_items(row["id"], tracks)
+    importer.sync_import(row["id"])
+    importer.reconcile_imports()
+    assert "COMMIT" not in statements
+
+
+def test_concurrent_sync_updates_and_creates_only_once(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    fake = _install_navidrome(monkeypatch)
+    row = store.create_import(ytm_playlist_id="PL1", name="A")
+    importer._seed_items(row["id"], [importer.ImportTrack(videoId="vid00000001", title="A")])
+    probes = []
+    monkeypatch.setattr(importer, "find_library_song", lambda item: probes.append(item.videoId) or "song")
+    start = Barrier(4)
+    def sync(_):
+        start.wait(timeout=5)
+        return importer.sync_import(row["id"]).playlistId
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        ids = list(pool.map(sync, range(4)))
+    assert set(ids) == set(fake.playlists) == {"pl1"}
+    assert probes == ["vid00000001"]
+    assert fake.entries("pl1") == ["song"]
+
+
+def test_recreated_import_preserves_exclusions_on_every_pull(monkeypatch):
+    from zayfetch import labels
+
+    fake, state, created = _import_with(monkeypatch, [_track("vid00000001", "A", "X")],
+                                        {"vid00000001": "old", "vid00000002": "new"})
+    fake.delete(created.playlistId)
+    monkeypatch.setattr(labels, "excluded", lambda label: {"old"} if label == created.playlistId else set())
+    state["tracks"].append(_track("vid00000002", "B", "Y"))
+    current = importer.pull_import(created.id)
+    assert fake.entries(current.playlistId) == ["new"]
+    assert current.playlistId != created.playlistId
+    importer.pull_import(created.id)
+    assert fake.entries(current.playlistId) == ["new"]

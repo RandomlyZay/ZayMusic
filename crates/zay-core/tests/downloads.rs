@@ -416,3 +416,26 @@ fn cancellation_interrupts_a_stalled_desktop_request() {
     drop(core);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn recover_catalog_after_restore_without_all_audio_files() {
+    let (core, dir) = fixture();
+    let temp = dir.join("fixture");
+    for id in ["present", "missing"] {
+        std::fs::write(&temp, b"fixture audio").unwrap();
+        core.register_download(json!({"id":id}).to_string(), temp.to_string_lossy().into())
+            .unwrap();
+    }
+    let local = core
+        .media_url(json!({"id":"missing"}).to_string(), false)
+        .unwrap();
+    let file = url::Url::parse(&local).unwrap().to_file_path().unwrap();
+    assert!(file.starts_with(dir.join("audio")));
+    std::fs::remove_file(file).unwrap();
+    core.recover_downloads("[]".into()).unwrap();
+    assert_eq!(record(&core, "present")["state"], "ready");
+    assert_eq!(record(&core, "missing")["state"], "failed");
+    assert_eq!(plan(&core, "missing")["ready"], false);
+    drop(core);
+    std::fs::remove_dir_all(dir).unwrap();
+}

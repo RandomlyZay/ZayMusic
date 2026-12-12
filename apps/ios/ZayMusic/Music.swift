@@ -25,9 +25,8 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     /// The collection the queue was started from; empty for search results and shelves.
     @Published var playContext: [String: Any] = [:]
     @Published var storageBytes: UInt64 = 0
-    enum AcquisitionState { case adding, queued }
-    @Published private var acquisitions: [String: AcquisitionState] = [:]
-    private weak var acquisitionCore: NativeCore?
+    let librarySync = LibrarySync()
+    @Published var failedSelection: [String: Any]?
     let changes = PassthroughSubject<CatalogChange, Never>()
     let toasts: Toasts
     let downloadStates = DownloadStates()
@@ -39,6 +38,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     var timeObserver: Any?
     private var playbackStatusObserver: NSKeyValueObservation?
     var playbackEpoch: UInt64 = 0
+    private var storageRead: Task<Void, Never>?
     var downloadObserver: NSObjectProtocol?
     var player = AVQueuePlayer()
     var core: NativeCore?
@@ -46,6 +46,8 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     var resumeAfterInterruption = false
     var observer: NSObjectProtocol?
     var managedItems: Set<ObjectIdentifier> = []
+    private var activeItemID: ObjectIdentifier?
+    private var retryOnline = false
     var itemObservers: [ObjectIdentifier: NSKeyValueObservation] = [:]
     /// The saved position to restore once the rebuilt current item is ready.
     var pendingResume: (item: ObjectIdentifier, position: Double)?
@@ -79,6 +81,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             Task { @MainActor in self?.itemFailed(notification.object as? AVPlayerItem, error: error) }
         })
         observeCore()
+        librarySync.attach(to: self)
         downloadsChanged()
     }
     private func observePlaybackClock() {
@@ -246,6 +249,24 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             self.nowPlaying()
         }
     }
+    /// A search hit starts its own radio seed and leaves the listener's explicit queue intact.
+    func playSearchResult(_ song: [String: Any]) {
+        guard let core else { reportPlaybackFailure("Couldn’t open your music."); return }
+        do {
+            applyModes(decodeJSON(try core.playSearch(songJson: encodeJSON(song))))
+            rebuild()
+        } catch {
+            if playing { pause() }
+            failedSelection = song
+            playbackError = "Couldn’t start this song."
+        }
+    }
+
+    func retryPlayback() {
+        if let song = failedSelection { playSearchResult(song) }
+        else { rebuild(forceRemote: retryOnline) }
+    }
+
     /// A row supplies its own section and collection so the queue never depends on the visible tab.
     func playRows(_ rows: [[String: Any]], sections: [Range<Int>], at index: Int, context: [String: Any]) {
         guard let selection = playbackContext(rows, sections: sections, selected: index), let core else { return }
@@ -274,10 +295,11 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         Task {
             do {
                 let snapshot = decodeJSON(try await Task.detached { try core.playCollection(songsJson: songsJson, contextJson: contextJson) }.value)
+                guard self.core === core else { return }
                 self.applyModes(snapshot)
                 self.changes.send(.recentContexts)
-                self.rebuild(start: true)
-            } catch { self.reportPlaybackFailure("Could not start playback.") }
+                self.rebuild(start: self.wantsPlayback)
+            } catch { if self.core === core { self.reportPlaybackFailure("Could not start playback.") } }
         }
     }
     /// Plays a Home shortcut without opening it; the core loads the collection's songs.
@@ -289,10 +311,15 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         Task {
             do {
                 let snapshot = decodeJSON(try await Task.detached { try core.playContext(contextJson: contextJson) }.value)
+                guard self.core === core else { return }
                 self.applyModes(snapshot)
                 self.changes.send(.recentContexts)
-                self.rebuild(start: true)
-            } catch { self.wantsPlayback = false; self.reportPlaybackFailure("Could not play \(rowTitle(item)). Check the connection and retry.") }
+                self.rebuild(start: self.wantsPlayback)
+            } catch {
+                guard self.core === core else { return }
+                self.wantsPlayback = self.playing
+                self.reportPlaybackFailure("Could not play \(rowTitle(item)). Check the connection and retry.")
+            }
         }
     }
     func requestRadio() {
@@ -317,6 +344,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             try core.setAutoplay(enabled: enabled)
             autoplay = enabled
             if enabled { requestRadio() }
+            else { refreshUpcoming() }
         } catch { toasts.show("Autoplay could not be updated.", style: .error) }
     }
     func topUpUpcoming() {
@@ -324,9 +352,9 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         let snapshot = decodeJSON((try? core.queueCommand(command: "{}")) ?? "{}")
         let existing = max(0, player.items().count - 1)
         for next in (snapshot["upcoming"] as? [[String: Any]] ?? []).prefix(2).dropFirst(existing) {
-            if let text = try? core.mediaUrl(songJson: encodeJSON(next), download: false), let url = URL(string: text) {
-                player.insert(makeItem(url), after: player.items().last)
-            }
+            guard let text = try? core.mediaUrl(songJson: encodeJSON(next), download: false),
+                  let url = URL(string: text) else { break }
+            player.insert(makeItem(url), after: player.items().last)
         }
         Task.detached { try? core.warmUpcoming() }
     }
@@ -353,9 +381,9 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         forgetItems(except: currentItem)
         let snapshot = decodeJSON((try? core.queueCommand(command: "{}")) ?? "{}")
         for next in (snapshot["upcoming"] as? [[String: Any]] ?? []).prefix(2) {
-            if let text = try? core.mediaUrl(songJson: encodeJSON(next), download: false), let url = URL(string: text) {
-                player.insert(makeItem(url), after: player.items().last)
-            }
+            guard let text = try? core.mediaUrl(songJson: encodeJSON(next), download: false),
+                  let url = URL(string: text) else { break }
+            player.insert(makeItem(url), after: player.items().last)
         }
         Task.detached { try? core.warmUpcoming() }
     }
@@ -377,6 +405,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         let key = kept.map { ObjectIdentifier($0) }
         for (id, observation) in itemObservers where id != key { observation.invalidate(); itemObservers[id] = nil }
         managedItems = key.map { Set([$0]) } ?? []
+        activeItemID = key
         if pendingResume?.item != key { pendingResume = nil }
     }
     func itemReady(_ item: AVPlayerItem) {
@@ -388,19 +417,35 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     /// rebuilt when the queue reaches them.
     func itemFailed(_ item: AVPlayerItem?, error: Error?) {
         guard let item, managedItems.contains(ObjectIdentifier(item)) else { return }
-        guard player.currentItem === item else {
-            player.remove(item)
-            managedItems.remove(ObjectIdentifier(item)); itemObservers.removeValue(forKey: ObjectIdentifier(item))?.invalidate()
+        // AVQueuePlayer may have advanced past a failed current item by the time
+        // its observer reaches the main actor. This still belongs to the visible song.
+        guard player.currentItem === item || activeItemID == ObjectIdentifier(item) else {
+            // Dropping a later item too prevents it from playing ahead of the lock screen and queue.
+            let items = player.items()
+            if let index = items.firstIndex(of: item) {
+                for queued in items[index...] {
+                    player.remove(queued)
+                    managedItems.remove(ObjectIdentifier(queued))
+                    itemObservers.removeValue(forKey: ObjectIdentifier(queued))?.invalidate()
+                }
+            }
             return
         }
         let local = (item.asset as? AVURLAsset)?.url.isFileURL ?? false
         let preview = (currentSong["id"] as? String)?.hasPrefix("yt:") == true
         player.pause()
         playing = false; wantsPlayback = false; resumeAfterRadio = false
+        retryOnline = local
+        failedSelection = nil
+        forgetItems()
+        player.removeAllItems()
         playbackError = playbackFailureMessage(error, preview: preview, local: local)
+        UIAccessibility.post(notification: .announcement, argument: playbackError)
         updatePlaybackStatus()
     }
-    func rebuild(start: Bool = true) {
+    func rebuild(start: Bool = true, forceRemote: Bool = false) {
+        failedSelection = nil
+        retryOnline = false
         wantsPlayback = start
         resumeAfterRadio = false
         playbackError = ""
@@ -415,9 +460,10 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         let snapshot = command([:])
         guard let song = snapshot["current"] as? [String: Any] else { playing = false; wantsPlayback = false; setCurrent(nil); updatePlaybackStatus(); return }
         do {
-            let url = try core.mediaUrl(songJson: encodeJSON(song), download: false)
+            let url = try core.mediaUrl(songJson: encodeJSON(song), download: forceRemote)
             guard let url = URL(string: url) else { throw CocoaError(.fileReadInvalidFileName) }
             let item = makeItem(url)
+            activeItemID = ObjectIdentifier(item)
             player.insert(item, after: nil)
             setCurrent(song)
             // Launch, recovery and rebuilt queues continue from the core's saved position.
@@ -429,7 +475,9 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             // Prime the actual next queue item so AVFoundation can transition while suspended.
             let upcoming = snapshot["upcoming"] as? [[String: Any]] ?? []
             for next in upcoming.prefix(2) {
-                if let nextURL = URL(string: try core.mediaUrl(songJson: encodeJSON(next), download: false)) { player.insert(makeItem(nextURL), after: player.items().last) }
+                guard let text = try? core.mediaUrl(songJson: encodeJSON(next), download: false),
+                      let nextURL = URL(string: text) else { break }
+                player.insert(makeItem(nextURL), after: player.items().last)
             }
             player.volume = (snapshot["gain"] as? NSNumber)?.floatValue ?? 1
             Task.detached { try? core.warmUpcoming() }
@@ -437,7 +485,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         } catch {
             playing = false; wantsPlayback = false
             if player.currentItem == nil { setCurrent(song) }
-            playbackError = (song["id"] as? String)?.hasPrefix("yt:") == true ? "This preview can't be played right now." : "This song can't be played right now. Check the connection and retry."
+            playbackError = (song["id"] as? String)?.hasPrefix("yt:") == true ? "Couldn’t play this version." : "This song can't be played right now. Check the connection and retry."
             updatePlaybackStatus()
         }
     }
@@ -454,18 +502,17 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         // A dropped preload leaves AVFoundation without a next item; rebuild from the core.
         if player.currentItem == nil { rebuild(start: wantsPlayback); return }
         let snapshot = command([:])
+        activeItemID = player.currentItem.map(ObjectIdentifier.init)
         if let song = snapshot["current"] as? [String: Any] { setCurrent(song) }
         player.volume = (snapshot["gain"] as? NSNumber)?.floatValue ?? 1
-        if let core, let upcoming = snapshot["upcoming"] as? [[String: Any]], upcoming.count > 1,
-           let text = try? core.mediaUrl(songJson: encodeJSON(upcoming[1]), download: false), let url = URL(string: text) {
-            player.insert(makeItem(url), after: player.items().last)
-        }
+        topUpUpcoming()
         updatePlaybackStatus()
         requestRadio()
     }
     func resume() {
-        if player.currentItem == nil || player.currentItem?.status == .failed { rebuild(); return }
+        if player.currentItem == nil || player.currentItem?.status == .failed { retryPlayback(); return }
         try? AVAudioSession.sharedInstance().setActive(true)
+        failedSelection = nil
         playbackError = ""
         playing = true
         wantsPlayback = true
@@ -521,6 +568,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     }
     /// Re-reads failed server jobs, so the badge never waits for Jobs to open.
     func checkServerAttention() async {
+        syncLibrary()
         guard let core else { return }
         _ = try? await Task.detached { try core.attentionSummary(refresh: true) }.value
         refreshAttention()
@@ -539,63 +587,12 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
     func reportPlaybackFailure(_ message: String) {
-        playbackError = message
         toasts.show(message, style: .error)
-    }
-
-    func acquisitionState(for song: [String: Any]) -> AcquisitionState? {
-        guard acquisitionCore === core, let id = song["id"] as? String else { return nil }
-        return acquisitions[id]
-    }
-
-    /// Sends YouTube previews to the server. Each song keeps its own state, so nothing is asked for twice.
-    func acquire(_ rows: [[String: Any]]) {
-        guard let core else {
-            toasts.show("Cannot open local catalog.", style: .error)
-            return
-        }
-        if acquisitionCore !== core {
-            acquisitionCore = core
-            acquisitions = [:]
-        }
-        let previews = rows.filter { isSongRow($0) && ($0["id"] as? String ?? "").hasPrefix("yt:") }
-        guard !previews.isEmpty else {
-            toasts.show("Already on your server", style: .info)
-            return
-        }
-        let songs = previews.compactMap { row -> (id: String, json: String)? in
-            guard let id = row["id"] as? String, acquisitions[id] == nil else { return nil }
-            acquisitions[id] = .adding
-            return (id, encodeJSON(row))
-        }
-        guard !songs.isEmpty else { return }
-        Task {
-            var failed = 0
-            for song in songs {
-                let sent = await Task.detached { (try? core.acquireSong(songJson: song.json)) != nil }.value
-                guard self.core === core else { return }
-                acquisitions[song.id] = sent ? .queued : nil
-                if !sent { failed += 1 }
-            }
-            let count = songs.count == 1 ? "" : "\(songs.count) songs "
-            if failed == 0 { toasts.show(count.isEmpty ? "Adding to your server" : "Adding \(count)to your server", style: .info) }
-            else if songs.count == 1 { toasts.show("Could not add song to your server.", style: .error) }
-            else { toasts.show("\(failed) of \(songs.count) songs could not be added. Try again.", style: .error) }
-            changes.send(.management)
-        }
     }
 
     func action(_ op: String, _ row: [String: Any]) {
         let id = row["id"] as? String ?? ""
         switch op {
-        case "download":
-            if isLibrarySong(row) { downloadSongs([row]) }
-        case "cancelDownload":
-            cancelDownload(row)
-        case "removeDownload":
-            removeDownload(row)
-        case "acquire":
-            acquire([row])
         case "playNext", "playLast":
             guard isSongRow(row), !id.isEmpty else { return }
             enqueue([row], last: op == "playLast")
@@ -611,6 +608,9 @@ extension Music {
         let envelope = encodeJSON(command)
         do {
             _ = try await Task.detached { try core.managementCommand(command: envelope) }.value
+            // Starting or cancelling a code does not change playlist access. The core
+            // notifies observers once authorization actually completes.
+            if let op = command["op"] as? String, op == "oauthStart" || op == "oauthCancel" { return true }
             changes.send(.management)
             Task { await checkServerAttention() }
             return true
@@ -628,6 +628,7 @@ extension Music {
         let envelope = encodeJSON(command)
         do {
             let result = decodeJSON(try await Task.detached { try core.libraryCommand(command: envelope) }.value)
+            guard self.core === core else { return false }
             if let id = item["id"] as? String, kind == "songs" {
                 switch op {
                 // The core already removed the song from both queue lanes; restart only if it was playing.
@@ -660,7 +661,7 @@ extension Music {
             switch op {
             case "deleteSong": toasts.show("Song could not be deleted. Check the connection and retry.", style: .error)
             case "editTags": toasts.show("Tags could not be saved. Check the connection and retry.", style: .error)
-            case "acquireAlbum": toasts.show("Could not add album to your server.", style: .error)
+            case "acquireAlbum": toasts.show("Could not save this album.", style: .error)
             default: toasts.show("Library could not be updated. Check the connection and retry.", style: .error)
             }
             return false
@@ -677,7 +678,7 @@ extension Music {
         case ("acquireAlbum", _):
             let queued = result["queued"] as? Int ?? 0
             let failed = result["failed"] as? Int ?? 0
-            return failed > 0 ? "\(queued) songs queued, \(failed) failed. Open Jobs to retry." : "Adding to your server"
+            return failed > 0 ? "\(queued) songs queued, \(failed) failed. Open Jobs to retry." : "Saving this album…"
         case ("deleteSong", _): return "Deleted from server"
         case ("editTags", _): return "Tags updated"
         default: return "Library updated"
@@ -696,26 +697,27 @@ extension Music {
         let envelope = encodeJSON(command)
         do {
             let value = decodeJSON(try await Task.detached { try core.playlistCommand(command: envelope) }.value)
+            guard self.core === core else { return nil }
             let id = (value["playlist"] as? [String: Any])?["id"] as? String ?? command["id"] as? String ?? ""
             changes.send(.playlists(id: id, deleted: command["op"] as? String == "delete"))
             if let warning = value["warning"] as? String, !warning.isEmpty {
                 toasts.show(warning, style: .error)
             } else if (value["queued"] as? Int ?? 0) > 0 {
                 changes.send(.management)
-                toasts.show("Queued for download and playlist.", style: .info)
+                toasts.show("Saving to your labels…", style: .info)
             } else {
                 let message: String
                 switch command["op"] as? String {
-                case "create": message = "Playlist created"
-                case "delete": message = "Playlist deleted"
-                case "add": message = "Added to playlist"
-                default: message = "Playlist updated"
+                case "create": message = "Label created"
+                case "delete": message = "Label deleted"
+                case "add": message = "Label added"
+                default: message = "Label updated"
                 }
                 toasts.show(message, style: .success)
             }
             return value
         } catch {
-            toasts.show("Playlist could not be updated. Refresh and try again.", style: .error)
+            toasts.show("Label could not be updated. Refresh and try again.", style: .error)
             return nil
         }
     }
@@ -723,93 +725,19 @@ extension Music {
     func downloadsChanged() {
         downloadStates.refresh(core)
         changes.send(.downloads)
-        guard let core else { return }
-        Task {
-            let text = await Task.detached { try? core.storageStats() }.value
-            guard self.core === core else { return }
+        guard let core, storageRead == nil else { return }
+        // Avoid parsing the entire download catalog on every network progress tick.
+        storageRead = Task {
+            defer {
+                storageRead = nil
+                if self.core !== core { downloadsChanged() }
+            }
+            try? await Task.sleep(for: .seconds(2))
+            let text = await Task.detached(priority: .utility) { try? core.storageStats() }.value
+            guard !Task.isCancelled, self.core === core else { return }
             let bytes = decodeJSON(text ?? "{}")["readyBytes"] as? UInt64 ?? 0
             if bytes != storageBytes { storageBytes = bytes }
         }
     }
 
-    func downloadSongs(_ songs: [[String: Any]]) {
-        guard !songs.isEmpty else { return }
-        Task { await enqueueDownloads(songs) }
-    }
-
-    /// Saves a single download back into the catalog, used by Retry and by Undo.
-    func retryDownload(_ song: [String: Any]) {
-        guard isLibrarySong(song) else { return }
-        downloadSongs([song])
-    }
-
-    func cancelDownload(_ song: [String: Any]) {
-        guard let id = song["id"] as? String, !id.isEmpty else { return }
-        guard let downloads else { toasts.show("Downloads are unavailable.", style: .error); return }
-        Task {
-            do {
-                try await downloads.cancel(id)
-                toasts.show("Download cancelled", style: .info)
-            } catch { toasts.show("Couldn't cancel this download. Try again.", style: .error) }
-        }
-    }
-
-    /// Removing a single song offers Undo, which downloads it again.
-    func removeDownload(_ song: [String: Any]) {
-        guard let id = song["id"] as? String, !id.isEmpty else { return }
-        guard let downloads else { toasts.show("Downloads are unavailable.", style: .error); return }
-        Task {
-            do {
-                try await downloads.remove(id)
-                toasts.show("Download removed", style: .success) {
-                    self.downloadSongs([song])
-                }
-            } catch { toasts.show("Couldn't remove this download. Try again.", style: .error) }
-        }
-    }
-
-    func downloadCollection(_ kind: String, row: [String: Any]) {
-        guard let id = row["id"] as? String, !id.isEmpty else { return }
-        Task {
-            do {
-                let songs = downloadableRows(try await collectionSongs(kind, id: id))
-                if songs.isEmpty { toasts.show("Nothing to download.", style: .info) }
-                else { await enqueueDownloads(songs) }
-            } catch { toasts.show("Could not download this collection.", style: .error) }
-        }
-    }
-
-    private func enqueueDownloads(_ songs: [[String: Any]]) async {
-        guard let downloads else {
-            toasts.show("Downloads are unavailable.", style: .error)
-            return
-        }
-        // A playlist can list the same song more than once. One offline copy is enough.
-        var seen: Set<String> = []
-        let unique = songs.filter { song in
-            guard let id = song["id"] as? String else { return false }
-            return seen.insert(id).inserted
-        }
-        guard !unique.isEmpty else { return }
-        let result = await downloads.enqueueMany(unique)
-        if result.failed > 0 {
-            let message = result.started == 0 ? "Could not start downloading." : "\(result.started) started, \(result.failed) could not download."
-            toasts.show(message, style: .error)
-        } else if result.started > 0 {
-            toasts.show("Downloading \(result.started) song\(result.started == 1 ? "" : "s")", style: .info)
-        } else {
-            toasts.show("Already downloaded or in progress.", style: .info)
-        }
-    }
-
-    func removeAllDownloads() {
-        guard let downloads else { toasts.show("Downloads are unavailable.", style: .error); return }
-        let freed = storageBytes
-        Task {
-            do {
-                try await downloads.removeAll()
-                toasts.show(freed > 0 ? "All downloads removed. \(ByteCountFormatter.string(fromByteCount: Int64(freed), countStyle: .file)) freed." : "All downloads removed.", style: .success)
-            } catch { toasts.show("Couldn't remove all downloads. Try again.", style: .error) }
-        }
-    }
 }

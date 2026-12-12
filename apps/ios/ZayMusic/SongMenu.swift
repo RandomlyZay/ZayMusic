@@ -45,17 +45,9 @@ struct SongMenu: View {
 
     private var libraryActions: some View {
         Group {
-            if !preview { SongLikeButton(song: song, context: context) }
+            SongLikeButton(song: song, context: context)
             Button { presenter.present(.playlist(PlaylistSelection(song: song)), from: host) } label: {
-                Label("Add to playlist", systemImage: "text.badge.plus")
-            }
-            if preview {
-                Button { music.action("acquire", song) } label: {
-                    Label("Add to server", systemImage: "plus.circle")
-                }
-                .disabled(music.acquisitionState(for: song) != nil)
-            } else {
-                DownloadSongActions(song: song)
+                Label("Choose labels", systemImage: "plus.circle")
             }
         }
     }
@@ -80,55 +72,35 @@ struct SongMenu: View {
     }
 
     private var editMenu: some View {
-        Menu {
-            Button { presenter.present(.tags(song), from: host) } label: {
-                Label("Edit tags", systemImage: "tag")
-            }
-            Button(role: .destructive) { presenter.confirm(.deleteSong(song), from: host) } label: {
-                Label("Delete from server", systemImage: "trash")
-            }
-        } label: {
-            Label("Edit", systemImage: "pencil")
+        Button { presenter.present(.tags(song), from: host) } label: {
+            Label("Edit tags", systemImage: "tag")
         }
     }
 }
 
 struct SongLikeButton: View {
     @EnvironmentObject private var music: Music
+    @EnvironmentObject private var presenter: Presenter
+    @Environment(\.presentationHost) private var host
     let song: [String: Any]
     let context: SongMenu.Context
 
     var body: some View {
         let liked = present(song["starred"]) || context.page == "Liked Songs"
-        Button { Task { await music.library(liked ? "unsave" : "save", item: song, kind: "songs") } } label: {
+        Button { music.toggleSongLike(song, liked: liked, presenter: presenter, host: host) } label: {
             Label(liked ? "Unlike" : "Like", systemImage: liked ? "heart.slash" : "heart")
         }
     }
 }
 
-private struct DownloadSongActions: View {
-    @EnvironmentObject private var music: Music
-    @EnvironmentObject private var downloads: DownloadStates
-    let song: [String: Any]
-
-    var body: some View {
-        let mark = downloads.mark(song)
-        if mark?.active == true {
-            Button { music.action("cancelDownload", song) } label: {
-                Label("Cancel download", systemImage: "xmark.circle")
-            }
+extension Music {
+    /// A library recording already has a home. For a new recording, accept
+    /// a label first. Cancelling the picker never leaves an orphan Like.
+    func toggleSongLike(_ song: [String: Any], liked: Bool, presenter: Presenter, host: PresentationHost) {
+        if isLibrarySong(song) {
+            Task { await library(liked ? "unsave" : "save", item: song, kind: "songs") }
         } else {
-            if mark?.ready != true {
-                let retry = mark?.failed == true || mark?.state == "cancelled"
-                Button { music.action("download", song) } label: {
-                    Label(retry ? "Retry download" : "Download", systemImage: retry ? "arrow.clockwise" : "arrow.down.circle")
-                }
-            }
-            if mark != nil {
-                Button(role: .destructive) { music.action("removeDownload", song) } label: {
-                    Label("Remove download", systemImage: "trash")
-                }
-            }
+            presenter.present(.playlist(PlaylistSelection(song: song, likeAfterFiling: true)), from: host)
         }
     }
 }

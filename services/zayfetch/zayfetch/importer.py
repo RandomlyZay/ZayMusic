@@ -10,9 +10,7 @@ Navidrome playlist:
 - a reconciler adds tracks to the playlist as downloads land, in YTM order.
 
 One-way and additive by design: ZayMusic never writes back to YouTube Music,
-and a sync or pull only ever *adds* songs to the local playlist. Songs added
-locally stay, the playlist keeps its id, and a YTM song missing locally (even
-one removed on purpose) is added back on the next pull.
+and a sync only adds missing songs, respecting explicit label removals.
 """
 
 from __future__ import annotations
@@ -22,6 +20,9 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
+import threading
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -45,6 +46,10 @@ _BROWSER_UA = "ZayMusic/0.1 (+https://github.com/zaymusic)"
 
 class ImportError_(RuntimeError):
     """Import could not be started/completed; message is user-facing."""
+
+
+class _NotFound(ImportError_):
+    """An explicit Subsonic missing-resource response, never a transport failure."""
 
 
 # ---------------------------------------------------------------------------
@@ -80,7 +85,8 @@ def _unwrap(response: httpx.Response) -> dict:
     body = response.json().get("subsonic-response", {})
     if body.get("status") != "ok":
         error = body.get("error", {})
-        raise ImportError_(error.get("message") or "Navidrome request failed")
+        failure = _NotFound if str(error.get("code")) == "70" else ImportError_
+        raise failure(error.get("message") or "Navidrome request failed")
     return body
 
 
@@ -105,7 +111,19 @@ def navidrome_search_songs(query: str, count: int = 20) -> list[dict]:
     return [s for s in songs if isinstance(s, dict)]
 
 
-def navidrome_create_playlist(name: str, song_ids: list[str]) -> str | None:
+def navidrome_create_playlist(name: str, song_ids: list[str], *, import_id: str = "") -> str | None:
+    if import_id:
+        # A lost POST response is ambiguous. A unique, temporary name lets
+        # a retry recover that exact label without touching a namesake.
+        name = f"ZayMusic import {import_id}"
+        playlists = _navidrome_get("getPlaylists")["playlists"].get("playlist") or []
+        if isinstance(playlists, dict):
+            playlists = [playlists]
+        matches = [p["id"] for p in playlists if p["name"] == name]
+        if len(matches) > 1:
+            raise ImportError_("Could not identify the imported label.")
+        if matches:
+            return matches[0]
     body = _navidrome_post("createPlaylist", data={"name": name, "songId": song_ids})
     return (body.get("playlist") or {}).get("id")
 
@@ -115,23 +133,27 @@ def navidrome_replace_playlist_songs(playlist_id: str, song_ids: list[str]) -> N
     _navidrome_post("createPlaylist", data={"playlistId": playlist_id, "songId": song_ids})
 
 
-def navidrome_delete_playlist(playlist_id: str) -> None:
-    try:
-        _navidrome_post("deletePlaylist", data={"id": playlist_id})
-    except (ImportError_, httpx.HTTPError) as exc:
-        log.info("could not delete playlist %s: %s", playlist_id, exc)
-
-
 def navidrome_playlist_song_ids(playlist_id: str) -> list[str] | None:
     """Ordered song ids, or None when the playlist no longer exists."""
     try:
         body = _navidrome_get("getPlaylist", id=playlist_id)
-    except (ImportError_, httpx.HTTPError):
+    except _NotFound:
         return None
-    entries = (body.get("playlist") or {}).get("entry") or []
+    playlist = body.get("playlist") or {}
+    entries = playlist.get("entry") or []
     if isinstance(entries, dict):
         entries = [entries]
-    return [e.get("id") for e in entries if isinstance(e, dict) and e.get("id")]
+    ids = [e["id"] for e in entries if isinstance(e, dict) and e.get("id")]
+    if (playlist.get("id") != playlist_id or len(ids) != len(entries)
+            or str(playlist.get("songCount")) != str(len(ids))):
+        # A partial read must never become the basis of a replace-all write.
+        raise ImportError_("Label contents are incomplete. Try again.")
+    provisional = re.fullmatch(r"ZayMusic import ([a-f0-9]{12})", playlist.get("name") or "")
+    if provisional:
+        record = store.get_import(provisional[1])
+        if record and record["playlistId"] == playlist_id:
+            _navidrome_post("updatePlaylist", data={"playlistId": playlist_id, "name": record["name"]})
+    return ids
 
 
 # ---------------------------------------------------------------------------
@@ -163,12 +185,12 @@ def _album_name(track: dict) -> str:
 
 def list_library_playlists() -> list[YouTubePlaylist]:
     """The connected account's YT Music library playlists (newest first)."""
-    if not downloader.cookies_file():
+    if not (downloader.cookies_file() or discovery.oauth_connected()):
         raise ImportError_(_COOKIES_REQUIRED_MESSAGE)
     try:
         raw = discovery.ytmusic_call("get_library_playlists", limit=None) or []
     except Exception as exc:  # noqa: BLE001 - surface an actionable message
-        log.warning("could not list YT Music playlists: %s", exc)
+        log.warning("could not list YT Music playlists: %s", type(exc).__name__)
         raise ImportError_("Could not read your YouTube Music playlists. Reconnect the account in Settings.") from exc
     out: list[YouTubePlaylist] = []
     for p in raw:
@@ -199,13 +221,13 @@ def _to_int(value: object) -> int:
 
 def get_playlist_tracks(playlist_id: str) -> tuple[str, list[ImportTrack]]:
     """Title + ordered tracks for one YT Music playlist."""
-    if not downloader.cookies_file():
+    if not (downloader.cookies_file() or discovery.oauth_connected()):
         raise ImportError_(_COOKIES_REQUIRED_MESSAGE)
     try:
         # ytmusicapi stops at 100 tracks by default; limit=None reads them all.
         info = discovery.ytmusic_call("get_playlist", playlist_id, limit=None) or {}
     except Exception as exc:  # noqa: BLE001
-        log.warning("could not read YT Music playlist %s: %s", playlist_id, exc)
+        log.warning("could not read YT Music playlist: %s", type(exc).__name__)
         raise ImportError_("Could not read that YouTube Music playlist.") from exc
     title = str(info.get("title") or "Imported from YouTube Music")
     tracks: list[ImportTrack] = []
@@ -359,124 +381,87 @@ def list_imports() -> list[PlaylistImport]:
     return [build_import_model(row) for row in store.list_imports()]
 
 
-def create_import(playlist_id: str) -> PlaylistImport:
-    """Mirror one YT Music playlist into the local library.
-
-    Re-importing the same YTM playlist reuses its existing local playlist
-    (and syncs) rather than creating a duplicate."""
-    if not downloader.cookies_file():
-        raise ImportError_(_COOKIES_REQUIRED_MESSAGE)
-    existing = store.get_import_by_ytm(playlist_id)
-    title, tracks = get_playlist_tracks(playlist_id)
-    if existing is not None:
-        _seed_items(existing["id"], tracks)
-        sync_import(existing["id"], recreate=True)
-        return build_import_model(store.get_import(existing["id"]) or existing)
-
-    nav_id: str | None = None
-    try:
-        nav_id = navidrome_create_playlist(title, [])
-    except (ImportError_, httpx.HTTPError) as exc:
-        log.info("could not create placeholder playlist %r yet: %s", title, exc)
-
-    row = store.create_import(ytm_playlist_id=playlist_id, name=title, navidrome_playlist_id=nav_id)
-    _seed_items(row["id"], tracks)
-    sync_import(row["id"])
-    return build_import_model(store.get_import(row["id"]) or row)
+# Serialize only one source's import, pull, reconcile and removal. In
+# particular, never hold the label/retention lock during network discovery.
+_IMPORT_LOCKS = tuple(threading.RLock() for _ in range(128))
 
 
-def _seed_items(import_id: str, tracks: list[ImportTrack]) -> None:
-    """Insert tracks not yet recorded and refresh every item's YTM position.
-
-    Failed items are retried: a pull is the explicit "try again"."""
-    known = {item["videoId"]: item for item in store.list_import_items(import_id)}
-    seen: set[str] = set()
-    for track in tracks:
-        if track.videoId in seen:
-            continue
-        seen.add(track.videoId)
-        item = known.get(track.videoId)
-        if item is not None:
-            fields: dict = {}
-            if item["position"] != track.position:
-                fields["position"] = track.position
-            if item["status"] == "failed":
-                fields.update(status="pending", job_id=None, error=None)
-            if fields:
-                store.set_import_item_by_video(import_id, track.videoId, **fields)
-            continue
-        store.add_import_item(
-            import_id,
-            video_id=track.videoId,
-            title=track.title,
-            artist=track.artist,
-            album=track.album,
-            duration_sec=track.durationSec,
-            position=track.position,
-        )
+def _source_lock(source: str):
+    return _IMPORT_LOCKS[hash(source) % len(_IMPORT_LOCKS)]
 
 
-def _queue_download(item: ImportItem) -> str | None:
-    """Queue (or reuse) a Premium-first acquisition job for one track."""
-    active = store.find_active_job(item.videoId)
-    if active is not None:
-        return active.id
-    overrides = Overrides(
-        title=item.title or None,
-        artist=item.artist or None,
-        album=item.album or None,
-    )
-    job = store.create_job(videoId=item.videoId, overrides=overrides)
-    return job.id
-
-
-def sync_import(import_id: str, *, recreate: bool = False) -> PlaylistImport:
-    """Resolve pending items against the library and queue missing downloads.
-
-    Items whose job is still queued/running are skipped: there is nothing to
-    look up until the download lands, and probing Navidrome for every track on
-    every tick would hammer it."""
+def _require_import(import_id: str) -> dict:
     row = store.get_import(import_id)
     if row is None:
         raise ImportError_("That import no longer exists")
+    return row
+
+
+def create_import(playlist_id: str) -> PlaylistImport:
+    """Reserve the local row before any remote creation, including retries."""
+    if not downloader.cookies_file() and not discovery.oauth_connected():
+        raise ImportError_(_COOKIES_REQUIRED_MESSAGE)
+    with _source_lock(playlist_id):
+        title, tracks = get_playlist_tracks(playlist_id)
+        existing = store.get_import_by_ytm(playlist_id)
+        row = existing or store.create_import(ytm_playlist_id=playlist_id, name=title)
+        _seed_items(row["id"], tracks)
+        return _sync_import(row["id"], recreate=existing is not None)
+
+
+def _seed_items(import_id: str, tracks: list[ImportTrack]) -> None:
+    """An explicit pull also retries failed items."""
+    store.seed_import_items(import_id, tracks)
+
+
+def sync_import(import_id: str, *, recreate: bool = False) -> PlaylistImport:
+    with _source_lock(_require_import(import_id)["ytmPlaylistId"]):
+        return _sync_import(import_id, recreate=recreate)
+
+
+def _sync_import(import_id: str, *, recreate: bool = False) -> PlaylistImport:
+    """Do network lookups before the transaction. Running or unchanged
+    downloads don't write SQLite or hold up other labels."""
+    row = _require_import(import_id)
+    updates, queued = {}, {}
     for item in build_import_model(row).items:
         if item.status in ("done", "skipped"):
             continue
         job = store.get_job(item.jobId) if item.jobId else None
         if item.status == "failed":
-            # Retrying from Downloads must also resume the playlist import.
-            # A shared job may have a different id, so adopt that work too.
             if job is None or job.status in ("failed", "cancelled"):
                 job = store.find_reusable_job(item.videoId, Overrides(title=item.title, artist=item.artist))
             if job is None:
                 continue
-            store.set_import_item_by_video(import_id, item.videoId, job_id=job.id)
         if job is not None and job.status in ("queued", "running"):
             if item.status != "downloading" or item.jobId != job.id:
-                store.set_import_item_by_video(import_id, item.videoId, status="downloading", job_id=job.id)
+                updates[item.videoId] = ("downloading", None, job.id, None)
             continue
         if job is not None and job.status in ("failed", "cancelled"):
-            store.set_import_item_by_video(import_id, item.videoId, status="failed",
-                                           error=job.error or "download failed")
+            updates[item.videoId] = ("failed", None, job.id, job.error or "download failed")
             continue
-        # No active job: either the download landed (job done) or we still need
-        # one. Check the library first so a landed track links in.
-        song_id = find_library_song(item)
+        song_id = (_indexed_result(job) if job else None) or find_library_song(item)
         if song_id:
-            store.set_import_item_by_video(import_id, item.videoId, status="done", song_id=song_id, error=None)
-            continue
-        if job is None:
-            job_id = _queue_download(item)
-            if job_id:
-                store.set_import_item_by_video(import_id, item.videoId, status="downloading", job_id=job_id, error=None)
-            else:
-                store.set_import_item_by_video(import_id, item.videoId, status="failed", error="could not queue download")
+            updates[item.videoId] = ("done", song_id, job.id if job else None, None)
+        elif job is None:
+            queued[item.videoId] = Overrides(title=item.title or None, artist=item.artist or None,
+                                              album=item.album or None)
+        elif item.status != "downloading" or item.jobId != job.id:
+            updates[item.videoId] = ("downloading", None, job.id, None)
+    store.apply_import_updates(import_id, updates, queued)
+    row = _require_import(import_id)
+    if row["syncPending"] or not row["playlistId"] or recreate:
+        from . import labels
+        if not row["syncPending"]:
+            store.update_import(import_id, sync_pending=True)
+        try:
+            with labels.LOCK:
+                _sync_playlist(import_id, recreate=recreate)
+        except (ImportError_, httpx.HTTPError, ValueError) as exc:
+            log.info("Label sync deferred (%s)", type(exc).__name__)
         else:
-            # Job finished but Navidrome has not indexed it yet; retry next tick.
-            store.set_import_item_by_video(import_id, item.videoId, status="downloading", job_id=job.id)
-    _sync_playlist(import_id, recreate=recreate)
-    row = store.get_import(import_id) or row
-    return build_import_model(row)
+            store.update_import(import_id, sync_pending=False)
+    return build_import_model(_require_import(import_id))
 
 
 def merge_missing(current: list[str], ordered: list[str]) -> list[str]:
@@ -514,23 +499,30 @@ def _sync_playlist(import_id: str, *, recreate: bool = False) -> None:
     if row is None:
         return
     items = store.list_import_items(import_id)
-    ordered = [str(i["songId"]) for i in items if i["status"] == "done" and i["songId"]]
+    from . import labels
     playlist_id = row.get("playlistId")
+    omitted = labels.excluded(playlist_id) if playlist_id else set()
+    excluded_sources = store.import_exclusions(row["ytmPlaylistId"]) if row.get("ytmPlaylistId") else set()
+    ordered = [str(i["songId"]) for i in items if i["status"] == "done"
+               and i["songId"] and i["songId"] not in omitted and i.get("videoId") not in excluded_sources]
 
     current = navidrome_playlist_song_ids(playlist_id) if playlist_id else None
-    try:
-        if current is None:
-            if playlist_id and not recreate:
-                return
-            new_id = navidrome_create_playlist(row["name"], ordered)
-            if new_id:
-                store.update_import(import_id, navidrome_playlist_id=new_id)
+    if current is None:
+        if playlist_id and not recreate:
             return
-        merged = merge_missing(current, ordered)
-        if merged != current:
-            navidrome_replace_playlist_songs(playlist_id, merged)
-    except (ImportError_, httpx.HTTPError) as exc:
-        log.info("could not write playlist %r: %s", row["name"], exc)
+        store.preserve_import_exclusions(row, omitted)
+        playlist_id = navidrome_create_playlist(row["name"], ordered, import_id=import_id)
+        if not playlist_id:
+            raise ImportError_("Could not confirm label creation.")
+        # Keep the id before renaming so a lost rename response cannot cause
+        # another create. The next read will retry only an unfinished rename.
+        store.update_import(import_id, navidrome_playlist_id=playlist_id)
+        current = navidrome_playlist_song_ids(playlist_id)
+        if current is None:
+            raise ImportError_("Created label is not available yet.")
+    merged = merge_missing(current, ordered)
+    if merged != current:
+        navidrome_replace_playlist_songs(playlist_id, merged)
 
 
 def reconcile_imports() -> None:
@@ -543,31 +535,41 @@ def reconcile_imports() -> None:
     for row in rows:
         try:
             model = build_import_model(row)
-            if model.total and model.done + model.failed >= model.total:
+            if not row.get("syncPending") and row.get("playlistId") and not model.pending:
                 continue
-            sync_import(row["id"])
+            lock = _source_lock(row["ytmPlaylistId"])
+            if lock.acquire(blocking=False):
+                try:
+                    _sync_import(row["id"])
+                finally:
+                    lock.release()
         except Exception as exc:  # noqa: BLE001 - a bad import must not kill the loop
             log.info("reconcile failed for import %s: %s", row.get("id"), exc)
 
 
 def pull_import(import_id: str) -> PlaylistImport:
     """Re-read the YTM playlist and add whatever the local copy is missing."""
-    row = store.get_import(import_id)
-    if row is None:
-        raise ImportError_("That import no longer exists")
-    _, tracks = get_playlist_tracks(row["ytmPlaylistId"])
-    _seed_items(import_id, tracks)
-    return sync_import(import_id, recreate=True)
+    source = _require_import(import_id)["ytmPlaylistId"]
+    with _source_lock(source):
+        _require_import(import_id)
+        _, tracks = get_playlist_tracks(source)
+        _seed_items(import_id, tracks)
+        return _sync_import(import_id, recreate=True)
 
 
 def remove_import(import_id: str) -> None:
-    """Forget an import and its local playlist (library files are untouched)."""
-    row = store.get_import(import_id)
-    if row is None:
-        raise ImportError_("That import no longer exists")
-    if row.get("playlistId"):
-        navidrome_delete_playlist(row["playlistId"])
-    store.delete_import(import_id)
+    """Retire a live label via the same verified path as an ordinary deletion."""
+    from . import labels
+    source = _require_import(import_id)["ytmPlaylistId"]
+    with _source_lock(source), labels.LOCK:
+        row = _require_import(import_id)
+        label = row.get("playlistId")
+        if label:
+            # The iPhone may already have deleted this label via /library/detach.
+            if navidrome_playlist_song_ids(label) is not None:
+                labels.detach({"op": "delete", "id": label}, labels.indexed_file)
+            store.preserve_import_exclusions(row, labels.excluded(label))
+        store.delete_import(import_id)
 
 
 # ---------------------------------------------------------------------------
@@ -579,10 +581,28 @@ def remove_import(import_id: str) -> None:
 JOB_TARGET_EXPIRY = timedelta(days=3)
 
 
+def _indexed_result(job: FetchJob) -> str | None:
+    """The downloaded path remains reliable when tagging changed the artist or title."""
+    if not job.result:
+        return None
+    if job.result.songId:
+        return job.result.songId
+    index = os.environ.get("NAVIDROME_INDEX")
+    if not index or not job.result.path:
+        return None
+    db = sqlite3.connect(Path(index).as_uri() + "?mode=ro", uri=True, timeout=3)
+    try:
+        found = db.execute("SELECT id FROM media_file WHERE path=? AND missing=0 LIMIT 2",
+                           (job.result.path,)).fetchall()
+        return found[0][0] if len(found) == 1 else None
+    finally:
+        db.close()
+
+
 def _job_song_id(job: FetchJob) -> str | None:
     """Navidrome song id for a finished download: the recorded id, or a lookup."""
-    if job.result and job.result.songId:
-        return job.result.songId
+    if linked := _indexed_result(job):
+        return linked
     overrides = job.overrides
     if not overrides or not overrides.title:
         return None

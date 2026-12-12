@@ -116,3 +116,54 @@ enum RecentSearchStore {
         defaults.set(searches.terms, forKey: key)
     }
 }
+
+/// Merge sources once per response. Keep provider order within each relevance tier.
+/// A close-duration library match wins over the same recording from search.
+func musicResults(_ input: [[String: Any]], query: String) -> (rows: [[String: Any]], sections: [[String: Any]]) {
+    typealias Row = [String: Any]
+    func normalized(_ value: Any?) -> String {
+        let text = (value as? String ?? "").folding(options: [.caseInsensitive, .diacriticInsensitive],
+                                                      locale: Locale(identifier: "en_US_POSIX"))
+        return text.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+    }
+    let term = normalized(query)
+    var saved: [String: [Double]] = [:]
+    var songs = [[Row]](repeating: [], count: 3)
+    var albums: [Row] = []
+    var artists: [Row] = []
+    for row in input {
+        switch row["browseKind"] as? String {
+        case "albums", "newAlbums": albums.append(row)
+        case "artists": artists.append(row)
+        default:
+            guard isSongRow(row) else { continue }
+            let title = normalized(row["title"])
+            let artist = normalized(row["artist"])
+            let key = artist + " " + title
+            let length = (row["duration"] as? NSNumber)?.doubleValue ?? 0
+            if isLibrarySong(row) {
+                saved[key, default: []].append(length)
+            } else if length > 0 && !artist.isEmpty && !title.isEmpty,
+                      saved[key]?.contains(where: { $0 > 0 && abs($0 - length) <= 2 }) == true {
+                continue
+            }
+            let exact = title == term || key == term || title + " " + artist == term
+            let prefix = title.hasPrefix(term) || key.hasPrefix(term)
+            songs[exact ? 0 : prefix ? 1 : 2].append(row)
+        }
+    }
+    var rows: [Row] = []
+    var sections: [Row] = []
+    func append(_ title: String, _ group: [Row]) {
+        guard !group.isEmpty else { return }
+        sections.append(["title": title, "start": rows.count, "count": group.count])
+        rows += group
+    }
+    let matches = songs.flatMap { $0 }
+    let split = albums.isEmpty && artists.isEmpty ? matches.count : min(matches.count, 5)
+    append("Songs", Array(matches.prefix(split)))
+    append("Albums", albums)
+    append("Artists", artists)
+    append("More songs", Array(matches.dropFirst(split)))
+    return (rows, sections)
+}

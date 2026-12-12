@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 struct PlaylistSelection: Identifiable {
     let id = UUID()
@@ -8,7 +7,12 @@ struct PlaylistSelection: Identifiable {
     let collection: [String: Any]?
     let kind: String?
 
-    init(song: [String: Any]) { self.init(songs: [song]) }
+    private(set) var likeAfterFiling = false
+
+    init(song: [String: Any], likeAfterFiling: Bool = false) {
+        self.init(songs: [song])
+        self.likeAfterFiling = likeAfterFiling
+    }
     init(songs: [[String: Any]]) { self.init(songs: songs, title: nil) }
     init(songs: [[String: Any]], title: String?) {
         self.songs = songs
@@ -34,16 +38,31 @@ struct PlaylistPickerSheet: View {
     @State private var query = ""
     @State private var playlistName = ""
     @State private var naming = false
-    @State private var removal: PlaylistChoice?
     let selection: PlaylistSelection
 
     var body: some View {
         NavigationStack {
             content
-                .navigationTitle("Add to playlist")
+                .navigationTitle("Choose labels")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: { dismiss() }) } }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { dismiss() }.disabled(model.saving)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        if model.saving { ProgressView().accessibilityLabel("Saving labels") }
+                        else {
+                            Button("Done") {
+                                Task {
+                                    if await model.commit(selection, music: music) { dismiss() }
+                                }
+                            }
+                            .disabled(!model.canCommit(selection))
+                        }
+                    }
+                }
         }
+        .interactiveDismissDisabled(model.saving)
         .presentationDetents([.medium, .large], selection: $detent)
         .toastOverlay()
         .environmentObject(model.toasts)
@@ -72,26 +91,15 @@ struct PlaylistPickerSheet: View {
                 scroll.scrollTo(id)
             }
         }
-        .alert("New playlist", isPresented: $naming) {
-            TextField("New playlist name", text: $playlistName)
+        .alert("New label", isPresented: $naming) {
+            TextField("New label name", text: $playlistName)
             Button("Create") {
                 query = ""
-                model.create(name: playlistName, music: music)
+                model.create(name: playlistName)
             }
                 .disabled(playlistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("Cancel", role: .cancel) {}
         }
-        .alert(removalTitle, isPresented: Binding(
-            get: { removal != nil }, set: { if !$0 { removal = nil } }
-        ), presenting: removal) { choice in
-            Button("Remove", role: .destructive) { model.edit(.remove, id: choice.id, music: music) }
-            Button("Cancel", role: .cancel) {}
-        }
-    }
-
-    private var removalTitle: String {
-        guard let removal else { return "Remove songs?" }
-        return "Remove \(playlistSongCount(removal.membership.selectionCount)) from \(removal.name)?"
     }
 
     private var visibleChoices: [PlaylistChoice] {
@@ -103,27 +111,26 @@ struct PlaylistPickerSheet: View {
         List {
             Section {
                 PlaylistSelectionHeader(selection: selection, count: model.songCount)
+                if selection.likeAfterFiling {
+                    Text("Choose a label to save this song and like it.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
             }
             Section {
-                NewPlaylistRow(creating: model.creating) {
+                NewPlaylistRow {
                     playlistName = ""
                     naming = true
                 }
-                .disabled(!model.canCreate)
+                .disabled(!model.canEdit)
             }
             PlaylistPickerStatus(phase: model.phase, hasPlaylists: !model.choices.isEmpty,
                                  hasMatches: !visibleChoices.isEmpty, songCount: model.songCount) {
                 Task { await model.load(selection, music: music) }
             }
             ForEach(visibleChoices) { choice in
-                AnyView(PlaylistChoiceRow(choice: choice, needsDownload: model.needsDownload,
-                                          disabled: !model.canEdit) {
-                    let edit = choice.membership.requestedEdit
-                    if edit == .remove && choice.membership.selectionCount > 1 {
-                        removal = choice
-                    } else {
-                        model.edit(edit, id: choice.id, music: music)
-                    }
+                AnyView(PlaylistChoiceRow(choice: choice, mark: model.mark(choice),
+                                          disabled: !model.canToggle(choice, selection: selection)) {
+                    model.toggle(choice)
                 })
                 .id(choice.id)
             }
@@ -140,7 +147,7 @@ private struct PlaylistPickerSearch<Content: View>: View {
     var body: some View {
         if enabled {
             content().searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
-                                 prompt: "Search playlists")
+                                 prompt: "Search labels")
         } else {
             content()
         }
@@ -184,7 +191,6 @@ private struct PlaylistSelectionHeader: View {
 }
 
 private struct NewPlaylistRow: View {
-    let creating: Bool
     let action: () -> Void
 
     var body: some View {
@@ -195,9 +201,8 @@ private struct NewPlaylistRow: View {
                     .frame(width: 44, height: 44)
                     .background(Theme.elevated, in: RoundedRectangle(cornerRadius: 4))
                     .accessibilityHidden(true)
-                Text("New playlist").fontWeight(.semibold)
+                Text("New label").fontWeight(.semibold)
                 Spacer()
-                if creating { ProgressView().accessibilityLabel("Creating playlist") }
             }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
@@ -216,7 +221,7 @@ private struct PlaylistPickerStatus: View {
     var body: some View {
         switch phase {
         case .loading:
-            ProgressView("Loading playlists…")
+            ProgressView("Loading labels…")
                 .frame(maxWidth: .infinity, minHeight: 44)
         case .offline:
             HStack {
@@ -229,7 +234,7 @@ private struct PlaylistPickerStatus: View {
             }
         case .failed(let message):
             ContentUnavailableView {
-                Label("Could not load playlists", systemImage: "exclamationmark.triangle")
+                Label("Could not load labels", systemImage: "exclamationmark.triangle")
             } description: {
                 Text(message)
             } actions: {
@@ -239,9 +244,9 @@ private struct PlaylistPickerStatus: View {
             if songCount == 0 {
                 Text("No songs to add").foregroundStyle(.secondary)
             } else if !hasPlaylists {
-                Text("No playlists yet").foregroundStyle(.secondary)
+                Text("No labels yet").foregroundStyle(.secondary)
             } else if !hasMatches {
-                Text("No matching playlists").foregroundStyle(.secondary)
+                Text("No matching labels").foregroundStyle(.secondary)
             }
         }
     }
@@ -249,25 +254,21 @@ private struct PlaylistPickerStatus: View {
 
 private struct PlaylistChoiceRow: View {
     let choice: PlaylistChoice
-    let needsDownload: Bool
+    let mark: PlaylistMembership.Mark
     let disabled: Bool
     let action: () -> Void
 
     private var membership: PlaylistMembership { choice.membership }
-    private var adding: Bool { membership.blocksEditing(needsDownload: needsDownload) }
+    private var adding: Bool { membership.awaitingDownload }
     private var count: String { playlistSongCount(membership.songCount) }
-    private var mark: (symbol: String, color: Color, description: String) {
-        switch membership.mark {
-        case .none: return ("circle", .secondary, "Not in playlist")
-        case .some: return ("minus.circle.fill", .secondary, "Some songs in playlist")
-        case .all: return ("checkmark.circle.fill", Theme.accent, "In playlist")
+    private var indicator: (symbol: String, color: Color, description: String) {
+        switch mark {
+        case .none: return ("circle", .secondary, "Not with this label")
+        case .some: return ("minus.circle.fill", .secondary, "Some songs with this label")
+        case .all: return ("checkmark.circle.fill", Theme.accent, "With this label")
         }
     }
-    private var pendingNote: String {
-        membership.selectionCount == 1
-            ? "Adding… You can remove it after it downloads."
-            : "Adding… You can remove these songs after they download."
-    }
+    private var pendingNote: String { "Saving…" }
 
     var body: some View {
         Button(action: action) {
@@ -279,9 +280,9 @@ private struct PlaylistChoiceRow: View {
                     if adding { Text(pendingNote).font(.footnote).foregroundStyle(.secondary) }
                 }
                 Spacer(minLength: 4)
-                Image(systemName: mark.symbol)
+                Image(systemName: indicator.symbol)
                     .font(.title2)
-                    .foregroundStyle(mark.color)
+                    .foregroundStyle(indicator.color)
                     .accessibilityHidden(true)
             }
             .frame(minHeight: 44)
@@ -290,10 +291,10 @@ private struct PlaylistChoiceRow: View {
         .buttonStyle(.plain)
         .disabled(disabled || adding)
         .accessibilityRepresentation {
-            Toggle(choice.name, isOn: Binding(get: { membership.mark == .all }, set: { _ in action() }))
+            Toggle(choice.name, isOn: Binding(get: { mark == .all }, set: { _ in action() }))
                 .disabled(disabled || adding)
                 .accessibilityIdentifier("playlist-choice-\(choice.id)")
-                .accessibilityValue(adding ? "\(count), \(pendingNote)" : "\(count), \(mark.description)")
+                .accessibilityValue(adding ? "\(count), \(pendingNote)" : "\(count), \(indicator.description)")
         }
     }
 }
@@ -326,7 +327,8 @@ private struct PlaylistChoice: Identifiable {
     @Published private(set) var phase: Phase = .loading
     @Published private(set) var choices: [PlaylistChoice] = []
     @Published private(set) var songCount: Int?
-    @Published private(set) var creating = false
+    @Published private(set) var saving = false
+    @Published private var draft = LabelDraft()
     @Published private(set) var createdID: String?
     let toasts = Toasts()
 
@@ -334,6 +336,9 @@ private struct PlaylistChoice: Identifiable {
     private var songs: [[String: Any]] = []
     private var resolvedPreviews: [String: String] = [:]
     private var sourceWasOffline = false
+    private weak var loadedCore: NativeCore?
+    private var removed: [String: [[String: Any]]] = [:]
+    private var movedToTrash = false
     private var loading = false
     private var revision = 0
 
@@ -343,17 +348,34 @@ private struct PlaylistChoice: Identifiable {
     private static var pending: [[String]: [String: Set<String>]] = [:]
     private static let recentKey = "playlistPickerRecentPlaylists"
 
-    var canEdit: Bool { phase == .ready && !songs.isEmpty }
-    var canCreate: Bool { canEdit && !creating }
+    var canEdit: Bool { phase == .ready && !songs.isEmpty && !saving }
     var hasPendingDownloads: Bool { choices.contains { $0.membership.awaitingDownload } }
-    var needsDownload: Bool { songs.contains { ($0["id"] as? String)?.hasPrefix("yt:") == true } }
+
+    func mark(_ choice: PlaylistChoice) -> PlaylistMembership.Mark {
+        draft.mark(for: choice.id, original: choice.membership.mark)
+    }
+
+    func canCommit(_ selection: PlaylistSelection) -> Bool {
+        guard canEdit else { return false }
+        if selection.likeAfterFiling { return choices.contains { mark($0) == .all } }
+        return !draft.isEmpty || !removed.isEmpty
+    }
+
+    func canToggle(_ choice: PlaylistChoice, selection: PlaylistSelection) -> Bool {
+        guard canEdit, !choice.membership.awaitingDownload, choice.artwork["readonly"] as? Bool != true else { return false }
+        // The bulk action is "Label all songs". Never unfile a whole album
+        // because the listener tapped an already-checked destination.
+        return (selection.collection == nil && songs.count == 1 && !selection.likeAfterFiling)
+            || choice.membership.mark != .all
+    }
 
     func load(_ selection: PlaylistSelection, music: Music) async {
-        guard !loading, !hasWrites else { return }
+        guard !loading, !saving else { return }
         guard let core = music.core else {
             phase = .failed("Check your server connection and try again.")
             return
         }
+        loadedCore = core
         loading = true
         phase = .loading
         defer { loading = false }
@@ -363,14 +385,14 @@ private struct PlaylistChoice: Identifiable {
         }
         do {
             let source = try await loadSongs(selection, music: music, core: core)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, music.core === core else { return }
             sourceSongs = Self.uniqueSongs(source.songs)
             songCount = sourceSongs.count
             songs = Self.applying(resolvedPreviews, to: sourceSongs)
             if choices.isEmpty {
                 let songIDs = Set(songs.compactMap { $0["id"] as? String })
                 let cached = await Task.detached { Self.cachedChoices(core: core, songIDs: songIDs) }.value
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, music.core === core else { return }
                 if !cached.isEmpty {
                     let pending = Self.pending[selectionKey] ?? [:]
                     choices = ordered(cached).compactMap { row in
@@ -380,121 +402,158 @@ private struct PlaylistChoice: Identifiable {
                 }
             }
             let read = try await readMembership(core: core)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, music.core === core else { return }
             apply(read, core: core, music: music, sourceOffline: source.offline)
         } catch {
-            if !Task.isCancelled { phase = .failed("Check your server connection and try again.") }
+            if !Task.isCancelled, music.core === core { phase = .failed("Check your connection and try again.") }
         }
     }
 
     func refreshDownloads(music: Music) async {
-        guard !loading, !hasWrites, let core = music.core, hasPendingDownloads else { return }
+        guard !loading, !saving, draft.isEmpty, let core = music.core, core === loadedCore, hasPendingDownloads else { return }
         let before = revision
         do {
             let read = try await readMembership(core: core)
-            guard before == revision, !loading, !Task.isCancelled, music.core === core else { return }
+            guard before == revision, !loading, !saving, draft.isEmpty, !Task.isCancelled, music.core === core else { return }
             apply(read, core: core, music: music, sourceOffline: sourceWasOffline)
         } catch {
-            guard before == revision, !loading, !Task.isCancelled, music.core === core else { return }
+            guard before == revision, !loading, !saving, draft.isEmpty, !Task.isCancelled, music.core === core else { return }
             phase = .offline
         }
     }
 
-    func edit(_ edit: PlaylistMembership.Edit, id: String, music: Music) {
-        guard canEdit, let core = music.core, let index = choices.firstIndex(where: { $0.id == id }) else { return }
-        let membership = choices[index].membership
-        let needsDownload = self.needsDownload
-        guard !membership.blocksEditing(needsDownload: needsDownload), membership.requestedEdit == edit else { return }
-        let next = choices[index].membership.request(edit, needsDownload: needsDownload)
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        guard let next else { return }
+    func toggle(_ choice: PlaylistChoice) {
+        guard canEdit else { return }
         revision += 1
-        let payload = songs
-        // An unstructured task owns the save even if the presentation disappears.
-        Task { await save(next, id: id, songs: payload, core: core, music: music) }
+        draft.toggle(choice.id, original: choice.membership.mark)
     }
 
-    func create(name: String, music: Music) {
+    func create(name: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, canCreate, let core = music.core else { return }
-        creating = true
+        guard !name.isEmpty, canEdit else { return }
+        guard !choices.contains(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) else {
+            toasts.show("That label already exists.", style: .info)
+            return
+        }
+        let id = draft.create(name)
+        let row: [String: Any] = ["id": id, "name": name, "songCount": 0]
+        guard let choice = PlaylistChoice(row: row, selectionCount: songs.count) else { return }
         revision += 1
-        let payload = songs
-        Task {
-            defer {
-                revision += 1
-                creating = false
-            }
-            do {
-                let response = try await Self.command(["op": "create", "name": name, "songs": payload], core: core)
-                var row = response["playlist"] as? [String: Any] ?? [:]
-                let queued = response["queued"] as? Int ?? 0
-                let warning = response["warning"] as? String
-                let libraryCount = payload.filter(isLibrarySong).count
-                row["name"] = row["name"] ?? name
-                row["songCount"] = row["songCount"] ?? libraryCount
-                row["contains"] = libraryCount
-                guard let choice = PlaylistChoice(row: row, selectionCount: payload.count, awaitingDownload: queued > 0) else {
-                    if music.core === core { music.changes.send(.playlists(id: "", deleted: false)) }
-                    toasts.show("Playlist created. Reopen this sheet to find it.", style: .error)
-                    return
-                }
-                choices.removeAll { $0.id == choice.id }
-                choices.insert(choice, at: 0)
-                createdID = choice.id
-                remember(choice.id, core: core, previews: queued > 0 ? Self.previewIDs(payload) : [])
-                announceSave(choice.id, core: core, music: music, queued: queued > 0)
-                if let warning, !warning.isEmpty { toasts.show(warning, style: .error) }
-                else { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
-            } catch {
-                markOfflineIfUnreachable(error)
-                toasts.show("Could not create the playlist. Try again.", style: .error)
-            }
-        }
+        choices.insert(choice, at: 0)
+        createdID = id
     }
 
-    private var hasWrites: Bool { creating || choices.contains { $0.membership.saving != nil } }
     private var selectionKey: [String] { sourceSongs.compactMap { $0["id"] as? String }.sorted() }
-    private func save(_ first: PlaylistMembership.Edit, id: String, songs: [[String: Any]],
-                      core: NativeCore, music: Music) async {
-        var next: PlaylistMembership.Edit? = first
-        while let edit = next {
-            let write: PlaylistMembership.Result
-            do {
-                switch edit {
-                case .add:
-                    let result = try await Self.command(["op": "addMissing", "id": id, "songs": songs], core: core)
-                    guard let added = result["added"] as? Int, let queued = result["queued"] as? Int else {
-                        throw CocoaError(.fileReadCorruptFile)
-                    }
-                    write = .added(count: added, queued: queued)
-                    remember(id, core: core, previews: queued > 0 ? Self.previewIDs(songs) : [])
-                    announceSave(id, core: core, music: music, queued: queued > 0)
-                case .remove:
-                    let result = try await Self.command(["op": "removeSongs", "id": id,
-                                                         "songIds": songs.compactMap { $0["id"] as? String }], core: core)
-                    guard let removed = result["removed"] as? [[String: Any]] else {
-                        throw CocoaError(.fileReadCorruptFile)
-                    }
-                    write = .removed(count: removed.count)
-                    remember(id, core: core)
-                    announceSave(id, core: core, music: music, queued: false)
-                }
-            } catch {
-                markOfflineIfUnreachable(error)
-                write = .failed
-                toasts.show(edit == .add ? "Could not add to the playlist. Try again."
-                            : "Could not remove from the playlist. Try again.", style: .error)
+
+    /// Use one ordered batch per Done. A failure leaves unapplied edits
+    /// checked and stops before any removals if a new home was not saved.
+    func commit(_ selection: PlaylistSelection, music: Music) async -> Bool {
+        guard canCommit(selection), let core = music.core, core === loadedCore else { return false }
+        saving = true
+        revision += 1
+        defer { saving = false }
+        do {
+            for key in draft.orderedIDs(choices.map(\.id)) {
+                guard core === music.core, let edit = draft.changes[key] else { return false }
+                let id = try await materialize(key, core: core, music: music)
+                guard core === music.core else { return false }
+                try await save(edit, id: id, core: core, music: music)
+                draft.committed(id)
             }
-            revision += 1
-            guard let index = choices.firstIndex(where: { $0.id == id }) else { return }
-            next = choices[index].membership.finish(write)
+        } catch {
+            toasts.show("Couldn’t finish updating labels. Tap Done to retry.", style: .error)
+            return false
         }
+
+        guard music.core === core else { return false }
+        if selection.likeAfterFiling, let song = songs.first {
+            do {
+                let op = isLibrarySong(song) ? "save" : "likePreview"
+                let json = encodeJSON(["op": op, "kind": "songs", "item": song])
+                _ = try await Task.detached { try core.libraryCommand(command: json) }.value
+                guard music.core === core else { return false }
+                music.changes.send(.library(id: song["id"] as? String ?? "", kind: "songs", saved: true))
+                music.changes.send(.management)
+            } catch {
+                toasts.show("Label saved. Tap Done to retry the Like.", style: .error)
+                return false
+            }
+        }
+        finish(music: music, core: core, liked: selection.likeAfterFiling)
+        return true
     }
 
-    private func markOfflineIfUnreachable(_ error: Error) {
-        guard case CoreError.Failure(let message) = error, message == "Server unreachable" else { return }
-        phase = .offline
+    private func materialize(_ key: String, core: NativeCore, music: Music) async throws -> String {
+        guard let name = draft.newNames[key] else { return key }
+        let result = try await Self.command(["op": "create", "name": name], core: core)
+        guard let id = createdPlaylistID(result), let index = choices.firstIndex(where: { $0.id == key }),
+              let choice = PlaylistChoice(row: ["id": id, "name": name], selectionCount: songs.count) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        // Keep the created ID even when the following add fails, so retry
+        // cannot create a duplicate label.
+        choices[index] = choice
+        draft.materialize(key, as: id)
+        announceSave(id, core: core, music: music, queued: false)
+        return id
+    }
+
+    private func save(_ edit: PlaylistMembership.Edit, id: String, core: NativeCore, music: Music) async throws {
+        guard let index = choices.firstIndex(where: { $0.id == id }) else { throw CocoaError(.fileReadCorruptFile) }
+        let count = choices[index].membership.songCount
+        var queued = 0
+        switch edit {
+        case .add:
+            let result = try await Self.command(["op": "addMissing", "id": id, "songs": songs], core: core)
+            guard let added = result["added"] as? Int, let waiting = result["queued"] as? Int else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            queued = waiting
+            choices[index].membership = PlaylistMembership(selectionCount: songs.count, songCount: count + added,
+                                                           contains: songs.count - queued, awaitingDownload: queued > 0)
+            remember(id, core: core, previews: queued > 0 ? Self.previewIDs(songs) : [])
+        case .remove:
+            let ids = songs.compactMap { $0["id"] as? String }
+            let result = try await Self.command(["op": "removeSongs", "id": id, "songIds": ids], core: core)
+            guard let positions = result["removed"] as? [[String: Any]] else { throw CocoaError(.fileReadCorruptFile) }
+            if !positions.isEmpty { removed[id] = positions }
+            if let ids = result["removedIds"] as? [String], !ids.isEmpty { movedToTrash = true }
+            choices[index].membership = PlaylistMembership(selectionCount: songs.count, songCount: count - positions.count, contains: 0)
+            remember(id, core: core)
+        }
+        announceSave(id, core: core, music: music, queued: queued > 0)
+    }
+
+    private func finish(music: Music, core: NativeCore, liked: Bool) {
+        let undo = removed
+        if !undo.isEmpty {
+            let message = movedToTrash ? "Moved to Recently Deleted for 30 days" : "Labels removed"
+            music.toasts.show(message, style: .success) { [weak music] in
+                guard let music, music.core === core else { return }
+                Task {
+                    do {
+                        for (id, positions) in undo {
+                            for position in positions {
+                                guard music.core === core else { return }
+                                var command = position
+                                command["op"] = "insert"
+                                command["id"] = id
+                                _ = try await Self.command(command, core: core)
+                            }
+                            guard music.core === core else { return }
+                            music.changes.send(.playlists(id: id, deleted: false))
+                        }
+                        music.toasts.show("Removed labels restored", style: .success)
+                    } catch {
+                        music.toasts.show("Couldn’t restore every label. Check Recently Deleted.", style: .error)
+                    }
+                }
+            }
+        } else if hasPendingDownloads {
+            music.toasts.show(liked ? "Saving to Liked Songs…" : "Saving music…", style: .info)
+        } else {
+            music.toasts.show(liked ? "Added to Liked Songs" : "Labels updated", style: .success)
+        }
     }
 
     private func announceSave(_ id: String, core: NativeCore, music: Music, queued: Bool) {
@@ -625,11 +684,12 @@ private struct PlaylistChoice: Identifiable {
             byID[choice.id] = choice
             if previous[choice.id] == nil { newIDs.append(choice.id) }
         }
+        for choice in choices where draft.newNames[choice.id] != nil { byID[choice.id] = choice }
         choices = (choices.map(\.id) + newIDs).compactMap { byID.removeValue(forKey: $0) }
         songs = read.songs
         resolvedPreviews = read.resolved
         phase = read.offline || sourceOffline ? .offline : .ready
-        if downloadFailed { toasts.show("A song could not be downloaded. Tap the playlist to try again.", style: .error) }
+        if downloadFailed { toasts.show("A song could not be saved. Tap its label to retry.", style: .error) }
     }
 
     nonisolated private static func command(_ command: [String: Any], core: NativeCore) async throws -> [String: Any] {

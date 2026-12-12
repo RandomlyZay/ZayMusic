@@ -12,7 +12,7 @@ pub trait CoreObserver: Send + Sync {
 
 #[uniffi::export]
 impl NativeCore {
-    /// Replace or remove the observer for queue, playlists, library, downloads and attention.
+    /// Replace or remove the observer for queue, playlists, library, downloads, connection and attention.
     pub fn set_observer(&self, observer: Option<Box<dyn CoreObserver>>) {
         let previous = self
             .observer

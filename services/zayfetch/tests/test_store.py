@@ -167,3 +167,49 @@ def test_legacy_schema_is_upgraded_with_recording_identity(tmp_path):
     conn.commit()
     conn.close()
     assert store.create_job("alternate", overrides=Overrides(title="Song", artist="Artist")).id == "legacy"
+
+
+def test_startup_resumes_only_interrupted_jobs_and_preserves_targets():
+    assert store.get_conn().execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    active = store.create_job("active")
+    store.add_job_targets(active.id, ["label"])
+    assert store.next_queued().id == active.id
+    store.update_job(active.id, progress=0.8, stage="tag", heartbeat=True)
+    failed = store.create_job("failed")
+    store.update_job(failed.id, status="failed", error="unavailable")
+    assert store.resume_interrupted_jobs() == 1
+    assert store.resume_interrupted_jobs() == 0
+    assert store.get_job(failed.id).status == "failed"
+    resumed = store.get_job(active.id)
+    assert resumed.status == resumed.stage == "queued"
+    assert resumed.startedAt is None and resumed.progress == 0
+    assert store.list_job_targets()[0]["jobId"] == active.id
+
+
+def test_interactive_claims_win_then_oldest_bulk_job():
+    bulk = store.create_job("bulk")
+    first = store.create_job("first-save")
+    second = store.create_job("second-save")
+    store.add_job_targets(second.id, ["label"])
+    store.add_job_targets(first.id, ["label"])
+    assert [store.next_queued().id for _ in range(3)] == [first.id, second.id, bulk.id]
+
+
+def test_parallel_claims_do_not_run_same_video_or_recording():
+    from concurrent.futures import ThreadPoolExecutor
+
+    active = store.create_job("video", overrides=Overrides(title="Track", artist="Artist"))
+    assert store.next_queued().id == active.id
+    # Simulate duplicated queue rows from before acquisition deduplication.
+    conn = store.get_conn()
+    with conn:
+        conn.executemany("INSERT INTO jobs(id,videoId,identity_key,status,requested_at) VALUES(?,?,?,'queued','1')",
+                         [("copy", "video", None),
+                          ("same-song", "different-video", store.song_identity("Track", "Artist"))])
+    others = [store.create_job(f"other{i}").id for i in range(3)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        claimed = list(pool.map(lambda _: store.next_queued(), range(4)))
+    assert {job.id for job in claimed if job} == set(others)
+    assert claimed.count(None) == 1
+    store.update_job(active.id, status="done")
+    assert store.next_queued().id == "copy"

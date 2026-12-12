@@ -68,7 +68,18 @@ pub(crate) fn clean_partial_files(root: &Path) -> Result<()> {
     }
     Ok(())
 }
+pub(crate) fn needs_aac(song: &Song) -> bool {
+    cfg!(target_os = "ios")
+        && song.preview_url.is_none()
+        && matches!(song.suffix.as_deref(), Some("opus" | "ogg" | "oga"))
+}
+pub(crate) fn legacy_audio(path: &str) -> bool {
+    cfg!(target_os = "ios") && matches!(path.rsplit('.').next(), Some("opus" | "ogg" | "oga"))
+}
 fn extension(song: &Song) -> &str {
+    if needs_aac(song) {
+        return "m4a";
+    }
     let suffix = song.suffix.as_deref().unwrap_or("");
     match suffix.trim_start_matches('.') {
         "mp3" => "mp3",
@@ -101,7 +112,7 @@ impl NativeCore {
             serde_json::from_str(&song_ids_json).map_err(|_| err("Invalid song list"))?;
         let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
         let mut statement = db.prepare(
-            "SELECT id,state,progress,error FROM downloads WHERE json_array_length(?1)=0 OR id IN (SELECT value FROM json_each(?1))"
+            "SELECT id,state,progress,error,path FROM downloads WHERE json_array_length(?1)=0 OR id IN (SELECT value FROM json_each(?1))"
         ).map_err(|_| err("Cannot read downloads"))?;
         let rows = statement
             .query_map([json!(ids).to_string()], |row| {
@@ -110,12 +121,19 @@ impl NativeCore {
                     row.get::<_, String>(1)?,
                     row.get::<_, f64>(2)?,
                     row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(4)?,
                 ))
             })
             .map_err(|_| err("Cannot read downloads"))?;
         let mut states = serde_json::Map::new();
         for row in rows {
-            let (id, state, progress, error) = row.map_err(|_| err("Invalid download record"))?;
+            let (id, state, progress, error, path) =
+                row.map_err(|_| err("Invalid download record"))?;
+            let state = if state == "ready" && legacy_audio(&path) {
+                "legacy".to_owned()
+            } else {
+                state
+            };
             states.insert(id, json!({"state":state,"progress":progress,"error":error}));
         }
         Ok(Value::Object(states).to_string())
@@ -165,7 +183,11 @@ impl NativeCore {
             .optional()
             .map_err(|_| err("Cannot read download"))?;
         if let Some((state, path, ticket)) = &existing {
-            if state == "ready" && owned_path(path) && self.root.join(path).is_file() {
+            if state == "ready"
+                && !legacy_audio(path)
+                && owned_path(path)
+                && self.root.join(path).is_file()
+            {
                 return Ok(json!({"id":song.id,"ticket":ticket,"ready":true,"url":url}).to_string());
             }
             if state == "queued" || state == "downloading" {
@@ -246,9 +268,9 @@ impl NativeCore {
             .download_commit
             .lock()
             .map_err(|_| err("Offline storage unavailable"))?;
-        let metadata: String = {
+        let (metadata, previous): (String, String) = {
             let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
-            db.query_row("SELECT meta FROM downloads WHERE id=?1 AND generation=?2 AND state IN ('queued','downloading')",params![id,ticket],|r|r.get(0)).map_err(|_|err("Download was cancelled or superseded"))?
+            db.query_row("SELECT meta,path FROM downloads WHERE id=?1 AND generation=?2 AND state IN ('queued','downloading')",params![id,ticket],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|err("Download was cancelled or superseded"))?
         };
         let song: Song =
             serde_json::from_str(&metadata).map_err(|_| err("Invalid download metadata"))?;
@@ -278,6 +300,12 @@ impl NativeCore {
             let target = self.root.join(&name);
             std::fs::rename(&incoming, &target).map_err(|_| err("Cannot commit offline file"))?;
             if db.execute("UPDATE downloads SET state='ready',path=?3,bytes=?4,total=?4,progress=1,error=NULL,task_key='' WHERE id=?1 AND generation=?2",params![id,ticket,name,bytes]).is_err(){let _=std::fs::remove_file(target);return Err(err("Cannot commit offline catalog"));}
+            if legacy_audio(&previous)
+                && owned_path(&previous)
+                && previous.starts_with(&format!("audio/{}-", safe_id(&id)))
+            {
+                let _ = std::fs::remove_file(self.root.join(&previous));
+            }
             Ok(())
         })();
         let _ = std::fs::remove_file(incoming);
@@ -359,7 +387,31 @@ impl NativeCore {
                 changed += db.execute("UPDATE downloads SET state='failed',error='Download interrupted; retry.',task_key='' WHERE id=?1 AND generation=?2",params![id,ticket]).map_err(|_|err("Cannot recover download"))?;
             }
         }
+        // The catalog can survive an iPhone restore without its audio files.
+        // Check once at session restoration, outside the database lock. Ignore
+        // access errors while protected storage is unavailable on a locked phone.
+        let mut ready = db
+            .prepare("SELECT id,generation,path FROM downloads WHERE state='ready'")
+            .map_err(|_| err("Cannot inspect offline catalog"))?;
+        let files = ready
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|_| err("Cannot inspect offline catalog"))?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|_| err("Cannot inspect offline catalog"))?;
+        drop(ready);
         drop(db);
+        for (id, generation, path) in files {
+            if owned_path(&path) && matches!(self.root.join(&path).try_exists(), Ok(false)) {
+                let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
+                changed += db.execute("UPDATE downloads SET state='failed',error='Offline file missing; retry.',progress=0,bytes=0 WHERE id=?1 AND generation=?2 AND state='ready'",params![id,generation]).map_err(|_|err("Cannot recover downloads"))?;
+            }
+        }
         if changed > 0 {
             self.notify("downloads");
             self.notify("attention");
