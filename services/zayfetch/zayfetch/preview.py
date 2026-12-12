@@ -190,9 +190,7 @@ def extract_once(video_id: str, *, with_cookies: bool) -> str | None:
     try:
         return _extract_in_process(video_id, with_cookies=with_cookies)
     except _NoAudio:
-        # Some releases are absent from the Music client. Pay for the
-        # second player lookup only when the first one has no AAC.
-        return _extract_cli(video_id, with_cookies=with_cookies)
+        return None
     except Exception as e:  # noqa: BLE001 — any embedding problem falls back to the CLI
         log.warning("preview extraction unavailable (%s); using the CLI", type(e).__name__)
         return _extract_cli(video_id, with_cookies=with_cookies)
@@ -204,7 +202,7 @@ class _NoAudio(Exception):
 
 def _ydl_options(with_cookies: bool) -> dict[str, Any]:
     """In-process equivalent of ``downloader.ytdlp_cmd`` for URL extraction."""
-    youtube = {"player_client": ["web_music"]}
+    youtube = {"player_client": list(downloader.AUDIO_CLIENTS)}
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -275,7 +273,7 @@ def _extract_cli(video_id: str, *, with_cookies: bool) -> str | None:
     try:
         result = subprocess.run(
             downloader.ytdlp_cmd("--no-playlist", "--extractor-args",
-                                 "youtube:player_client=tv_downgraded",
+                                 f"youtube:player_client={','.join(downloader.AUDIO_CLIENTS)}",
                                  "-f", FORMAT, "-g",
                                  f"https://www.youtube.com/watch?v={video_id}",
                                  with_cookies=with_cookies),
