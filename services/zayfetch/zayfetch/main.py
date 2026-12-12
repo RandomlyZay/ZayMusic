@@ -1355,9 +1355,9 @@ def _search_providers(
         # Same artist signal as the music path — the frontend merges both
         # responses by score, so they must be ranked with identical inputs.
         cands_f = search_jobs.lookup(_search_yt_dlp, q, count, slow=True)
-        meta_f = search_jobs.lookup(_find_albums, q)
+        meta_f = search_jobs.lookup(_search_metadata, q)
         cands = search_jobs.result(cands_f, 4, [])
-        _, top_artist = search_jobs.result(meta_f, 0.1, ([], ""))
+        _, _, top_artist = search_jobs.result(meta_f, 0.1, ([], [], ""))
         return cands, [], top_artist
     return _search_both(q, count)
 
@@ -1726,33 +1726,46 @@ def delete_job(job_id: str) -> OkResponse:
 
 
 def _music_search(query: str, limit: int, *, youtube=None) -> tuple[list[Candidate], list[dict], str]:
-    """Prioritize playable songs over album details and tracklist extraction."""
+    """Prefer tagged songs, but give videos time to match a more specific query."""
+    started = time.monotonic()
     songs = search_jobs.lookup(_search_ytmusic, query, limit)
-    meta = search_jobs.lookup(_find_albums, query)
-    # Prefer Music's tagged recordings. After a short head start, take
-    # whichever source has playable results first. Keep both futures in
-    # the race during cold startup, even after the initial wait expires.
-    deadline = time.monotonic() + 7
+    meta = search_jobs.lookup(_search_metadata, query)
+    words = set(re.findall(r"\w+", query.casefold()))
+
+    # Give tagged recordings a head start. A complete match can return
+    # promptly, even if a video provider is stalled.
     hits = search_jobs.result(songs, 1 if youtube else 3, [])
-    videos = search_jobs.result(youtube, 0.1 if hits else 0, []) if youtube else []
-    while not hits and not videos:
-        pending = [job for job in (songs, youtube) if job and not job.done()]
-        remaining = deadline - time.monotonic()
-        if pending and remaining > 0:
-            wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
+    jobs = (songs, meta, youtube) if youtube else (songs,)
+    while True:
+        # Snapshot pending jobs before reading results so a completion
+        # between these steps can never leave us waiting on the wrong job.
+        pending = [job for job in jobs if not job.done()]
         hits = search_jobs.result(songs, 0, [])
         videos = search_jobs.result(youtube, 0, []) if youtube else []
-        if not pending or remaining <= 0:
+        if not pending or (hits and not youtube):
             break
-    albums, top_artist = search_jobs.result(meta, 0.15 if hits or videos else 0.5, ([], ""))
-    if not hits and not videos:
-        # Check for completion during the final metadata wait, including
-        # when the provider deadline expired. Never cache a timeout as empty.
-        timed_out = any(job and (not job.done() or job.cancelled()) for job in (songs, youtube))
-        hits = search_jobs.result(songs, 0, [])
-        videos = search_jobs.result(youtube, 0, []) if youtube else []
-        if timed_out and not (hits or videos or albums):
-            raise HTTPException(503, "Search is taking too long. Try again.")
+        featured, albums, _ = search_jobs.result(meta, 0, ([], [], "")) if youtube else ([], [], "")
+        candidates = hits + featured + videos
+        if any(words.issubset(re.findall(r"\w+", f"{c.title} {c.channel}".casefold()))
+               for c in candidates):
+            break
+        if hits and any(is_album_intent(query, a["title"], a["artist"]) for a in albums):
+            break
+        # Both deadlines include the head start. A near match is usable
+        # as a fallback, so don't make it wait out a cold-start timeout.
+        remaining = started + (5 if candidates else 7) - time.monotonic()
+        if remaining <= 0:
+            break
+        wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
+
+    featured, albums, top_artist = search_jobs.result(meta, 0.15 if hits or videos else 0.5, ([], [], ""))
+    # Include jobs that completed during the final metadata wait.
+    timed_out = any(not job.done() or job.cancelled() for job in jobs)
+    hits = search_jobs.result(songs, 0, [])
+    if youtube:
+        videos = featured + search_jobs.result(youtube, 0, [])
+    if timed_out and not (hits or videos or albums):
+        raise HTTPException(503, "Search is taking too long. Try again.")
     if any(is_album_intent(query, a["title"], a["artist"]) for a in albums):
         expanded = search_jobs.lookup(_album_candidates, query, slow=True)
         hits = hits + search_jobs.result(expanded, 0.1, [])
@@ -1779,7 +1792,7 @@ def _album_candidates(query: str, max_albums: int = 2) -> list[Candidate]:
     try:
         from rapidfuzz import fuzz as _fuzz
 
-        albums, _ = search_jobs.result(search_jobs.lookup(_find_albums, query), 2, ([], ""))
+        _, albums, _ = search_jobs.result(search_jobs.lookup(_search_metadata, query), 2, ([], [], ""))
         if not albums:
             return []
         import re as _re
@@ -1836,8 +1849,9 @@ def _album_candidates(query: str, max_albums: int = 2) -> list[Candidate]:
         return []
 
 
-def _find_albums(query: str, limit: int = 5) -> tuple[list[dict], str]:
-    """Top YTM album matches plus the query's top artist (for ranking)."""
+def _search_metadata(query: str, limit: int = 5) -> tuple[list[Candidate], list[dict], str]:
+    """Videos, albums and the top artist from YouTube Music search."""
+    videos: list[Candidate] = []
     try:
         seen: set[str] = set()
         out: list[dict] = []
@@ -1871,7 +1885,9 @@ def _find_albums(query: str, limit: int = 5) -> tuple[list[dict], str]:
         # It also reveals the query's top artist for ranking.
         try:
             for r in discovery.ytmusic_call("search", query, limit=limit) or []:
-                if r.get("resultType") == "album":
+                if r.get("resultType") == "video" and r.get("videoId") and r.get("isAvailable", True):
+                    videos.append(_ytmusic_candidate(r, video=True))
+                elif r.get("resultType") == "album":
                     add(r)
                 elif r.get("resultType") == "artist" and not top_artist:
                     artists = r.get("artists") or []
@@ -1886,10 +1902,10 @@ def _find_albums(query: str, limit: int = 5) -> tuple[list[dict], str]:
                 add(r)
         except Exception as e:
             log.warning("ytmusicapi album search failed: %s", e)
-        return out, top_artist
+        return videos, out, top_artist
     except Exception as e:
         log.warning("ytmusicapi album search failed: %s", e)
-        return [], ""
+        return videos, [], ""
 
 
 # Expansion cache: browseId → (expires_at, tracks). Album tracklists barely
@@ -2096,45 +2112,41 @@ def _expand_album(album: dict) -> list[Candidate]:
     return cands
 
 
+def _ytmusic_candidate(r: dict, *, video: bool = False) -> Candidate:
+    thumbs = [
+        Thumbnail(url=t.get("url", ""), width=t.get("width", 0), height=t.get("height", 0))
+        for t in (r.get("thumbnails") or [])
+        if t.get("url")
+    ]
+    dur = r.get("duration_seconds") or r.get("duration") or 0
+    if isinstance(dur, str):
+        try:
+            parts = [int(x) for x in dur.split(":")]
+            dur = sum(p * (60 ** (len(parts) - i - 1)) for i, p in enumerate(parts))
+        except Exception:
+            dur = 0
+    artists = r.get("artists") or []
+    channel = artists[0].get("name", "") if artists else (r.get("artist") or "")
+    views = parse_views(r.get("views"))
+    alb = r.get("album") or {}
+    return Candidate(
+        videoId=r["videoId"],
+        source="youtube" if video else "ytmusic",
+        title=r.get("title") or "",
+        channel=channel or "",
+        album=alb.get("name") or None,
+        durationSec=float(dur or 0),
+        views=views,
+        thumbnails=thumbs,
+        badges=[] if video else ["has-metadata"],
+        explicit=r.get("isExplicit") if isinstance(r.get("isExplicit"), bool) else None,
+    )
+
+
 def _search_ytmusic(query: str, limit: int) -> list[Candidate]:
     try:
         results = discovery.ytmusic_call("search", query, filter="songs", limit=limit)
-        cands: list[Candidate] = []
-        for r in results or []:
-            vid = r.get("videoId")
-            if not vid:
-                continue
-            thumbs = [
-                Thumbnail(url=t.get("url", ""), width=t.get("width", 0), height=t.get("height", 0))
-                for t in (r.get("thumbnails") or [])
-                if t.get("url")
-            ]
-            dur = r.get("duration_seconds") or r.get("duration") or 0
-            if isinstance(dur, str):
-                try:
-                    parts = [int(x) for x in dur.split(":")]
-                    dur = sum(p * (60 ** (len(parts) - i - 1)) for i, p in enumerate(parts))
-                except Exception:
-                    dur = 0
-            artists = r.get("artists") or []
-            channel = artists[0].get("name", "") if artists else (r.get("artist") or "")
-            views = parse_views(r.get("views"))
-            alb = r.get("album") or {}
-            cands.append(
-                Candidate(
-                    videoId=vid,
-                    source="ytmusic",
-                    title=r.get("title") or "",
-                    channel=channel or "",
-                    album=alb.get("name") or None,
-                    durationSec=float(dur or 0),
-                    views=views,
-                    thumbnails=thumbs,
-                    badges=["has-metadata"],
-                    explicit=r.get("isExplicit") if isinstance(r.get("isExplicit"), bool) else None,
-                )
-            )
-        return cands
+        return [_ytmusic_candidate(r) for r in results or [] if r.get("videoId")]
     except Exception as e:
         log.warning("ytmusicapi search failed: %s", e)
         return []

@@ -12,8 +12,8 @@ def test_album_candidates_skips_album_not_named_by_query(monkeypatch):
     the song title — its boosted tracks would bury the exact song."""
     monkeypatch.setattr(
         main,
-        "_find_albums",
-        lambda q, limit=5: ([
+        "_search_metadata",
+        lambda q, limit=5: ([], [
             {"browseId": "MPREb_kar", "title": "Passionfruit (Karaoke Version)", "artist": "Release"},
         ], ""),
     )
@@ -28,8 +28,8 @@ def test_album_candidates_skips_wrong_artist_same_title(monkeypatch):
     (e.g. "4 your Your Eyez Only" by Sadmethod) must not expand."""
     monkeypatch.setattr(
         main,
-        "_find_albums",
-        lambda q, limit=5: ([
+        "_search_metadata",
+        lambda q, limit=5: ([], [
             {"browseId": "MPREb_knock", "title": "4 your Your Eyez Only", "artist": "Sadmethod"},
         ], ""),
     )
@@ -42,8 +42,8 @@ def test_album_candidates_skips_wrong_artist_same_title(monkeypatch):
 def test_album_candidates_gates_on_weak_match(monkeypatch):
     monkeypatch.setattr(
         main,
-        "_find_albums",
-        lambda q, limit=5: ([
+        "_search_metadata",
+        lambda q, limit=5: ([], [
             {"browseId": "MPREb_xxx", "title": "Unrelated Record", "artist": "Someone Else"},
         ], ""),
     )
@@ -55,7 +55,7 @@ def test_album_candidates_gates_on_weak_match(monkeypatch):
 
 def test_album_candidates_expands_strong_match(monkeypatch):
     album = {"browseId": "MPREb_g9n", "title": "Views", "artist": "Drake"}
-    monkeypatch.setattr(main, "_find_albums", lambda q, limit=5: ([album], "Drake"))
+    monkeypatch.setattr(main, "_search_metadata", lambda q, limit=5: ([], [album], "Drake"))
     fake = [Candidate(videoId="v1", source="ytmusic", title="9", channel="Drake", album="Views")]
     monkeypatch.setattr(main, "_expand_album", lambda a: fake)
     assert main._album_candidates("Drake Views") == fake
