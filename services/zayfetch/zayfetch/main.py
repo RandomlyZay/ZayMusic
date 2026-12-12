@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any
 
@@ -1717,16 +1717,38 @@ def delete_job(job_id: str) -> OkResponse:
 # ---------------------------------------------------------------------------
 
 
-def _music_search(query: str, limit: int) -> tuple[list[Candidate], list[dict], str]:
+def _music_search(query: str, limit: int, *, youtube=None) -> tuple[list[Candidate], list[dict], str]:
     """Prioritize playable songs over album details and tracklist extraction."""
     songs = search_jobs.lookup(_search_ytmusic, query, limit)
     meta = search_jobs.lookup(_find_albums, query)
-    hits = search_jobs.result(songs, 3, [])
-    albums, top_artist = search_jobs.result(meta, 0.15 if hits else 0.5, ([], ""))
+    # Prefer Music's tagged recordings. After a short head start, take
+    # whichever source has playable results first. Keep both futures in
+    # the race during cold startup, even after the initial wait expires.
+    deadline = time.monotonic() + 7
+    hits = search_jobs.result(songs, 1 if youtube else 3, [])
+    videos = search_jobs.result(youtube, 0.1 if hits else 0, []) if youtube else []
+    while not hits and not videos:
+        pending = [job for job in (songs, youtube) if job and not job.done()]
+        remaining = deadline - time.monotonic()
+        if pending and remaining > 0:
+            wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
+        hits = search_jobs.result(songs, 0, [])
+        videos = search_jobs.result(youtube, 0, []) if youtube else []
+        if not pending or remaining <= 0:
+            break
+    albums, top_artist = search_jobs.result(meta, 0.15 if hits or videos else 0.5, ([], ""))
+    if not hits and not videos:
+        # Check for completion during the final metadata wait, including
+        # when the provider deadline expired. Never cache a timeout as empty.
+        timed_out = any(job and (not job.done() or job.cancelled()) for job in (songs, youtube))
+        hits = search_jobs.result(songs, 0, [])
+        videos = search_jobs.result(youtube, 0, []) if youtube else []
+        if timed_out and not (hits or videos or albums):
+            raise HTTPException(503, "Search is taking too long. Try again.")
     if any(is_album_intent(query, a["title"], a["artist"]) for a in albums):
         expanded = search_jobs.lookup(_album_candidates, query, slow=True)
         hits = hits + search_jobs.result(expanded, 0.1, [])
-    return hits, albums, top_artist
+    return hits + videos, albums, top_artist
 
 
 def _search_both(query: str, limit: int = 20) -> tuple[list[Candidate], list[dict], str]:
@@ -1734,9 +1756,7 @@ def _search_both(query: str, limit: int = 20) -> tuple[list[Candidate], list[dic
     # ytmusicapi paginates serially. Mix its first song page with YouTube
     # instead of fetching several continuations on every keystroke. Explicit
     # source=music searches can still request all 50 Music candidates.
-    songs, albums, top_artist = _music_search(query, min(20, limit))
-    videos = search_jobs.result(youtube, 0.1 if songs else 1.5, [])
-    return songs + videos, albums, top_artist
+    return _music_search(query, min(20, limit), youtube=youtube)
 
 
 def _album_candidates(query: str, max_albums: int = 2) -> list[Candidate]:

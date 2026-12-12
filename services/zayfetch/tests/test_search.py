@@ -115,3 +115,23 @@ def test_album_expansion_reuses_metadata(monkeypatch):
     assert songs[0].title == "One Dance"
     assert albums == [album]
     assert calls == ["Drake Views"]
+
+
+def test_cold_music_match_arriving_during_youtube_wait_is_returned(monkeypatch):
+    from concurrent.futures import Future
+
+    songs, youtube, meta = Future(), Future(), Future()
+    meta.set_result(([], ""))
+    jobs = {main._search_ytmusic: songs, main._find_albums: meta}
+    monkeypatch.setattr(search_jobs, "lookup", lambda fn, *args: jobs[fn])
+    real_result = search_jobs.result
+    monkeypatch.setattr(search_jobs, "result", lambda job, timeout, default: real_result(job, 0, default))
+
+    def complete_music(pending, **kw):
+        assert songs in pending and youtube in pending
+        songs.set_result([Candidate(videoId="track", source="ytmusic", title="Love", channel="Musiq Soulchild")])
+
+    monkeypatch.setattr(main, "wait", complete_music)
+    hits, _, _ = main._music_search("Love Musiq Soulchild", 20, youtube=youtube)
+    assert hits[0].title == "Love"
+    assert not youtube.done()
