@@ -145,23 +145,51 @@ private struct SyncSummary: View {
                     }
                 }
                 Spacer()
-                Button { music.syncLibrary() } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                HStack(spacing: 8) {
+                    DownloadPauseButton(sync: sync)
+                    if !sync.paused {
+                        Button { music.syncLibrary() } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Sync now")
+                        .accessibilityIdentifier("downloads-sync")
+                    }
                 }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Sync now")
-                .accessibilityIdentifier("downloads-sync")
             }
             if sync.total > 0 && sync.ready < sync.total {
                 ProgressView(value: Double(sync.ready), total: Double(sync.total))
             }
-            if sync.needsRetry {
+            if sync.needsRetry && !sync.paused {
                 Text("Free up space or check your connection, then tap Sync now.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+private struct DownloadPauseButton: View {
+    @ObservedObject var sync: LibrarySync
+
+    var body: some View {
+        Button { sync.setPaused(!sync.paused) } label: {
+            ViewThatFits(in: .horizontal) {
+                Label(sync.paused ? "Resume" : "Pause", systemImage: sync.paused ? "play.fill" : "pause.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(Theme.elevated, in: Capsule())
+                Image(systemName: sync.paused ? "play.fill" : "pause.fill")
+                    .frame(width: 44, height: 44)
+                    .background(Theme.elevated, in: Capsule())
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(sync.paused ? "Resume downloads" : "Pause downloads")
+        .accessibilityHint(sync.paused ? "Resumes all offline downloads" : "Pauses all offline downloads")
+        .accessibilityIdentifier(sync.paused ? "downloads-resume" : "downloads-pause")
     }
 }
 

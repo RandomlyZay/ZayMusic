@@ -70,6 +70,9 @@ belong in native settings or test command lines.
    Recently Deleted and automatic recovery of the phone copy.
 9. Start a bulk import on cellular. Confirm initial sync, imports and audio upgrades
    keep transferring across a switch to Wi-Fi. Check that low storage preserves existing downloads.
+   In Downloads, tap Pause during a transfer. Keep playing music, refresh, switch
+   networks and relaunch. Verify downloads stay paused, then tap Resume and
+   confirm the current transfers and queued songs finish.
 10. Upgrade from the old build. Confirm the app reaches fedora-server without
     entering a URL. Search for Love by Musiq Soulchild, play and seek, then check
     the explicit queue, Autoplay and a failed song's Retry and other versions.

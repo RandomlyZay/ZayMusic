@@ -52,7 +52,7 @@ struct OfflineLibrary {
 
     /// Keep enough room for iOS and the staged copy during commit. A bounded window avoids
     /// handing thousands of simultaneous tasks to the OS or retrying failures in a loop.
-    func batch(marks: [String: DownloadMark], attempted: Set<String>, free: UInt64, limit: Int = 2) -> Batch {
+    func batch(marks: [String: DownloadMark], attempted: Set<String>, free: UInt64, paused: Bool = false, limit: Int = 2) -> Batch {
         var result = Batch()
         var capacity = free - min(free, 1_000_000_000)
         var candidates: [Track] = []
@@ -72,6 +72,7 @@ struct OfflineLibrary {
             } else if upgrade { upgrades.append(track) }
             else { candidates.append(track) }
         }
+        guard !paused else { return result }
         // Fill gaps before upgrading playable AAC copies.
         for track in candidates + upgrades {
             if result.songs.count + result.active >= limit { break }

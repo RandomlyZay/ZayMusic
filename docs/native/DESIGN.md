@@ -85,7 +85,9 @@ clients use the same palette.
   recovery. Undo or Recently Deleted can recover a song. Future imports respect
   deliberate removals.
 - Library audio syncs automatically on Wi-Fi and cellular, including the first
-  sync and bulk imports. When space is limited, preserve downloaded
+  sync and bulk imports. Pause in Downloads suspends transfers until Resume,
+  including after relaunch. Streaming and library edits remain available.
+  When space is limited, preserve downloaded
   music and prioritize liked songs.
 - The server address is fixed. Google authorization is renewed on the server.
   The separate browser session and its diagnostics live in Advanced.

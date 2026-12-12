@@ -80,6 +80,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     private let commands = DispatchQueue(label: "io.zaymusic.downloads.commands")
     // Accessed on the commands queue. Jobs wait for restore before using new tickets.
     private var restored = false
+    private var transfers: [Int: URLSessionTask] = [:]
     private var waitingToRestore: [() -> Void] = []
     lazy var session: URLSession = {
         let configuration = URLSessionConfiguration.background(withIdentifier: "io.zaymusic.downloads")
@@ -95,31 +96,31 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         self.core = core
         super.init()
         session.getAllTasks { tasks in
-            var active: [[String: Any]] = []
-            for task in tasks {
-                let ticket = decodeJSON(task.taskDescription ?? "{}")
-                // Stale background tasks may still target the old host. Recover their
-                // missing tickets below and let the sync coordinator retry on production.
-                guard let url = task.originalRequest?.url, var origin = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-                    task.cancel(); continue
-                }
-                // Old tasks retain their original network policy. Requeue restricted
-                // requests and obsolete AAC transfers through the normal recovery path.
-                if Self.oldAACRequest(url) || task.originalRequest?.allowsCellularAccess == false
-                    || ticket["cellular"] as? Bool == false || ticket["wifiOnly"] as? Bool == true {
-                    task.cancel()
-                    continue
-                }
-                origin.path = ""; origin.query = nil; origin.fragment = nil
-                guard let address = origin.string, serverOriginKey(address) == serverOriginKey(server),
-                      let id = ticket["id"] as? String, let generation = ticket["ticket"] as? UInt64,
-                      (try? core.downloadActive(id: id, ticket: generation)) == true else { task.cancel(); continue }
-                active.append(ticket)
-                _ = try? core.beginDownload(id: id, ticket: generation, taskKey: "ios:\(task.taskIdentifier)")
-                if task.state == .suspended { task.resume() }
-            }
-            try? core.recoverDownloads(activeJson: encodeJSON(active))
             self.commands.async {
+                var active: [[String: Any]] = []
+                for task in tasks {
+                    let ticket = decodeJSON(task.taskDescription ?? "{}")
+                    // Stale background tasks may still target the old host. Recover their
+                    // missing tickets below and let the sync coordinator retry on production.
+                    guard let url = task.originalRequest?.url, var origin = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+                        task.cancel(); continue
+                    }
+                    // Old tasks retain their original network policy. Requeue restricted
+                    // requests and obsolete AAC transfers through the normal recovery path.
+                    if Self.oldAACRequest(url) || task.originalRequest?.allowsCellularAccess == false
+                        || ticket["cellular"] as? Bool == false || ticket["wifiOnly"] as? Bool == true {
+                        task.cancel()
+                        continue
+                    }
+                    origin.path = ""; origin.query = nil; origin.fragment = nil
+                    guard let address = origin.string, serverOriginKey(address) == serverOriginKey(server),
+                          let id = ticket["id"] as? String, let generation = ticket["ticket"] as? UInt64,
+                          (try? core.downloadActive(id: id, ticket: generation)) == true else { task.cancel(); continue }
+                    active.append(ticket)
+                    _ = try? core.beginDownload(id: id, ticket: generation, taskKey: "ios:\(task.taskIdentifier)")
+                    self.track(task)
+                }
+                try? core.recoverDownloads(activeJson: encodeJSON(active))
                 self.restored = true
                 let waiting = self.waitingToRestore
                 self.waitingToRestore = []
@@ -127,6 +128,28 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
                 self.changed()
                 NotificationCenter.default.post(name: .nativeTransferEnded, object: self)
             }
+        }
+    }
+
+    // Keep task state changes on the same serial queue as restoration and
+    // enqueue. A late callback always uses the latest choice after rapid taps.
+    func applyPausePreference() {
+        commands.async {
+            for task in self.transfers.values { self.applyPreference(to: task) }
+        }
+    }
+
+    private func track(_ task: URLSessionTask) {
+        guard task.state == .running || task.state == .suspended else { return }
+        transfers[task.taskIdentifier] = task
+        applyPreference(to: task)
+    }
+
+    private func applyPreference(to task: URLSessionTask) {
+        switch DownloadPause.action(for: task.state, paused: DownloadPause.load()) {
+        case .suspend: task.suspend()
+        case .resume: task.resume()
+        case .none: break
         }
     }
 
@@ -143,6 +166,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
                 var started = 0
                 var failed = 0
                 for song in songs {
+                    guard !DownloadPause.load() else { break }
                     do { if try self.enqueue(song) { started += 1 } }
                     catch { failed += 1 }
                 }
@@ -169,7 +193,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
             task.cancel()
             throw error
         }
-        task.resume()
+        track(task)
         return true
     }
 
@@ -237,6 +261,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         changed()
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        commands.async { self.transfers[task.taskIdentifier] = nil }
         defer { NotificationCenter.default.post(name: .nativeTransferEnded, object: self) }
         guard let error else { return }
         let value = decodeJSON(task.taskDescription ?? "{}")

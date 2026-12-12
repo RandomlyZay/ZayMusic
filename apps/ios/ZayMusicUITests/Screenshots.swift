@@ -228,6 +228,18 @@ final class Screenshots: XCTestCase {
         reveal(downloads, app: app)
         downloads.tap()
         XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 10))
+        let pauseDownloads = app.buttons["downloads-pause"]
+        XCTAssertTrue(pauseDownloads.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["downloads-sync"].exists)
+        pauseDownloads.tap()
+        let resumeDownloads = app.buttons["downloads-resume"]
+        XCTAssertTrue(resumeDownloads.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Downloads paused"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["downloads-pause"].exists)
+        XCTAssertFalse(app.buttons["downloads-sync"].exists)
+        resumeDownloads.tap()
+        XCTAssertTrue(app.buttons["downloads-pause"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["downloads-sync"].exists)
         tapBack(to: "Settings", app: app)
 
         for page in ["Jobs", "Imports", "YouTube Playlists"] {

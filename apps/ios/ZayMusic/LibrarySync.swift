@@ -6,7 +6,9 @@ import UIKit
 /// Per-server sync. A refresh reads the authoritative library, while transfer callbacks
 /// only refill the bounded window. Completed local copies stay usable during outages.
 @MainActor final class LibrarySync: ObservableObject {
-    @Published private(set) var status = "Checking library…"
+    @Published private(set) var paused = DownloadPause.load()
+    @Published private var syncStatus = "Checking library…"
+    var status: String { paused ? "Downloads paused" : syncStatus }
     @Published private(set) var total = 0
     @Published private(set) var ready = 0
     @Published private(set) var needsRetry = false
@@ -76,6 +78,14 @@ import UIKit
         }
     }
 
+    func setPaused(_ value: Bool) {
+        guard value != paused else { return }
+        DownloadPause.save(value)
+        paused = value
+        music?.downloads?.applyPausePreference()
+        if !value { request(refresh: true, retry: true) }
+    }
+
     func request(refresh: Bool, retry: Bool = false) {
         guard let music, !music.fixture else { return }
         if retry { attempted.removeAll() }
@@ -96,7 +106,7 @@ import UIKit
                 pendingRefill = false
                 pendingRefresh = false
                 guard online else {
-                    status = "Offline • Downloads only"
+                    syncStatus = "Offline • Downloads only"
                     continue
                 }
                 guard let core = music.core, let downloads = music.downloads else { continue }
@@ -122,17 +132,21 @@ import UIKit
                     }
                     guard let library = catalog else { continue }
                     let attempted = self.attempted
+                    let paused = self.paused
                     let (batch, obsolete) = try await Task.detached(priority: .utility) {
                         let states = try core.downloadStates(songIdsJson: "[]")
                         let marks = downloadMarks(decodeJSON(states))
                         let obsolete = library.removed.intersection(marks.keys)
-                        let batch = library.batch(marks: marks, attempted: attempted, free: DownloadsModel.freeSpace())
+                        let batch = library.batch(marks: marks, attempted: attempted, free: DownloadsModel.freeSpace(), paused: paused)
                         return (batch, Array(obsolete))
                     }.value
                     guard music.core === core, music.downloads === downloads, !pendingRefresh else { continue }
                     try await downloads.remove(obsolete)
                     guard music.core === core, music.downloads === downloads, !pendingRefresh else { continue }
                     if ready != batch.ready { ready = batch.ready }
+                    // Metadata, removals and the ready count stay current while paused.
+                    // The user may have paused during either await above.
+                    guard !self.paused else { continue }
                     if !batch.songs.isEmpty {
                         self.attempted.formUnion(batch.songs.compactMap { $0["id"] as? String })
                         let result = await downloads.enqueueMany(batch.songs)
@@ -142,7 +156,7 @@ import UIKit
                     report(batch)
                 } catch {
                     guard music.core === core, music.downloads === downloads else { continue }
-                    status = "Couldn’t sync. Downloads are still available."
+                    syncStatus = "Couldn’t sync. Downloads are still available."
                     needsRetry = true
                 }
             }
@@ -151,10 +165,10 @@ import UIKit
 
     private func report(_ batch: OfflineLibrary.Batch) {
         needsRetry = batch.failed > 0 || batch.storageLimited
-        if batch.storageLimited { status = "Low storage • Liked Songs first" }
-        else if batch.active > 0 || !batch.songs.isEmpty { status = "Syncing your library" }
-        else if batch.failed > 0 { status = "Some songs couldn’t download" }
-        else { status = total > 0 ? "Available offline" : "Save music to listen offline" }
+        if batch.storageLimited { syncStatus = "Low storage • Liked Songs first" }
+        else if batch.active > 0 || !batch.songs.isEmpty { syncStatus = "Syncing your library" }
+        else if batch.failed > 0 { syncStatus = "Some songs couldn’t download" }
+        else { syncStatus = total > 0 ? "Available offline" : "Save music to listen offline" }
     }
 
     nonisolated private static func readLibrary(_ core: NativeCore, existing: OfflineLibrary?) throws -> OfflineLibrary {

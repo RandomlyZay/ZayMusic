@@ -1,4 +1,32 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// A user pause survives background wakes and relaunches, independently of playback.
+enum DownloadPause {
+    private static let key = "downloads.paused"
+
+    static func load(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: key)
+    }
+
+    static func save(_ paused: Bool, to defaults: UserDefaults = .standard) {
+        defaults.set(paused, forKey: key)
+    }
+
+    enum Action { case suspend, resume, none }
+
+    /// Repeated suspension can require multiple resumes. Only change a live task
+    /// when its state differs from the current preference.
+    static func action(for state: URLSessionTask.State, paused: Bool) -> Action {
+        switch (state, paused) {
+        case (.running, true): return .suspend
+        case (.suspended, false): return .resume
+        default: return .none
+        }
+    }
+}
 
 /// One song's offline state, as rows, menus and collection toggles show it.
 struct DownloadMark: Equatable {

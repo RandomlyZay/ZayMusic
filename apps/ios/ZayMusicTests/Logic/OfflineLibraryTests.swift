@@ -15,6 +15,18 @@ final class OfflineLibraryTests: XCTestCase {
         XCTAssertTrue(next.songs.isEmpty)
     }
 
+    func testPausePreservesCountsAndBlocksRefillsUntilResume() throws {
+        let library = try XCTUnwrap(OfflineLibrary(snapshot))
+        let marks = ["a": DownloadMark(state: "ready"), "b": DownloadMark(state: "downloading", progress: 0.5)]
+        let paused = library.batch(marks: marks, attempted: [], free: 4_000_000_000, paused: true)
+        XCTAssertTrue(paused.songs.isEmpty)
+        XCTAssertEqual(paused.ready, 1)
+        XCTAssertEqual(paused.active, 1)
+        XCTAssertEqual(paused.failed, 0)
+        let resumed = library.batch(marks: marks, attempted: [], free: 4_000_000_000, paused: false)
+        XCTAssertEqual(resumed.songs.compactMap { $0["id"] as? String }, ["c"])
+    }
+
     func testInitialBulkAndSingleSavesShareOneTransferWindow() throws {
         let library = try XCTUnwrap(OfflineLibrary(snapshot))
         let batch = library.batch(marks: [:], attempted: [], free: 4_000_000_000, limit: 3)
