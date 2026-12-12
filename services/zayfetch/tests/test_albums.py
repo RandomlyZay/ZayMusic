@@ -196,7 +196,7 @@ def test_search_response_includes_albums(monkeypatch):
     album = {"browseId": "MPREb_g9n", "title": "Views", "artist": "Drake",
              "year": 2016, "explicit": True, "thumbnails": []}
     monkeypatch.setattr(main, "_music_search", lambda q, count, **kw: ([], [album], "Drake"))
-    monkeypatch.setattr(main, "_search_yt_dlp", lambda q, count: [])
+    monkeypatch.setattr(main, "_search_ytmusic", lambda *args: [])
     # hermetic: suggestions must not hit the live network here
     from zayfetch import discovery
     monkeypatch.setattr(discovery, "ytm_suggestions", lambda q, limit=8: [])

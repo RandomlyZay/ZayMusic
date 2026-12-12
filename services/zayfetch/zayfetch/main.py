@@ -1145,8 +1145,7 @@ def metadata_lookup(
 @app.get("/search", response_model=SearchResponse, dependencies=[Depends(require_token)])
 def search(q: str = Query(..., min_length=1), limit: int = Query(10, ge=1, le=50),
            source: str = Query("all", pattern="^(all|music|youtube)$")) -> SearchResponse:
-    """YouTube Music + YouTube search. No third-party catalog: ranking is
-    pure YouTube signal. Never filters; only ranks (§8.3)."""
+    """Search YouTube Music songs, videos and albums."""
     count = max(limit, 20)
     suggest_f = search_jobs.lookup(discovery.ytm_suggestions, q, 8)
     aq, tq = discovery.split_artist_title(q)
@@ -1348,18 +1347,20 @@ def _resolve_similar(similar: list, budget: int) -> list[Candidate]:
 def _search_providers(
     q: str, count: int, source: str
 ) -> tuple[list[Candidate], list[dict], str]:
-    """The pre-catalog provider fan-out (YTM + YouTube)."""
+    """Keep the existing source selectors, all backed by YouTube Music."""
     if source == "music":
         return _music_search(q, count)
     if source == "youtube":
-        # Same artist signal as the music path — the frontend merges both
-        # responses by score, so they must be ranked with identical inputs.
-        cands_f = search_jobs.lookup(_search_yt_dlp, q, count, slow=True)
+        cands_f = search_jobs.lookup(_search_ytmusic, q, count, "videos")
         meta_f = search_jobs.lookup(_search_metadata, q)
         cands = search_jobs.result(cands_f, 4, [])
         _, _, top_artist = search_jobs.result(meta_f, 0.1, ([], [], ""))
         return cands, [], top_artist
-    return _search_both(q, count)
+    # Avoid serial pagination on every keystroke. The unfiltered search
+    # also contributes featured videos that can differ from the Videos tab.
+    limit = min(20, count)
+    videos = search_jobs.lookup(_search_ytmusic, q, limit, "videos")
+    return _music_search(q, limit, video_search=videos)
 
 
 def _iphone_source(song_id: str) -> Path:
@@ -1725,26 +1726,25 @@ def delete_job(job_id: str) -> OkResponse:
 # ---------------------------------------------------------------------------
 
 
-def _music_search(query: str, limit: int, *, youtube=None) -> tuple[list[Candidate], list[dict], str]:
+def _music_search(query: str, limit: int, *, video_search=None) -> tuple[list[Candidate], list[dict], str]:
     """Prefer tagged songs, but give videos time to match a more specific query."""
     started = time.monotonic()
     songs = search_jobs.lookup(_search_ytmusic, query, limit)
     meta = search_jobs.lookup(_search_metadata, query)
     words = set(re.findall(r"\w+", query.casefold()))
 
-    # Give tagged recordings a head start. A complete match can return
-    # promptly, even if a video provider is stalled.
-    hits = search_jobs.result(songs, 1 if youtube else 3, [])
-    jobs = (songs, meta, youtube) if youtube else (songs,)
+    # Prefer tagged songs, but keep a slow Songs tab from blocking videos.
+    search_jobs.result(songs, 1 if video_search else 3, [])
+    jobs = (songs, meta, video_search) if video_search else (songs,)
     while True:
         # Snapshot pending jobs before reading results so a completion
         # between these steps can never leave us waiting on the wrong job.
         pending = [job for job in jobs if not job.done()]
         hits = search_jobs.result(songs, 0, [])
-        videos = search_jobs.result(youtube, 0, []) if youtube else []
-        if not pending or (hits and not youtube):
+        videos = search_jobs.result(video_search, 0, []) if video_search else []
+        if not pending or (hits and not video_search):
             break
-        featured, albums, _ = search_jobs.result(meta, 0, ([], [], "")) if youtube else ([], [], "")
+        featured, albums, _ = search_jobs.result(meta, 0, ([], [], "")) if video_search else ([], [], "")
         candidates = hits + featured + videos
         if any(words.issubset(re.findall(r"\w+", f"{c.title} {c.channel}".casefold()))
                for c in candidates):
@@ -1762,22 +1762,14 @@ def _music_search(query: str, limit: int, *, youtube=None) -> tuple[list[Candida
     # Include jobs that completed during the final metadata wait.
     timed_out = any(not job.done() or job.cancelled() for job in jobs)
     hits = search_jobs.result(songs, 0, [])
-    if youtube:
-        videos = featured + search_jobs.result(youtube, 0, [])
+    if video_search:
+        videos = featured + search_jobs.result(video_search, 0, [])
     if timed_out and not (hits or videos or albums):
         raise HTTPException(503, "Search is taking too long. Try again.")
     if any(is_album_intent(query, a["title"], a["artist"]) for a in albums):
         expanded = search_jobs.lookup(_album_candidates, query, slow=True)
         hits = hits + search_jobs.result(expanded, 0.1, [])
     return hits + videos, albums, top_artist
-
-
-def _search_both(query: str, limit: int = 20) -> tuple[list[Candidate], list[dict], str]:
-    youtube = search_jobs.lookup(_search_yt_dlp, query, limit, slow=True)
-    # ytmusicapi paginates serially. Mix its first song page with YouTube
-    # instead of fetching several continuations on every keystroke. Explicit
-    # source=music searches can still request all 50 Music candidates.
-    return _music_search(query, min(20, limit), youtube=youtube)
 
 
 def _album_candidates(query: str, max_albums: int = 2) -> list[Candidate]:
@@ -2143,10 +2135,11 @@ def _ytmusic_candidate(r: dict, *, video: bool = False) -> Candidate:
     )
 
 
-def _search_ytmusic(query: str, limit: int) -> list[Candidate]:
+def _search_ytmusic(query: str, limit: int, kind: str = "songs") -> list[Candidate]:
     try:
-        results = discovery.ytmusic_call("search", query, filter="songs", limit=limit)
-        return [_ytmusic_candidate(r) for r in results or [] if r.get("videoId")]
+        results = discovery.ytmusic_call("search", query, filter=kind, limit=limit)
+        return [_ytmusic_candidate(r, video=kind == "videos") for r in results or []
+                if r.get("videoId") and (kind != "videos" or r.get("isAvailable", True))]
     except Exception as e:
         log.warning("ytmusicapi search failed: %s", e)
         return []
