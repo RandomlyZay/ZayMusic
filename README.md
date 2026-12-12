@@ -118,7 +118,7 @@ Generated with `./scripts/gen-secrets.sh`.
 - Keep native Opus/AAC originals. iPhone streams and downloads use the original
   Opus packets in seekable MP4, with 24-bit Apple Lossless for devices and
   containers that need conversion. AAC renditions remain for older builds.
-  The phone upgrades old AAC copies over Wi-Fi and retains the previous
+  The phone upgrades old AAC copies on Wi-Fi or cellular and retains the previous
   file until the replacement commits. Previews use the best directly playable M4A.
 - No title-keyword filters on acquisition — rank and badge only.
 - Tailscale-only: only `127.0.0.1:${APP_PORT}` published; never host port 8080. No app-level login; the gateway refuses cross-site browser requests.

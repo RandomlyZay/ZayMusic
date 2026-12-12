@@ -171,7 +171,7 @@ final class Screenshots: XCTestCase {
         let app = launchFixtures()
         openSettings(app: app)
         XCTAssertFalse(app.switches["Autoplay"].exists)
-        XCTAssertTrue(app.switches["Single saves over cellular"].exists)
+        XCTAssertFalse(app.switches["Single saves over cellular"].exists)
         XCTAssertFalse(app.sliders["settings-volume"].exists)
         XCTAssertFalse(app.buttons["Cycle repeat"].exists)
         // The connection row reports the server's state without opening anything else.

@@ -375,7 +375,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             else { refreshUpcoming() }
         } catch { toasts.show("Autoplay could not be updated.", style: .error) }
     }
-    /// While a previous build's AAC file waits for its Wi-Fi upgrade, prefer
+    /// While a previous build's AAC file waits for its upgrade, prefer
     /// the original online. The older file is still available during outages.
     private func playbackURL(_ core: NativeCore, _ song: [String: Any], forceRemote: Bool = false) throws -> URL {
         let json = encodeJSON(song)

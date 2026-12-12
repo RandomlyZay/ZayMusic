@@ -57,7 +57,7 @@ belong in native settings or test command lines.
    the end and a newly synced MP4 in airplane mode. Compare the same tagged song
    before and after the update at a moderate hardware volume. The new target
    restores up to 4 dB without exceeding the original level. With an AAC download
-   from the previous build, confirm offline playback before and after Wi-Fi sync.
+   from the previous build, confirm offline playback before and after automatic sync.
 4. Let the library sync on Wi-Fi. Relaunch in airplane mode, open a previously
    unvisited label and play a downloaded track. Check an album plays in order.
 5. Reach the server over Tailscale on Wi-Fi and cellular. Interrupt and restore
@@ -68,8 +68,8 @@ belong in native settings or test command lines.
    large/concurrently edited playlists and downloads while suspended.
 8. Stage a label move with + and Done, then remove the final home. Check Undo,
    Recently Deleted and automatic recovery of the phone copy.
-9. Start an import on cellular. Only individual new saves should transfer until
-   Wi-Fi returns. Check low-space behavior retains existing downloads.
+9. Start a bulk import on cellular. Confirm initial sync, imports and audio upgrades
+   keep transferring across a switch to Wi-Fi. Check that low storage preserves existing downloads.
 10. Upgrade from the old build. Confirm the app reaches fedora-server without
     entering a URL. Search for Love by Musiq Soulchild, play and seek, then check
     the explicit queue, Autoplay and a failed song's Retry and other versions.

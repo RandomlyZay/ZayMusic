@@ -84,16 +84,8 @@ final class DownloadScreenLogicTests: XCTestCase {
         XCTAssertEqual(downloadStatusText(progress: 0.5, waiting: nil), "Downloading · 50%")
         XCTAssertEqual(downloadStatusText(progress: 0.004, waiting: nil), "Downloading · 1%")
         XCTAssertEqual(downloadStatusText(progress: 0, waiting: nil), "Waiting to download")
-        XCTAssertEqual(downloadStatusText(progress: 0.5, waiting: "Waiting for Wi-Fi"), "Waiting for Wi-Fi")
+        XCTAssertEqual(downloadStatusText(progress: 0.5, waiting: "Waiting for a connection"), "Waiting for a connection")
         XCTAssertEqual(downloadStatusText(progress: .nan, waiting: nil), "Waiting to download")
-    }
-
-    func testCellularRuleOnlyBlocksOnCellularOrNoNetwork() {
-        XCTAssertNil(downloadWaitReason(cellularAllowed: true, pathIsCellular: true, pathSatisfied: true))
-        XCTAssertNil(downloadWaitReason(cellularAllowed: false, pathIsCellular: false, pathSatisfied: true))
-        XCTAssertEqual(downloadWaitReason(cellularAllowed: false, pathIsCellular: true, pathSatisfied: true), "Waiting for Wi-Fi")
-        XCTAssertEqual(downloadWaitReason(cellularAllowed: false, pathIsCellular: false, pathSatisfied: false), "Waiting for Wi-Fi")
-        XCTAssertEqual(downloadWaitReason(cellularAllowed: true, pathIsCellular: false, pathSatisfied: false), "Waiting for a connection")
     }
 
     func testStorageCopyAndCapacityBar() {

@@ -122,12 +122,6 @@ func downloadStatusText(progress: Double, waiting: String?) -> String {
     return "Downloading · \(max(1, Int((value * 100).rounded())))%"
 }
 
-/// Why transfers are held back right now, or nil when they can run.
-func downloadWaitReason(cellularAllowed: Bool, pathIsCellular: Bool, pathSatisfied: Bool) -> String? {
-    if !cellularAllowed && (!pathSatisfied || pathIsCellular) { return "Waiting for Wi-Fi" }
-    return pathSatisfied ? nil : "Waiting for a connection"
-}
-
 /// "1.2 GB used · 48 GB free on this iPhone".
 func downloadStorageSummary(used: UInt64, free: UInt64) -> String {
     let usedText = ByteCountFormatter.string(fromByteCount: Int64(used), countStyle: .file)

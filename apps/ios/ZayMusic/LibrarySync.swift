@@ -15,7 +15,6 @@ import UIKit
     private weak var music: Music?
     private var subscriptions: Set<AnyCancellable> = []
     private let network = NWPathMonitor()
-    private var wifi = false
     private(set) var online = false
     private var catalog: OfflineLibrary?
     private var attempted = Set<String>()
@@ -54,16 +53,10 @@ import UIKit
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.request(refresh: false) }
             .store(in: &subscriptions)
-        center.publisher(for: .nativeDownloadsCellularChanged)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.request(refresh: false) }
-            .store(in: &subscriptions)
         network.pathUpdateHandler = { [weak self] path in
             let available = path.status == .satisfied
-            let wifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
             Task { @MainActor in
                 guard let self else { return }
-                self.wifi = wifi
                 self.online = available
                 self.request(refresh: available, retry: available)
             }
@@ -128,14 +121,12 @@ import UIKit
                         }
                     }
                     guard let library = catalog else { continue }
-                    let wifi = self.wifi
                     let attempted = self.attempted
                     let (batch, obsolete) = try await Task.detached(priority: .utility) {
                         let states = try core.downloadStates(songIdsJson: "[]")
                         let marks = downloadMarks(decodeJSON(states))
                         let obsolete = library.removed.intersection(marks.keys)
-                        let batch = library.batch(marks: marks, attempted: attempted, free: DownloadsModel.freeSpace(),
-                                                  wifi: wifi, allowCellular: BackgroundDownloads.cellularAllowed)
+                        let batch = library.batch(marks: marks, attempted: attempted, free: DownloadsModel.freeSpace())
                         return (batch, Array(obsolete))
                     }.value
                     guard music.core === core, music.downloads === downloads, !pendingRefresh else { continue }
@@ -144,7 +135,7 @@ import UIKit
                     if ready != batch.ready { ready = batch.ready }
                     if !batch.songs.isEmpty {
                         self.attempted.formUnion(batch.songs.compactMap { $0["id"] as? String })
-                        let result = await downloads.enqueueMany(batch.songs, cellularIDs: library.cellular.subtracting(batch.upgrades))
+                        let result = await downloads.enqueueMany(batch.songs)
                         guard music.core === core, music.downloads === downloads else { continue }
                         if result.failed > 0 { pendingRefill = true }
                     }
@@ -163,7 +154,6 @@ import UIKit
         if batch.storageLimited { status = "Low storage • Liked Songs first" }
         else if batch.active > 0 || !batch.songs.isEmpty { status = "Syncing your library" }
         else if batch.failed > 0 { status = "Some songs couldn’t download" }
-        else if batch.wifiPending { status = "Waiting for Wi-Fi" }
         else { status = total > 0 ? "Available offline" : "Save music to listen offline" }
     }
 
@@ -173,17 +163,11 @@ import UIKit
         let response = decodeJSON(text)
         if let existing, response["unchanged"] as? Bool == true,
            response["revision"] as? String == existing.revision { return existing }
-        let key = "ios.initialOfflineIDs"
-        let saved = try core.setting(key: key, value: nil)
-        let baseline = (try? JSONDecoder().decode([String].self, from: Data(saved.utf8))).map { Set($0) }
-        guard let snapshot = OfflineLibrary(response, initialIDs: baseline, supportsOpus: phoneSupportsOpus) else {
+        guard let snapshot = OfflineLibrary(response, supportsOpus: phoneSupportsOpus) else {
             throw CocoaError(.fileReadCorruptFile)
         }
         if snapshot.revision != existing?.revision {
             try core.cacheLibrary(snapshotJson: text)
-            if baseline != snapshot.initial {
-                _ = try core.setting(key: key, value: encodeJSON(Array(snapshot.initial)))
-            }
         }
         return snapshot
     }

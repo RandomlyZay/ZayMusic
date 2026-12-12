@@ -19,11 +19,9 @@ struct SettingsScreen: View {
 
 private struct DownloadsSettings: View {
     @EnvironmentObject private var music: Music
-    @AppStorage(BackgroundDownloads.cellularPreferenceKey) private var cellularDownloads = true
 
     var body: some View {
         Section {
-            Toggle("Single saves over cellular", isOn: Binding(get: { cellularDownloads }, set: { BackgroundDownloads.cellularAllowed = $0 }))
             NavigationLink(value: Route.page("Downloads")) {
                 LabeledContent {
                     Text(downloaded).foregroundStyle(.secondary)
@@ -34,7 +32,7 @@ private struct DownloadsSettings: View {
         } header: {
             Text("Offline listening")
         } footer: {
-            Text("Your whole library syncs automatically. The first sync and bulk imports always wait for Wi-Fi.")
+            Text("Your whole library syncs automatically over Wi-Fi and cellular.")
         }
     }
 

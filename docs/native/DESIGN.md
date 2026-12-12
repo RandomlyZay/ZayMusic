@@ -84,8 +84,8 @@ clients use the same palette.
 - Removing the last home retires the phone copy and starts 30-day server
   recovery. Undo or Recently Deleted can recover a song. Future imports respect
   deliberate removals.
-- Library audio syncs automatically. Initial and bulk downloads wait for Wi-Fi.
-  Individual saves can use cellular. When space is limited, preserve downloaded
+- Library audio syncs automatically on Wi-Fi and cellular, including the first
+  sync and bulk imports. When space is limited, preserve downloaded
   music and prioritize liked songs.
 - The server address is fixed. Google authorization is renewed on the server.
   The separate browser session and its diagnostics live in Advanced.

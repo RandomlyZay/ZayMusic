@@ -190,9 +190,9 @@ are historical where they describe a supported web client or hosted Linux CI.
   and server jobs are live and never show a saved copy.
 - The core tells the app when the queue, downloads or library change, so those screens don't
   poll. Jobs and imports still poll while visible, because the server can't notify the app.
-- Download state comes only from the core's catalog. Each request carries its own cellular
-  permission; a background session that refuses cellular overrules its requests and can't be
-  changed until relaunch.
+- Download state comes from the core's catalog. Wi-Fi and cellular use the same transfer
+  policy and audio quality. On upgrade, recover restricted background tasks with new tickets
+  because iOS keeps the original request's network policy across launches.
 - Each server owns a data directory. The server configured when switching first shipped keeps
   the original directory. Switching closes the background session on its command queue first,
   because starting a task on a closed session raises an exception.
