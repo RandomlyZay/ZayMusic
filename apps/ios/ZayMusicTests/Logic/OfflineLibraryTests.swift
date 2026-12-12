@@ -93,3 +93,37 @@ extension OfflineLibraryTests {
         XCTAssertNil(SavedSongs(songs: [track, another]).match(preview))
     }
 }
+
+extension OfflineLibraryTests {
+    func testOldAACUpgradesOnWifiAfterMissingSongsAndLeavesNativeM4AAlone() throws {
+        let response: [String: Any] = [
+            "songs": [["id": "old", "suffix": "opus"], ["id": "native", "suffix": "m4a"],
+                      ["id": "new", "suffix": "opus"]],
+            "revision": "v2", "removed": [String](), "singleIds": ["old", "new"]
+        ]
+        let library = try XCTUnwrap(OfflineLibrary(response, initialIDs: []))
+        let marks = downloadMarks(["old": ["state": "ready", "m4a": true],
+                                   "native": ["state": "ready", "m4a": true]])
+        let mobile = library.batch(marks: marks, attempted: [], free: 5_000_000_000, wifi: false, allowCellular: true)
+        XCTAssertEqual(mobile.songs.compactMap { $0["id"] as? String }, ["new"])
+        XCTAssertTrue(mobile.wifiPending)
+        XCTAssertEqual(mobile.ready, 2)
+        let wifi = library.batch(marks: marks, attempted: [], free: 5_000_000_000, wifi: true, allowCellular: true)
+        XCTAssertEqual(wifi.songs.compactMap { $0["id"] as? String }, ["new", "old"])
+        XCTAssertEqual(wifi.upgrades, ["old"])
+        let done = library.batch(marks: ["old": DownloadMark(state: "ready")],
+                                 attempted: [], free: 5_000_000_000, wifi: true, allowCellular: true)
+        XCTAssertTrue(done.upgrades.isEmpty)
+        XCTAssertFalse(done.songs.contains { $0["id"] as? String == "old" })
+    }
+
+    func testPhoneAudioKeepsOpusUnlessTheSystemNeedsAppleLossless() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/api/fetch/audio/song/original.mp4"))
+        XCTAssertEqual(phoneAudioURL(url, supportsOpus: true), url)
+        XCTAssertEqual(phoneAudioURL(url, supportsOpus: false).query, "alac=true")
+        let preview = try XCTUnwrap(URL(string: "https://example.invalid/api/fetch/preview/song"))
+        XCTAssertEqual(phoneAudioURL(preview, supportsOpus: false), preview)
+        let local = URL(fileURLWithPath: "/audio/track.mp4")
+        XCTAssertEqual(phoneAudioURL(local, supportsOpus: false), local)
+    }
+}

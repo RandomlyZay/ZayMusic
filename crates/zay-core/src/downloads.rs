@@ -68,17 +68,20 @@ pub(crate) fn clean_partial_files(root: &Path) -> Result<()> {
     }
     Ok(())
 }
-pub(crate) fn needs_aac(song: &Song) -> bool {
+pub(crate) fn needs_iphone_mp4(song: &Song) -> bool {
     cfg!(target_os = "ios")
         && song.preview_url.is_none()
-        && matches!(song.suffix.as_deref(), Some("opus" | "ogg" | "oga"))
+        && matches!(
+            song.suffix.as_deref(),
+            Some("opus" | "ogg" | "oga" | "webm")
+        )
 }
 pub(crate) fn legacy_audio(path: &str) -> bool {
     cfg!(target_os = "ios") && matches!(path.rsplit('.').next(), Some("opus" | "ogg" | "oga"))
 }
 fn extension(song: &Song) -> &str {
-    if needs_aac(song) {
-        return "m4a";
+    if needs_iphone_mp4(song) {
+        return "mp4";
     }
     let suffix = song.suffix.as_deref().unwrap_or("");
     match suffix.trim_start_matches('.') {
@@ -134,7 +137,12 @@ impl NativeCore {
             } else {
                 state
             };
-            states.insert(id, json!({"state":state,"progress":progress,"error":error}));
+            let mut mark = json!({"state":state,"progress":progress,"error":error});
+            // The phone compares this with the original format in its sync snapshot.
+            if cfg!(target_os = "ios") && path.ends_with(".m4a") {
+                mark["m4a"] = Value::Bool(true);
+            }
+            states.insert(id, mark);
         }
         Ok(Value::Object(states).to_string())
     }
@@ -185,6 +193,7 @@ impl NativeCore {
         if let Some((state, path, ticket)) = &existing {
             if state == "ready"
                 && !legacy_audio(path)
+                && !(needs_iphone_mp4(&song) && path.ends_with(".m4a"))
                 && owned_path(path)
                 && self.root.join(path).is_file()
             {
@@ -300,7 +309,7 @@ impl NativeCore {
             let target = self.root.join(&name);
             std::fs::rename(&incoming, &target).map_err(|_| err("Cannot commit offline file"))?;
             if db.execute("UPDATE downloads SET state='ready',path=?3,bytes=?4,total=?4,progress=1,error=NULL,task_key='' WHERE id=?1 AND generation=?2",params![id,ticket,name,bytes]).is_err(){let _=std::fs::remove_file(target);return Err(err("Cannot commit offline catalog"));}
-            if legacy_audio(&previous)
+            if (legacy_audio(&previous) || (needs_iphone_mp4(&song) && previous.ends_with(".m4a")))
                 && owned_path(&previous)
                 && previous.starts_with(&format!("audio/{}-", safe_id(&id)))
             {

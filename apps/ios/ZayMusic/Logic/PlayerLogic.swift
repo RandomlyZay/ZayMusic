@@ -30,6 +30,19 @@ func playerHeaderText(context: [String: Any], viaRadio: Bool) -> PlayerHeaderTex
     return PlayerHeaderText(caption: caption, title: name, collectionKind: id.isEmpty ? nil : kind)
 }
 
+/// The iPhone plays 4 dB hotter than the shared ReplayGain target. Unity stays the ceiling,
+/// so a track already at its original level is never amplified.
+let playerGainBoost = pow(10.0, 4.0 / 20.0)
+
+/// `gain` is the core's combined value (song ReplayGain attenuated by the listener's volume)
+/// and `volume` is that volume on its own. Capping at `volume` instead of at 1 keeps the
+/// listener's setting intact when the 4 dB boost would otherwise pass unity.
+func playerVolume(gain: Double, volume: Double) -> Float {
+    let ceiling = volume.isFinite ? min(max(volume, 0), 1) : 1
+    let bounded = gain.isFinite ? min(max(gain, 0), 1) : 1
+    return Float(min(ceiling, bounded * playerGainBoost))
+}
+
 /// Channels are normalized, nonlinear sRGB values.
 struct PlayerRGB: Equatable {
     let red: Double
@@ -93,4 +106,16 @@ func dominantPlayerColor(rgba: [UInt8]) -> PlayerRGB? {
     guard let bucket = buckets.max(by: { $0.count < $1.count }), bucket.count > 0 else { return nil }
     let divisor = Double(bucket.count) * 255
     return PlayerRGB(red: Double(bucket.red) / divisor, green: Double(bucket.green) / divisor, blue: Double(bucket.blue) / divisor)
+}
+
+/// The previous phone build used M4A for these sources. Native M4A files stay unchanged.
+func needsPhoneMP4(_ song: [String: Any]) -> Bool {
+    guard let suffix = song["suffix"] as? String else { return false }
+    return ["opus", "ogg", "oga", "webm"].contains(suffix)
+}
+
+func phoneAudioURL(_ url: URL, supportsOpus: Bool) -> URL {
+    guard !supportsOpus, !url.isFileURL, url.lastPathComponent == "original.mp4",
+          url.path.contains("/api/fetch/audio/") else { return url }
+    return url.appending(queryItems: [URLQueryItem(name: "alac", value: "true")])
 }

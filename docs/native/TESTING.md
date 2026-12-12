@@ -53,7 +53,11 @@ belong in native settings or test command lines.
    Confirm auto-advance continues without foregrounding the app.
 3. Listen to a continuous album on iPhone and mypc, including real Navidrome Opus/AAC.
    Repeat with shuffle/repeat and priority insertions. Silent WAV tests cannot
-   establish whether real audio has a gap.
+   establish whether real audio has a gap. Check a cold Opus stream, a seek near
+   the end and a newly synced MP4 in airplane mode. Compare the same tagged song
+   before and after the update at a moderate hardware volume. The new target
+   restores up to 4 dB without exceeding the original level. With an AAC download
+   from the previous build, confirm offline playback before and after Wi-Fi sync.
 4. Let the library sync on Wi-Fi. Relaunch in airplane mode, open a previously
    unvisited label and play a downloaded track. Check an album plays in order.
 5. Reach the server over Tailscale on Wi-Fi and cellular. Interrupt and restore

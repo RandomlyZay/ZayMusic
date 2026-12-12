@@ -131,8 +131,14 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             } catch { return [:] }
         }.value
         guard self.core === core, (snapshot["playbackEpoch"] as? NSNumber)?.uint64Value == playbackEpoch,
-              let gain = (snapshot["gain"] as? NSNumber)?.floatValue else { return }
-        player.volume = gain
+              snapshot["gain"] is NSNumber else { return }
+        applyGain(snapshot)
+    }
+    /// Applies the phone's hotter ReplayGain target, never past unity or the listener's volume.
+    private func applyGain(_ snapshot: [String: Any]) {
+        let gain = (snapshot["gain"] as? NSNumber)?.doubleValue ?? 1
+        let volume = (snapshot["volume"] as? NSNumber)?.doubleValue ?? 1
+        player.volume = playerVolume(gain: gain, volume: volume)
     }
     private func configureRemoteCommands() {
         let commands = MPRemoteCommandCenter.shared()
@@ -369,13 +375,26 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             else { refreshUpcoming() }
         } catch { toasts.show("Autoplay could not be updated.", style: .error) }
     }
+    /// While a previous build's AAC file waits for its Wi-Fi upgrade, prefer
+    /// the original online. The older file is still available during outages.
+    private func playbackURL(_ core: NativeCore, _ song: [String: Any], forceRemote: Bool = false) throws -> URL {
+        let json = encodeJSON(song)
+        guard var url = URL(string: try core.mediaUrl(songJson: json, download: forceRemote)) else {
+            throw CocoaError(.fileReadInvalidFileName)
+        }
+        if librarySync.online, url.isFileURL, url.pathExtension == "m4a", needsPhoneMP4(song),
+           let remote = URL(string: try core.mediaUrl(songJson: json, download: true)) {
+            url = remote
+        }
+        return phoneAudioURL(url, supportsOpus: phoneSupportsOpus)
+    }
+
     func topUpUpcoming() {
         guard let core, player.currentItem != nil else { return }
         let snapshot = decodeJSON((try? core.queueCommand(command: "{}")) ?? "{}")
         let existing = max(0, player.items().count - 1)
         for next in (snapshot["upcoming"] as? [[String: Any]] ?? []).prefix(2).dropFirst(existing) {
-            guard let text = try? core.mediaUrl(songJson: encodeJSON(next), download: false),
-                  let url = URL(string: text) else { break }
+            guard let url = try? playbackURL(core, next) else { break }
             player.insert(makeItem(url), after: player.items().last)
         }
         Task.detached { try? core.warmUpcoming() }
@@ -403,8 +422,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         forgetItems(except: currentItem)
         let snapshot = decodeJSON((try? core.queueCommand(command: "{}")) ?? "{}")
         for next in (snapshot["upcoming"] as? [[String: Any]] ?? []).prefix(2) {
-            guard let text = try? core.mediaUrl(songJson: encodeJSON(next), download: false),
-                  let url = URL(string: text) else { break }
+            guard let url = try? playbackURL(core, next) else { break }
             player.insert(makeItem(url), after: player.items().last)
         }
         Task.detached { try? core.warmUpcoming() }
@@ -438,7 +456,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     }
     private func isLibraryStream(_ item: AVPlayerItem) -> Bool {
         guard let url = (item.asset as? AVURLAsset)?.url else { return false }
-        return url.pathExtension == "m3u8" && url.path.contains("/fetch/listen/")
+        return url.lastPathComponent == "original.mp4" && url.path.contains("/api/fetch/audio/")
     }
     /// A failed item never leaves the UI claiming to play. Broken preloads are dropped and
     /// rebuilt when the queue reaches them.
@@ -458,14 +476,25 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             }
             return
         }
-        // A network or format failure gets one attempt using the seekable
-        // whole-file representation. This path never returns another playlist.
-        if isLibraryStream(item), wantsPlayback {
-            if player.currentItem === item, elapsed > 0 { savePosition() }
-            rebuild(forceRemote: true)
-            return
+        let failedURL = (item.asset as? AVURLAsset)?.url
+        let local = failedURL?.isFileURL ?? false
+        if wantsPlayback, let core, let failedURL, needsPhoneMP4(currentSong),
+           isLibraryStream(item) || (local && failedURL.pathExtension == "mp4") {
+            let json = encodeJSON(currentSong)
+            var fallback: URL?
+            if !local, let text = try? core.mediaUrl(songJson: json, download: false),
+               let saved = URL(string: text), saved.isFileURL, saved.pathExtension == "m4a" {
+                fallback = saved
+            } else if failedURL.query == nil,
+                      let text = try? core.mediaUrl(songJson: json, download: true), let remote = URL(string: text) {
+                fallback = phoneAudioURL(remote, supportsOpus: false)
+            }
+            if let fallback, fallback != failedURL {
+                if player.currentItem === item, elapsed > 0 { savePosition() }
+                rebuild(fallback: fallback)
+                return
+            }
         }
-        let local = (item.asset as? AVURLAsset)?.url.isFileURL ?? false
         let preview = (currentSong["id"] as? String)?.hasPrefix("yt:") == true
         player.pause()
         playing = false; wantsPlayback = false; resumeAfterRadio = false
@@ -477,7 +506,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         UIAccessibility.post(notification: .announcement, argument: playbackError)
         updatePlaybackStatus()
     }
-    func rebuild(start: Bool = true, forceRemote: Bool = false) {
+    func rebuild(start: Bool = true, forceRemote: Bool = false, fallback: URL? = nil) {
         failedSelection = nil
         retryOnline = false
         wantsPlayback = start
@@ -494,8 +523,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         let snapshot = command([:])
         guard let song = snapshot["current"] as? [String: Any] else { playing = false; wantsPlayback = false; setCurrent(nil); updatePlaybackStatus(); return }
         do {
-            let url = try core.mediaUrl(songJson: encodeJSON(song), download: forceRemote)
-            guard let url = URL(string: url) else { throw CocoaError(.fileReadInvalidFileName) }
+            let url = try fallback ?? playbackURL(core, song, forceRemote: forceRemote)
             let item = makeItem(url)
             activeItemID = ObjectIdentifier(item)
             player.insert(item, after: nil)
@@ -509,11 +537,10 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             // Prime the actual next queue item so AVFoundation can transition while suspended.
             let upcoming = snapshot["upcoming"] as? [[String: Any]] ?? []
             for next in upcoming.prefix(2) {
-                guard let text = try? core.mediaUrl(songJson: encodeJSON(next), download: false),
-                      let nextURL = URL(string: text) else { break }
+                guard let nextURL = try? playbackURL(core, next) else { break }
                 player.insert(makeItem(nextURL), after: player.items().last)
             }
-            player.volume = (snapshot["gain"] as? NSNumber)?.floatValue ?? 1
+            applyGain(snapshot)
             Task.detached { try? core.warmUpcoming() }
             if start { resume() } else { playing = false; updatePlaybackStatus() }
         } catch {
@@ -538,7 +565,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         let snapshot = command([:])
         activeItemID = player.currentItem.map(ObjectIdentifier.init)
         if let song = snapshot["current"] as? [String: Any] { setCurrent(song) }
-        player.volume = (snapshot["gain"] as? NSNumber)?.floatValue ?? 1
+        applyGain(snapshot)
         topUpUpcoming()
         updatePlaybackStatus()
         requestRadio()

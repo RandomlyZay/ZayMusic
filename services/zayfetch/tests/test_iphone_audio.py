@@ -1,5 +1,6 @@
 """Interactive audio and complete offline renditions of the same library track."""
 
+import json
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
@@ -7,6 +8,28 @@ import pytest
 from fastapi.testclient import TestClient
 
 from zayfetch import iphone_audio, main
+
+
+def _probe(data: bytes) -> dict:
+    return json.loads(subprocess.run([
+        "ffprobe", "-v", "error", "-show_streams", "-show_format", "-show_chapters",
+        "-of", "json", "pipe:0",
+    ], input=data, check=True, capture_output=True).stdout)
+
+
+def _packet_hashes(path) -> list[str]:
+    """Per-packet payload hashes, so container timing can't mask a re-encode."""
+    out = subprocess.run([
+        "ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0", "-c", "copy",
+        "-f", "framemd5", "-",
+    ], check=True, capture_output=True).stdout.decode()
+    hashes = []
+    for line in out.splitlines():
+        if line.startswith("#"):
+            continue
+        # stream, dts, pts, duration, size, md5[, side data ...]
+        hashes.append([field.strip() for field in line.split(",")][5])
+    return hashes
 
 
 @pytest.fixture
@@ -140,3 +163,141 @@ def test_cold_play_and_seeking_bypass_full_download_queue(library, monkeypatch, 
 def test_stream_rejects_unreadable_audio(library):
     library.write_bytes(b"bad audio")
     assert TestClient(main.app).get("/listen/original/index.m3u8").status_code == 503
+
+
+def test_original_route_remuxes_opus_packets_without_touching_source(library):
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=0.75:sample_rate=48000",
+        "-ac", "2", "-c:a", "libopus", str(library),
+    ], check=True)
+    original = library.read_bytes()
+    response = TestClient(main.app).get("/audio/original/original.mp4")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/mp4"
+    assert response.content[4:8] == b"ftyp"
+    assert response.content.index(b"moov") < response.content.index(b"mdat")
+    media = _probe(response.content)
+    assert [stream["codec_name"] for stream in media["streams"]] == ["opus"]
+    assert media["chapters"] == []
+    remuxed = library.with_suffix(".remux.mp4")
+    remuxed.write_bytes(response.content)
+    assert len(_packet_hashes(library)) > 20
+    assert _packet_hashes(remuxed) == _packet_hashes(library)
+    assert library.read_bytes() == original
+
+
+def test_original_route_cold_range_and_head_match_full_body(library):
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=0.6:sample_rate=48000",
+        "-c:a", "libopus", str(library),
+    ], check=True)
+    original = library.read_bytes()
+    client = TestClient(main.app)
+    route = "/audio/original/original.mp4"
+    first = client.get(route, headers={"Range": "bytes=0-1"})
+    assert first.status_code == 206
+    full = client.get(route)
+    assert full.status_code == 200
+    assert first.headers["content-range"] == f"bytes 0-1/{len(full.content)}"
+    assert first.content == full.content[:2]
+    head = client.head(route)
+    assert head.status_code == 200 and not head.content
+    assert head.headers["content-type"] == "audio/mp4"
+    assert int(head.headers["content-length"]) == len(full.content)
+    tail = client.get(route, headers={"Range": f"bytes={len(full.content) - 8}-"})
+    assert tail.status_code == 206 and tail.content == full.content[-8:]
+    assert library.read_bytes() == original
+
+
+def test_alac_query_is_24_bit_at_source_rate_and_channels(library):
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=0.5:sample_rate=48000",
+        "-ac", "2", "-c:a", "libopus", str(library),
+    ], check=True)
+    body = TestClient(main.app).get("/audio/original/original.mp4?alac=true").content
+    assert body[4:8] == b"ftyp" and body.index(b"moov") < body.index(b"mdat")
+    media = _probe(body)
+    assert len(media["streams"]) == 1
+    stream = media["streams"][0]
+    assert stream["codec_name"] == "alac"
+    assert stream["sample_fmt"] == "s32p"
+    assert stream["bits_per_raw_sample"] == "24"
+    assert (stream["sample_rate"], stream["channels"]) == ("48000", 2)
+
+
+def test_ogg_source_defaults_to_lossless_alac_keeping_rate_and_channels(library, monkeypatch):
+    ogg = library.with_suffix(".ogg")
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=0.5:sample_rate=44100",
+        "-ac", "1", "-c:a", "libvorbis", str(ogg),
+    ], check=True)
+    monkeypatch.setattr(main, "_navidrome_song_path", lambda song: f"{song}.ogg")
+    body = TestClient(main.app).get("/audio/original/original.mp4").content
+    media = _probe(body)
+    assert len(media["streams"]) == 1
+    stream = media["streams"][0]
+    assert stream["codec_name"] == "alac"
+    assert stream["sample_fmt"] == "s32p"
+    assert (stream["sample_rate"], stream["channels"]) == ("44100", 1)
+
+
+def test_legacy_aac_and_original_profiles_coexist_on_one_source(library):
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=0.5:sample_rate=48000",
+        "-c:a", "libopus", str(library),
+    ], check=True)
+    original = library.read_bytes()
+    client = TestClient(main.app)
+    legacy = client.get("/audio/original")
+    modern = client.get("/audio/original/original.mp4")
+    lossless = client.get("/audio/original/original.mp4?alac=true")
+    assert legacy.status_code == modern.status_code == lossless.status_code == 200
+    assert [s["codec_name"] for s in _probe(legacy.content)["streams"]] == ["aac"]
+    assert [s["codec_name"] for s in _probe(modern.content)["streams"]] == ["opus"]
+    assert [s["codec_name"] for s in _probe(lossless.content)["streams"]] == ["alac"]
+    assert len({legacy.content, modern.content, lossless.content}) == 3
+    assert library.read_bytes() == original
+
+
+def test_profiles_cache_separately_and_forget_clears_every_rendition(library):
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=0.5:sample_rate=48000",
+        "-c:a", "libopus", str(library),
+    ], check=True)
+    client = TestClient(main.app)
+    cache = iphone_audio._CACHE
+    urls = [
+        "/audio/original",
+        "/audio/original/original.mp4",
+        "/audio/original/original.mp4?alac=true",
+    ]
+    for url in urls:
+        assert client.get(url).status_code == 200
+    entries = {path.name for path in cache.iterdir()}
+    assert len(entries) == len(urls)
+    assert not iphone_audio._READERS
+    bodies = [client.get(url).content for url in urls]
+    assert {path.name for path in cache.iterdir()} == entries
+    iphone_audio.forget(library)
+    assert not list(cache.iterdir())
+    assert client.get(urls[1]).content == bodies[1]
+    assert len(list(cache.iterdir())) == 1
+
+
+def test_remux_is_rebuilt_after_source_change(library):
+    client = TestClient(main.app)
+    route = "/audio/original/original.mp4"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=0.4:sample_rate=48000",
+        "-c:a", "libopus", str(library),
+    ], check=True)
+    first = client.get(route).content
+    subprocess.run([
+        "ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=duration=1.2:sample_rate=48000",
+        "-c:a", "libopus", str(library),
+    ], check=True)
+    second = client.get(route).content
+    remuxed = library.with_suffix(".latest.mp4")
+    remuxed.write_bytes(second)
+    assert first != second
+    assert _packet_hashes(remuxed) == _packet_hashes(library)

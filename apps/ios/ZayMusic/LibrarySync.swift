@@ -16,7 +16,7 @@ import UIKit
     private var subscriptions: Set<AnyCancellable> = []
     private let network = NWPathMonitor()
     private var wifi = false
-    private var online = false
+    private(set) var online = false
     private var catalog: OfflineLibrary?
     private var attempted = Set<String>()
     private var running = false
@@ -144,7 +144,7 @@ import UIKit
                     if ready != batch.ready { ready = batch.ready }
                     if !batch.songs.isEmpty {
                         self.attempted.formUnion(batch.songs.compactMap { $0["id"] as? String })
-                        let result = await downloads.enqueueMany(batch.songs, cellularIDs: library.cellular)
+                        let result = await downloads.enqueueMany(batch.songs, cellularIDs: library.cellular.subtracting(batch.upgrades))
                         guard music.core === core, music.downloads === downloads else { continue }
                         if result.failed > 0 { pendingRefill = true }
                     }
@@ -176,7 +176,7 @@ import UIKit
         let key = "ios.initialOfflineIDs"
         let saved = try core.setting(key: key, value: nil)
         let baseline = (try? JSONDecoder().decode([String].self, from: Data(saved.utf8))).map { Set($0) }
-        guard let snapshot = OfflineLibrary(response, initialIDs: baseline) else {
+        guard let snapshot = OfflineLibrary(response, initialIDs: baseline, supportsOpus: phoneSupportsOpus) else {
             throw CocoaError(.fileReadCorruptFile)
         }
         if snapshot.revision != existing?.revision {

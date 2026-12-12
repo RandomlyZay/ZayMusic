@@ -517,8 +517,10 @@ impl NativeCore {
         if !download {
             let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
             if let Ok(path) = db.query_row(
-                "SELECT path FROM downloads WHERE id=?1 AND state='ready'",
-                [&s.id],
+                // During a quality upgrade the old copy is still playable until
+                // the new ticket commits, even after a failed or cancelled transfer.
+                "SELECT path FROM downloads WHERE id=?1 AND (state='ready' OR (?2 AND path LIKE 'audio/%.m4a'))",
+                params![s.id, downloads::needs_iphone_mp4(&s)],
                 |r| r.get::<_, String>(0),
             ) {
                 let path = self.root.join(path);
@@ -529,14 +531,11 @@ impl NativeCore {
                 }
             }
         }
-        if downloads::needs_aac(&s) {
+        if downloads::needs_iphone_mp4(&s) {
             let id: String = url::form_urlencoded::byte_serialize(s.id.as_bytes()).collect();
-            let path = if download {
-                format!("audio/{id}")
-            } else {
-                format!("listen/{id}/index.m3u8")
-            };
-            return self.endpoint("fetch", &path).map(String::from);
+            return self
+                .endpoint("fetch", &format!("audio/{id}/original.mp4"))
+                .map(String::from);
         }
         if let Some(preview) = s.preview_url {
             return self
@@ -547,6 +546,9 @@ impl NativeCore {
         }
         let mut url = self.endpoint("rest", if download { "download" } else { "stream" })?;
         url.query_pairs_mut().append_pair("id", &s.id);
+        if cfg!(target_os = "ios") && !download {
+            url.query_pairs_mut().append_pair("format", "raw");
+        }
         Ok(url.to_string())
     }
     pub fn setting(&self, key: String, value: Option<String>) -> Result<String> {

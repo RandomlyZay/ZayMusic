@@ -1,4 +1,4 @@
-"""AAC renditions for AVFoundation. Originals and library tags never change."""
+"""AAC and original-quality renditions for AVFoundation. Originals never change."""
 
 from __future__ import annotations
 
@@ -53,17 +53,22 @@ def forget(source: Path) -> None:
     """Called before the original's 30-day retention window expires."""
     key = _cache_key(source)
     with _LOCKS[int(key[:2], 16) % len(_LOCKS)], _CACHE_LOCK:
-        (_CACHE / f"{key}.m4a").unlink(missing_ok=True)
+        for suffix in _SUFFIXES:
+            (_CACHE / f"{key}{suffix}").unlink(missing_ok=True)
 
 
 def _trim(now: float) -> None:
     entries = []
     size = 0
-    for path in _CACHE.glob("*.m4a"):
-        stat = path.stat()
-        size += stat.st_size
-        if path not in _READERS:
-            entries.append((stat.st_mtime, stat.st_size, path))
+    for pattern in ("*.m4a", "*.mp4"):
+        for path in _CACHE.glob(pattern):
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            size += stat.st_size
+            if path not in _READERS:
+                entries.append((stat.st_mtime, stat.st_size, path))
     for accessed, count, path in sorted(entries):
         if size <= _MAX_BYTES and accessed >= now - _MAX_AGE:
             break
@@ -77,31 +82,37 @@ def _cache_key(source: Path) -> str:
     return hashlib.sha256(repr(fingerprint).encode()).hexdigest()
 
 
+_SUFFIXES = (".m4a", ".original.mp4", ".alac.mp4")
+
+
 def _encode(source: Path, target: Path) -> None:
-    # No pictures, subtitles or metadata in the phone copy. Cover art and
-    # tags come from the catalog and needn't be duplicated for every track.
+    # Old clients keep their AAC route. For new clients preserve the Opus
+    # packets, or encode decoded samples as 24-bit ALAC at the source rate.
+    if target.name.endswith(".original.mp4"):
+        codec = ["-c:a", "copy"]
+    elif target.name.endswith(".alac.mp4"):
+        codec = ["-c:a", "alac", "-sample_fmt", "s32p"]
+    else:
+        codec = ["-c:a", "aac", "-profile:a", "aac_low", "-ac", "2", "-b:a", "192k"]
     with tempfile.NamedTemporaryFile(dir=_CACHE, suffix=".partial") as partial:
         subprocess.run([
             "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
             "-threads", "1", "-i", str(source), "-map", "0:a:0",
-            "-map_metadata", "-1", "-map_chapters", "-1", "-vn",
-            "-c:a", "aac", "-profile:a", "aac_low", "-ac", "2", "-b:a", "192k",
-            "-threads", "1", "-movflags", "+faststart", "-f", "ipod", partial.name,
+            "-map_metadata", "-1", "-map_chapters", "-1", "-vn", *codec,
+            "-threads", "1", "-movflags", "+faststart", "-f",
+            "ipod" if target.suffix == ".m4a" else "mp4", partial.name,
         ], check=True, timeout=240, capture_output=True)
-        if not os.fstat(partial.fileno()).st_size or _cache_key(source) != target.stem:
+        if not os.fstat(partial.fileno()).st_size or _cache_key(source) != target.name.split(".")[0]:
             raise OSError("Audio source changed")
-        # Publish the complete rendition atomically. Removing the temporary
-        # link on close leaves the cached file in place.
         with _CACHE_LOCK:
             os.link(partial.name, target)
 
 
-def rendition(source: Path, *, interactive: bool = False) -> FileResponse:
-    """Called on a worker thread. Concurrent range probes share one encode."""
+def _serve(source: Path, suffix: str, *, interactive: bool) -> FileResponse:
     try:
         _CACHE.mkdir(mode=0o700, exist_ok=True)
         key = _cache_key(source)
-        target = _CACHE / f"{key}.m4a"
+        target = _CACHE / f"{key}{suffix}"
         with _CACHE_LOCK:
             _READERS[target] = _READERS.get(target, 0) + 1
         try:
@@ -120,6 +131,16 @@ def rendition(source: Path, *, interactive: bool = False) -> FileResponse:
             raise
     except (OSError, subprocess.SubprocessError) as exc:
         raise HTTPException(503, "Couldn't prepare this song. Try again.") from exc
+
+
+def rendition(source: Path, *, interactive: bool = False) -> FileResponse:
+    """Called on a worker thread. Concurrent range probes share one encode."""
+    return _serve(source, ".m4a", interactive=interactive)
+
+
+def original_rendition(source: Path, *, interactive: bool = False, alac: bool = False) -> FileResponse:
+    suffix = ".alac.mp4" if alac or source.suffix.lower() != ".opus" else ".original.mp4"
+    return _serve(source, suffix, interactive=interactive)
 
 
 # Packed AAC HLS. Each segment contains an exact number of 1024-sample

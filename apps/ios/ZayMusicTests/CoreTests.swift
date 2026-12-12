@@ -3,6 +3,19 @@ import Combine
 import XCTest
 @testable import ZayMusic
 final class CoreTests: XCTestCase {
+    func testPhoneStreamsAndSavesTheSameOriginalAudio() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let core = try NativeCore(server: "https://example.invalid", directory: root.path)
+        let song = encodeJSON(["id": "song", "suffix": "opus"])
+        for download in [false, true] {
+            XCTAssertEqual(try core.mediaUrl(songJson: song, download: download),
+                           "https://example.invalid/api/fetch/audio/song/original.mp4")
+        }
+        let native = encodeJSON(["id": "native", "suffix": "flac"])
+        XCTAssertTrue(try core.mediaUrl(songJson: native, download: false).contains("format=raw"))
+    }
+
     func testSharedQueueAcrossSwiftBoundary() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -56,7 +69,8 @@ final class NativePlaybackTests: XCTestCase {
         music.applyModes(decodeJSON(try core.queueCommand(command: "{}")))
         await music.resetSavedVolume(for: core)
         XCTAssertEqual(core.volume(), 1)
-        XCTAssertEqual(music.player.volume, Float(pow(10, -6.0 / 20)), accuracy: 0.001)
+        // The phone targets 4 dB hotter, so a -6 dB track lands at -2 dB.
+        XCTAssertEqual(music.player.volume, Float(pow(10, -2.0 / 20)), accuracy: 0.001)
     }
 
     func testNativeQueueAutoAdvancesAcrossPreparedItems() async throws {
@@ -99,7 +113,8 @@ final class NativePlaybackTests: XCTestCase {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTAssertEqual(recents.compactMap { $0["id"] as? String }, ["C", "B", "A"])
-        XCTAssertEqual(music.player.volume, Float(pow(10, -12.0 / 20)), accuracy: 0.001)
+        // Auto-advance applies the same +4 dB target: -12 dB becomes -8 dB.
+        XCTAssertEqual(music.player.volume, Float(pow(10, -8.0 / 20)), accuracy: 0.001)
         withExtendedLifetime(observation) {}
     }
     private func silentWav() -> Data {

@@ -93,7 +93,8 @@ ZayFetch images to the host and tag them `zaymusic-zaymusic:<revision>` and
 and persistent music, Navidrome, ZayFetch and browser directories. Run
 `docker compose up -d --no-build --pull never` there. Keep the previous compose
 file and tags for rollback. Verify the revision at `/healthz`, then check
-`/rest/ping?f=json`, `/api/fetch/healthz` and a ranged AAC response through
+`/rest/ping?f=json`, `/api/fetch/healthz` and ranged requests to
+`/api/fetch/audio/{song_id}/original.mp4` and the legacy AAC route through
 the production gateway. Never replace live data with a development copy.
 
 The original playlists back the labels. The one-time Unsorted migration is
@@ -114,7 +115,11 @@ Generated with `./scripts/gen-secrets.sh`.
 
 ## Hard rules (abridged — see PLAN §14)
 
-- Keep native Opus/AAC originals. For iPhone playback, cache temporary AAC copies of incompatible files.
+- Keep native Opus/AAC originals. iPhone streams and downloads use the original
+  Opus packets in seekable MP4, with 24-bit Apple Lossless for devices and
+  containers that need conversion. AAC renditions remain for older builds.
+  The phone upgrades old AAC copies over Wi-Fi and retains the previous
+  file until the replacement commits. Previews use the best directly playable M4A.
 - No title-keyword filters on acquisition — rank and badge only.
 - Tailscale-only: only `127.0.0.1:${APP_PORT}` published; never host port 8080. No app-level login; the gateway refuses cross-site browser requests.
 - Service credentials (Navidrome password, ZayFetch token) live only in the gateway environment; clients never send or receive them.

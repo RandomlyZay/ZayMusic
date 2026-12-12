@@ -38,7 +38,7 @@ impossible. Evidence levels used below:
 | Autoplay/radio fetch, dedup, refill, cancellation | Core test | Code audit (toggle, refill) | Code audit (toggle, refill) |
 | YouTube preview playback, warm next URLs | Next-two warming; core test | Code audit | Code audit |
 | Gapless native playback | Stable shared lookahead | Handoff driver (three offline items advance); audible gaps need listening | Unit test (AVQueuePlayer prepared items); audible gaps need listening |
-| ReplayGain attenuation only | Core test | Handoff driver (per-track gain) | Unit test (per-item gain) |
+| ReplayGain attenuation only | Core test | Handoff driver (per-track gain) | Per-item gain with a +4 dB target adjustment capped at unity (Swift logic tests) |
 | MPRIS / desktop media keys | Platform | MPRIS calls verified headless; hardware keys on mypc pending | N/A: iOS uses remote commands (next row) |
 | Lock screen, remote commands, interruption, route change | Platform | N/A: MPRIS covers desktop | Play/pause/toggle/stop/next/previous/scrub, artwork; interruption unit test. Track buttons are kept instead of web's ±10 s skip (DECISIONS) |
 | Background audio, pause >30 s, locked auto-next | Platform | N/A | Audio background mode in IPA; device pending |

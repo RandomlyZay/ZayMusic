@@ -1,5 +1,8 @@
 import Foundation
 import UIKit
+import AVFoundation
+
+let phoneSupportsOpus = AVURLAsset.isPlayableExtendedMIMEType("audio/mp4; codecs=\"opus\"")
 
 func nativeFixtureMode() -> Bool {
     #if DEBUG
@@ -121,6 +124,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
                 guard let url = task.originalRequest?.url, var origin = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
                     task.cancel(); continue
                 }
+                if Self.oldAACRequest(url) { task.cancel(); continue }
                 origin.path = ""; origin.query = nil; origin.fragment = nil
                 guard let address = origin.string, serverOriginKey(address) == serverOriginKey(server),
                       let id = ticket["id"] as? String, let generation = ticket["ticket"] as? UInt64,
@@ -194,7 +198,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     /// A request always carries the current permission; resume data is never reused because it
     /// embeds the old request and would keep (or keep refusing) cellular access.
     private func makeTask(id: String, ticket: UInt64, song: [String: Any], url: URL, wifiOnly: Bool) -> URLSessionDownloadTask {
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: phoneAudioURL(url, supportsOpus: phoneSupportsOpus))
         request.allowsCellularAccess = !wifiOnly && Self.cellularAllowed
         request.timeoutInterval = 60
         request.networkServiceType = .background
@@ -314,9 +318,19 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
             changed(force: false)
         }
     }
+    // Tasks can outlive an app update. Never commit old AAC bytes under the new MP4 name.
+    private static func oldAACRequest(_ url: URL) -> Bool {
+        url.deletingLastPathComponent().path == "/api/fetch/audio"
+    }
+
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         let value = decodeJSON(downloadTask.taskDescription ?? "{}")
         guard let id = value["id"] as? String, let ticket = value["ticket"] as? UInt64 else { return }
+        if let url = downloadTask.originalRequest?.url, Self.oldAACRequest(url) {
+            try? core.failDownload(id: id, ticket: ticket, reason: "interrupted")
+            changed()
+            return
+        }
         let mime = downloadTask.response?.mimeType ?? ""
         guard let response = downloadTask.response as? HTTPURLResponse, (200...299).contains(response.statusCode), !mime.contains("json"), !mime.contains("text/html") else {
             try? core.failDownload(id: id, ticket: ticket, reason: "http"); changed(); return

@@ -17,7 +17,7 @@ struct OfflineLibrary {
     let cellular: Set<String>
     let initial: Set<String>
 
-    init?(_ response: [String: Any], initialIDs: Set<String>?) {
+    init?(_ response: [String: Any], initialIDs: Set<String>?, supportsOpus: Bool = true) {
         guard let songs = response["songs"] as? [[String: Any]],
               let removed = response["removed"] as? [String],
               let revision = response["revision"] as? String, !revision.isEmpty else { return nil }
@@ -27,7 +27,9 @@ struct OfflineLibrary {
             guard let id = song["id"] as? String, !id.isEmpty, !id.hasPrefix("yt:"),
                   seen.insert(id).inserted else { return nil }
             let size = (song["size"] as? NSNumber)?.uint64Value ?? 0
-            let estimate = UInt64(min(max((song["duration"] as? NSNumber)?.doubleValue ?? 300, 1), 86_400) * 25_000)
+            let lossless = needsPhoneMP4(song) && (!supportsOpus || song["suffix"] as? String != "opus")
+            let seconds = min(max((song["duration"] as? NSNumber)?.doubleValue ?? 300, 1), 86_400)
+            let estimate = UInt64(seconds * (lossless ? 300_000 : 25_000))
             tracks.append(Track(id: id, song: song, bytes: max(size, estimate),
                                 liked: present(song["starred"])))
         }
@@ -47,6 +49,7 @@ struct OfflineLibrary {
 
     struct Batch {
         var songs: [[String: Any]] = []
+        var upgrades = Set<String>()
         var storageLimited = false
         var wifiPending = false
         var ready = 0
@@ -61,11 +64,16 @@ struct OfflineLibrary {
         var result = Batch()
         var capacity = free - min(free, 1_000_000_000)
         var candidates: [Track] = []
+        var upgrades: [Track] = []
         for track in tracks {
             let state = marks[track.id]
-            let permitted = wifi || (allowCellular && cellular.contains(track.id))
-            if state?.ready == true { result.ready += 1 }
-            else if state?.active == true {
+            let upgrade = state?.m4a == true && needsPhoneMP4(track.song)
+            let permitted = wifi || (!upgrade && allowCellular && cellular.contains(track.id))
+            if state?.ready == true {
+                result.ready += 1
+                if !upgrade { continue }
+            }
+            if state?.active == true {
                 // A full window of paused Wi-Fi transfers must not block individual
                 // songs saved on the road. Keep their reserved space accounted for.
                 if permitted { result.active += 1 } else { result.wifiPending = true }
@@ -74,15 +82,18 @@ struct OfflineLibrary {
                 result.failed += 1
             } else if !permitted {
                 result.wifiPending = true
-            } else { candidates.append(track) }
+            } else if upgrade { upgrades.append(track) }
+            else { candidates.append(track) }
         }
-        for track in candidates {
+        // Fill gaps before upgrading playable AAC copies, always over Wi-Fi.
+        for track in candidates + upgrades {
             if result.songs.count + result.active >= limit { break }
             // Below 2 GB remaining only start likes. Never evict an existing download.
             guard (track.liked || capacity >= 1_000_000_000), track.bytes <= capacity / 2 else {
                 result.storageLimited = true
                 continue
             }
+            if marks[track.id]?.m4a == true { result.upgrades.insert(track.id) }
             result.songs.append(track.song)
             capacity -= track.bytes
         }

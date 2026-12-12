@@ -1378,6 +1378,14 @@ def iphone_rendition(song_id: str, request: Request) -> FileResponse:
     return iphone_audio.rendition(_iphone_source(song_id), interactive=interactive)
 
 
+@app.api_route("/audio/{song_id}/original.mp4", methods=["GET", "HEAD"], dependencies=[Depends(require_token)])
+def iphone_original(song_id: str, request: Request, alac: bool = Query(default=False)) -> FileResponse:
+    """Original-quality MP4: verbatim Opus copy, or ALAC where a copy cannot
+    be played (other eligible containers, or ?alac=true)."""
+    interactive = request.method == "HEAD" or "range" in request.headers
+    return iphone_audio.original_rendition(_iphone_source(song_id), interactive=interactive, alac=alac)
+
+
 @app.get("/listen/{song_id}/index.m3u8", dependencies=[Depends(require_token)])
 def iphone_playlist(song_id: str) -> Response:
     return iphone_audio.stream(_iphone_source(song_id))
