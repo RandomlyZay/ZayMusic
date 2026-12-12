@@ -543,7 +543,9 @@ impl NativeCore {
         match result {
             Ok(value) => {
                 let text = value.to_string();
-                if page != "Settings" {
+                // The synchronized search index already works offline. Avoid a
+                // database write for every additional keystroke.
+                if !matches!(page.as_str(), "Settings" | "Search") {
                     self.setting(key, Some(text.clone()))?;
                 }
                 Ok(text)

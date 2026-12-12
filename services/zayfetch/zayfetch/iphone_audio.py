@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import hashlib
+import io
+import math
 import os
 import subprocess
 import tempfile
 import threading
 import time
+from functools import lru_cache
 from pathlib import Path
 
+import mutagen
+from mutagen.id3 import ID3, PRIV
+
 from fastapi import HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 # Cache only derived audio in the container's temporary filesystem. A cache hit
 # always goes through a fresh authorized lookup of the original file first.
@@ -20,6 +26,8 @@ _MAX_BYTES = 2 * 1024**3
 _MAX_AGE = 24 * 3600
 _LOCKS = tuple(threading.Lock() for _ in range(64))
 _ENCODERS = threading.BoundedSemaphore(2)
+_RANGE_ENCODERS = threading.BoundedSemaphore(2)
+_SEGMENT_ENCODERS = threading.BoundedSemaphore(3)
 _CACHE_LOCK = threading.Lock()
 _READERS: dict[Path, int] = {}
 
@@ -72,7 +80,7 @@ def _cache_key(source: Path) -> str:
 def _encode(source: Path, target: Path) -> None:
     # No pictures, subtitles or metadata in the phone copy. Cover art and
     # tags come from the catalog and needn't be duplicated for every track.
-    with _ENCODERS, tempfile.NamedTemporaryFile(dir=_CACHE, suffix=".partial") as partial:
+    with tempfile.NamedTemporaryFile(dir=_CACHE, suffix=".partial") as partial:
         subprocess.run([
             "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
             "-threads", "1", "-i", str(source), "-map", "0:a:0",
@@ -88,23 +96,88 @@ def _encode(source: Path, target: Path) -> None:
             os.link(partial.name, target)
 
 
-def rendition(source: Path) -> FileResponse:
+def rendition(source: Path, *, interactive: bool = False) -> FileResponse:
     """Called on a worker thread. Concurrent range probes share one encode."""
     try:
         _CACHE.mkdir(mode=0o700, exist_ok=True)
         key = _cache_key(source)
         target = _CACHE / f"{key}.m4a"
-        with _LOCKS[int(key[:2], 16) % len(_LOCKS)]:
-            with _CACHE_LOCK:
-                _READERS[target] = _READERS.get(target, 0) + 1
-            try:
-                if not target.exists():
-                    _encode(source, target)
-                    with _CACHE_LOCK:
-                        _trim(time.time())
-                return _AudioFile(target, media_type="audio/mp4", headers={"Cache-Control": "private, no-store"})
-            except BaseException:
-                _release(target)
-                raise
+        with _CACHE_LOCK:
+            _READERS[target] = _READERS.get(target, 0) + 1
+        try:
+            if not target.exists():
+                # Older iPhones request byte ranges. Don't queue those behind
+                # bulk downloads or hold a striped lock while waiting for a slot.
+                slots = _RANGE_ENCODERS if interactive else _ENCODERS
+                with slots, _LOCKS[int(key[:2], 16) % len(_LOCKS)]:
+                    if not target.exists():
+                        _encode(source, target)
+                        with _CACHE_LOCK:
+                            _trim(time.time())
+            return _AudioFile(target, media_type="audio/mp4", headers={"Cache-Control": "private, no-store"})
+        except BaseException:
+            _release(target)
+            raise
     except (OSError, subprocess.SubprocessError) as exc:
         raise HTTPException(503, "Couldn't prepare this song. Try again.") from exc
+
+
+# Packed AAC HLS. Each segment contains an exact number of 1024-sample
+# frames, so both its start sample and 90 kHz transport timestamp are exact.
+_SEGMENT = 192 * 1024 / 48000
+_PREROLL = 24 * 1024 / 48000
+
+
+@lru_cache(maxsize=512)
+def _duration(source: Path, fingerprint: str) -> float:
+    audio = mutagen.File(source)
+    length = audio.info.length if audio else 0
+    if not 0 < length <= 24 * 3600:
+        raise ValueError("Invalid recording duration")
+    return length
+
+
+def stream(source: Path, number: int | None = None) -> Response:
+    """Prepare just the requested interval, including for a seek into a cold song."""
+    try:
+        length = _duration(source, _cache_key(source))
+        # Fold a short tail into the preceding segment instead of advertising
+        # a fragment too short to contain a complete AAC frame.
+        count = max(1, math.ceil((length - 0.75) / _SEGMENT))
+        if number is None:
+            lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:5",
+                     "#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-MEDIA-SEQUENCE:0"]
+            for index in range(count):
+                seconds = _SEGMENT if index + 1 < count else length - index * _SEGMENT
+                lines.extend([f"#EXTINF:{seconds:.6f},", f"{index}.aac"])
+            lines.append("#EXT-X-ENDLIST")
+            return Response("\n".join(lines) + "\n", media_type="application/vnd.apple.mpegurl",
+                            headers={"Cache-Control": "private, no-store"})
+        if not 0 <= number < count:
+            raise HTTPException(404, "No such audio segment")
+        start = number * _SEGMENT
+        # Warm the decoder and AAC encoder before each cut. Discard the
+        # preroll and the AAC priming frame to avoid gaps between segments.
+        offset = start - _PREROLL if number else 0
+        duration = (_SEGMENT if number + 1 < count else length - start) + (start - offset)
+        drop = 25 if number else 1
+        with _SEGMENT_ENCODERS:
+            data = subprocess.run([
+                "ffmpeg", "-nostdin", "-v", "error", "-threads", "1",
+                "-ss", f"{offset:.6f}", "-t", f"{duration:.6f}", "-i", str(source),
+                "-map", "0:a:0", "-ar", "48000", "-ac", "2", "-c:a", "aac",
+                "-aac_coder", "fast", "-b:a", "192k", "-threads", "1",
+                "-bsf:a", rf"noise=drop=lt(n\,{drop})", "-f", "adts", "pipe:1",
+            ], check=True, timeout=10, capture_output=True).stdout
+        if not data:
+            raise OSError("Missing audio segment")
+        # Packed audio carries its start timestamp in an ID3 private frame.
+        tag = ID3()
+        tag.add(PRIV(owner="com.apple.streaming.transportStreamTimestamp",
+                     data=round(start * 90000).to_bytes(8, "big")))
+        output = io.BytesIO()
+        tag.save(output, padding=lambda _: 0)
+        return Response(output.getvalue() + data, media_type="audio/aac",
+                        headers={"Cache-Control": "private, no-store"})
+    except (OSError, ValueError, mutagen.MutagenError, subprocess.SubprocessError) as exc:
+        raise HTTPException(503, "Couldn't stream this song. Try again.") from exc

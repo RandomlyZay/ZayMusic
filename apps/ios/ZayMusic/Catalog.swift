@@ -35,7 +35,8 @@ enum CatalogChange {
     private var contextsGeneration = 0
     private var refreshAfterLoad = false
     private var deleted = false
-    private var showsPreviousResults = false
+    private var searchDelay: Task<Void, Never>?
+    private var submittedTerm: String?
     private var playlistWrite: Task<Void, Never>?
     private static var seededFixturePages: Set<String> = []
 
@@ -92,16 +93,72 @@ enum CatalogChange {
         guard self.page != page || self.query != query else { await load(); return }
         self.page = page
         self.query = query
-        // Search keeps the last results up until the next ones arrive, so typing never blanks the list.
-        showsPreviousResults = Self.searchPages.contains(page) && !rows.isEmpty
-        if !showsPreviousResults {
-            rows = []
-            sections = []
-        }
+        searchDelay?.cancel()
+        rows = []
+        sections = []
         extra = [:]
         offline = false
         loaded = false
         await read()
+    }
+
+    func clearSearch() {
+        guard Self.searchPages.contains(page) else { return }
+        generation += 1
+        searchDelay?.cancel()
+        submittedTerm = nil
+        query = ""
+        loading = false
+        loaded = false
+        refreshAfterLoad = false
+        rows = []
+        sections = []
+        extra = [:]
+    }
+
+    /// Submit skips only the typing delay. It never starts a duplicate request.
+    func expediteSearch(_ text: String) {
+        if query == text { searchDelay?.cancel() }
+        else { submittedTerm = text }
+    }
+
+    /// Run the local lookup immediately. Only the network branch waits for a
+    /// typing pause. Either result can arrive first, including on a fresh install.
+    private func search(core: NativeCore, query: String, request: Int) async {
+        let immediate = submittedTerm == query || loaded
+        submittedTerm = nil
+        let delay = Task<Void, Never> {
+            if !immediate { try? await Task.sleep(for: .milliseconds(query.count == 1 ? 500 : 230)) }
+        }
+        searchDelay = delay
+        var results = SearchProgress()
+        await withTaskGroup(of: (Bool, String?).self) { group in
+            group.addTask {
+                (true, try? core.browse(page: "Search", query: query))
+            }
+            group.addTask { [weak self] in
+                await delay.value
+                guard await self?.generation == request else { return (false, nil) }
+                return (false, try? core.browse(page: "New music", query: query))
+            }
+            for await (local, response) in group {
+                guard generation == request else { group.cancelAll(); return }
+                guard let response else { continue }
+                let update = await Task.detached(priority: .userInitiated) { [results] in
+                    var next = results
+                    next.receive(decodeJSON(response), local: local)
+                    return (next, next.snapshot(query: query))
+                }.value
+                guard generation == request else { group.cancelAll(); return }
+                results = update.0
+                apply(update.1)
+            }
+        }
+        guard generation == request else { return }
+        searchDelay = nil
+        if results.online == nil {
+            error = "Couldn’t search online. Check your connection."
+        }
     }
 
     func refresh() async {
@@ -168,6 +225,10 @@ enum CatalogChange {
                 return
             }
             guard let core = music.core else { error = "Cannot open local catalog."; return }
+            if page == "Omnibar" && !emptySearch && !isYouTubeLink(query) {
+                await search(core: core, query: query, request: request)
+                return
+            }
             let needsFixture = music.fixture && (page == "Downloads" || page == "Queue")
                 && Self.seededFixturePages.insert(page).inserted
             let ref = collection
@@ -189,11 +250,6 @@ enum CatalogChange {
             if kind == "jobs" { music.refreshAttention() }
         } catch {
             guard generation == request else { return }
-            if showsPreviousResults {
-                showsPreviousResults = false
-                rows = []
-                sections = []
-            }
             if case CoreError.Failure(let message) = error {
                 accessDenied = youtubeAccessDenied(page: page, message: message)
             }
@@ -222,7 +278,6 @@ enum CatalogChange {
     }
 
     func apply(_ value: [String: Any], keepRecentContexts: Bool = false) {
-        showsPreviousResults = false
         rows = value["rows"] as? [[String: Any]] ?? []
         kind = value["kind"] as? String ?? "songs"
         title = value["title"] as? String ?? title
@@ -232,9 +287,6 @@ enum CatalogChange {
         if keepRecentContexts { extras["contexts"] = extra["contexts"] }
         extra = extras
         sections = extras["sections"] as? [[String: Any]] ?? []
-        if page == "Omnibar", !isYouTubeLink(query) {
-            (rows, sections) = musicResults(rows, query: query)
-        }
         if !collectionKind.isEmpty { hasCollectionCopy = true }
         error = nil
     }

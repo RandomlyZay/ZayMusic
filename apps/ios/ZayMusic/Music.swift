@@ -48,6 +48,8 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     var managedItems: Set<ObjectIdentifier> = []
     private var activeItemID: ObjectIdentifier?
     private var retryOnline = false
+    private var bufferingItem: ObjectIdentifier?
+    private var bufferTimeout: Task<Void, Never>?
     var itemObservers: [ObjectIdentifier: NSKeyValueObservation] = [:]
     /// The saved position to restore once the rebuilt current item is ready.
     var pendingResume: (item: ObjectIdentifier, position: Double)?
@@ -98,6 +100,21 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     private func updatePlaybackStatus() {
         let waiting = playing && player.timeControlStatus == .waitingToPlayAtSpecifiedRate
         if buffering != waiting { buffering = waiting }
+        let item = waiting ? player.currentItem : nil
+        let key = item.map(ObjectIdentifier.init)
+        if key != bufferingItem {
+            bufferingItem = key
+            bufferTimeout?.cancel()
+            if let item {
+                let seconds = isLibraryStream(item) ? 8 : 20
+                bufferTimeout = Task { [weak self, weak item] in
+                    do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+                    guard let self, let item, self.player.currentItem === item,
+                          self.playing, self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
+                    self.itemFailed(item, error: URLError(.timedOut))
+                }
+            }
+        }
         nowPlaying()
     }
     func resetSavedVolume(for core: NativeCore) async {
@@ -390,6 +407,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     /// Every queued AVPlayerItem is tracked so stale end and failure events are ignored.
     func makeItem(_ url: URL) -> AVPlayerItem {
         let item = AVPlayerItem(url: url)
+        if url.pathExtension == "m3u8" { item.preferredForwardBufferDuration = 8 }
         let key = ObjectIdentifier(item)
         managedItems.insert(key)
         itemObservers[key] = item.observe(\.status, options: [.new]) { [weak self] item, _ in
@@ -413,6 +431,10 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         pendingResume = nil
         if elapsed < pending.position - 1 { player.seek(to: CMTime(seconds: pending.position, preferredTimescale: 600)) }
     }
+    private func isLibraryStream(_ item: AVPlayerItem) -> Bool {
+        guard let url = (item.asset as? AVURLAsset)?.url else { return false }
+        return url.pathExtension == "m3u8" && url.path.contains("/fetch/listen/")
+    }
     /// A failed item never leaves the UI claiming to play. Broken preloads are dropped and
     /// rebuilt when the queue reaches them.
     func itemFailed(_ item: AVPlayerItem?, error: Error?) {
@@ -429,6 +451,13 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
                     itemObservers.removeValue(forKey: ObjectIdentifier(queued))?.invalidate()
                 }
             }
+            return
+        }
+        // A network or format failure gets one attempt using the seekable
+        // whole-file representation. This path never returns another playlist.
+        if isLibraryStream(item), wantsPlayback {
+            if player.currentItem === item, elapsed > 0 { savePosition() }
+            rebuild(forceRemote: true)
             return
         }
         let local = (item.asset as? AVURLAsset)?.url.isFileURL ?? false

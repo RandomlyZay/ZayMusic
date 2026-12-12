@@ -11,27 +11,12 @@ struct SearchScreen: View {
     @State private var query = ""
     @State private var chip: SearchChip = .all
     @State private var recent = RecentSearches()
-    /// The query the visible results belong to, so switching chips never waits 250 ms.
-    @State private var settled = ""
-
-    private struct Request: Equatable {
-        let chip: SearchChip
-        let query: String
-    }
-
-    private var request: Request { Request(chip: chip, query: query) }
     private var text: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var linked: Bool { isYouTubeLink(text) }
     private var showsChips: Bool { !text.isEmpty && !linked }
 
-    private var source: Catalog {
-        if linked { return omnibar }
-        switch chip {
-        case .library: return library
-        case .youtube: return omnibar
-        case .all, .songs, .albums, .artists: return omnibar
-        }
-    }
+    private var source: Catalog { chip == .library && !linked ? library : omnibar }
+    private var request: String { source.page + "|" + text }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -48,7 +33,16 @@ struct SearchScreen: View {
         .autocorrectionDisabled()
         .onSubmit(of: .search, submit)
         .task { await start() }
-        .task(id: request) { [request] in await run(request, immediate: false) }
+        .task(id: request) {
+            guard !Task.isCancelled else { return }
+            connect()
+            if text.isEmpty {
+                library.clearSearch()
+                omnibar.clearSearch()
+            } else {
+                await source.load(page: source.page, query: text)
+            }
+        }
     }
 
     private var chips: some View {
@@ -65,37 +59,20 @@ struct SearchScreen: View {
                      clear: clearRecent)
     }
 
-    private var results: some View {
-        SearchResults(catalog: source, chip: linked ? .all : chip, query: text,
-                      tapped: recordCurrent, search: search)
-            .id("\(settled)|\(linked ? "link" : chip.rawValue)")
+    @ViewBuilder private var results: some View {
+        if source.query == text {
+            SearchResults(catalog: source, chip: linked ? .all : chip, query: text,
+                          tapped: recordCurrent, search: search)
+                .id("\(text)|\(linked ? "link" : chip.rawValue)")
+        } else {
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 
     private func start() async {
         recent = RecentSearchStore.load()
         connect()
         await genres.load()
-    }
-
-    /// Typing waits 250 ms for the next keystroke; submitting or picking a chip does not.
-    private func run(_ request: Request, immediate: Bool) async {
-        let text = request.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        connect()
-        let target = isYouTubeLink(text) ? omnibar : catalog(for: request.chip)
-        if !immediate && text != settled {
-            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-        }
-        settled = text
-        await target.load(page: target.page, query: text)
-    }
-
-    private func catalog(for chip: SearchChip) -> Catalog {
-        switch chip {
-        case .library: return library
-        case .youtube: return omnibar
-        case .all, .songs, .albums, .artists: return omnibar
-        }
     }
 
     private func connect() {
@@ -107,18 +84,12 @@ struct SearchScreen: View {
     private func submit() {
         guard !text.isEmpty else { return }
         record(text)
-        settled = text
-        let request = self.request
-        Task { await run(request, immediate: true) }
+        source.expediteSearch(text)
     }
 
-    /// Repeats a recent search or a suggestion: the query changes and searches at once.
     private func search(_ term: String) {
         query = term
-        record(term)
-        settled = term
-        let request = Request(chip: chip, query: term)
-        Task { await run(request, immediate: true) }
+        submit()
     }
 
     private func recordCurrent() { record(text) }
@@ -323,6 +294,8 @@ private struct SearchResults: View {
     @ViewBuilder private var placeholder: some View {
         if selecting {
             EmptyView()
+        } else if catalog.loading && shown.rows.isEmpty {
+            ProgressView()
         } else if catalog.loading || !catalog.loaded || catalog.error != nil {
             CatalogPlaceholder(catalog: catalog)
         } else if shown.rows.isEmpty {

@@ -6,6 +6,15 @@ final class OfflineLibraryTests: XCTestCase {
         "songs": [["id": "a"], ["id": "b", "starred": "1"], ["id": "c"]],
         "removed": ["d"], "singleIds": ["a", "b"], "revision": "one"
     ]
+    func testBulkSyncLeavesRoomForPlayback() throws {
+        let library = try XCTUnwrap(OfflineLibrary(snapshot, initialIDs: nil))
+        let first = library.batch(marks: [:], attempted: [], free: 4_000_000_000, wifi: true, allowCellular: true)
+        XCTAssertEqual(first.songs.compactMap { $0["id"] as? String }, ["b", "a"])
+        let busy = ["a": DownloadMark(state: "downloading"), "b": DownloadMark(state: "downloading")]
+        let next = library.batch(marks: busy, attempted: [], free: 4_000_000_000, wifi: true, allowCellular: true)
+        XCTAssertTrue(next.songs.isEmpty)
+    }
+
     func testInitialAndBulkWaitForWifi() throws {
         let initial = try XCTUnwrap(OfflineLibrary(snapshot, initialIDs: nil))
         XCTAssertTrue(initial.cellular.isEmpty)

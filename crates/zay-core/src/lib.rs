@@ -531,9 +531,12 @@ impl NativeCore {
         }
         if downloads::needs_aac(&s) {
             let id: String = url::form_urlencoded::byte_serialize(s.id.as_bytes()).collect();
-            return self
-                .endpoint("fetch", &format!("audio/{id}"))
-                .map(String::from);
+            let path = if download {
+                format!("audio/{id}")
+            } else {
+                format!("listen/{id}/index.m3u8")
+            };
+            return self.endpoint("fetch", &path).map(String::from);
         }
         if let Some(preview) = s.preview_url {
             return self

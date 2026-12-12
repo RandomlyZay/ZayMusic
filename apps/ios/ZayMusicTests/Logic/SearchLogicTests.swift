@@ -87,6 +87,25 @@ final class SearchLogicTests: XCTestCase {
 }
 
 extension SearchLogicTests {
+    func testProgressiveSearchPublishesEitherSourceAndAlwaysPrefersSavedRecording() throws {
+        let local: [String: Any] = ["rows": [["id": "saved", "title": "Love", "artist": "Musiq", "duration": 304]]]
+        let remote: [String: Any] = [
+            "rows": [["id": "yt:match", "title": "Love", "artist": "Musiq", "duration": 304],
+                     ["id": "yt:live", "title": "Love (Live)", "artist": "Musiq", "duration": 346]],
+            "extra": ["correction": "Love Musiq"]
+        ]
+        for localFirst in [true, false] {
+            var progress = SearchProgress()
+            progress.receive(localFirst ? local : remote, local: localFirst)
+            let initial = try XCTUnwrap(progress.snapshot(query: "Love")["rows"] as? [[String: Any]])
+            XCTAssertEqual(initial.compactMap { $0["id"] as? String }, localFirst ? ["saved"] : ["yt:match", "yt:live"])
+            progress.receive(localFirst ? remote : local, local: !localFirst)
+            let merged = try XCTUnwrap(progress.snapshot(query: "Love")["rows"] as? [[String: Any]])
+            XCTAssertEqual(merged.compactMap { $0["id"] as? String }, ["saved", "yt:live"])
+            XCTAssertEqual((progress.snapshot(query: "Love")["extra"] as? [String: Any])?["correction"] as? String, "Love Musiq")
+        }
+    }
+
     func testUnifiedResultsPreferExactSongsAndKeepDifferentVersions() {
         let rows: [[String: Any]] = [
             ["id": "library", "title": "Love (Live)", "artist": "Musiq Soulchild", "duration": 303],

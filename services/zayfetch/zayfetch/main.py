@@ -17,12 +17,13 @@ from typing import Any
 import httpx
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from . import catalog, discovery, downloader, importer, loudness, mover, ranking, session, store, tagger
 from . import album_order, library, labels
+from . import search_jobs
 from . import iphone_audio, preview as previews
 from .downloader import DownloadError, ytdlp_cmd
 from .models import (
@@ -1147,11 +1148,10 @@ def search(q: str = Query(..., min_length=1), limit: int = Query(10, ge=1, le=50
     """YouTube Music + YouTube search. No third-party catalog: ranking is
     pure YouTube signal. Never filters; only ranks (§8.3)."""
     count = max(limit, 20)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        providers_f = pool.submit(_search_providers, q, count, source)
-        suggest_f = pool.submit(discovery.ytm_suggestions, q, 8)
-        cands, albums, top_artist = providers_f.result()
-        suggestions = suggest_f.result()
+    suggest_f = search_jobs.lookup(discovery.ytm_suggestions, q, 8)
+    aq, tq = discovery.split_artist_title(q)
+    corr_f = search_jobs.lookup(discovery.lastfm_correction, aq, tq) if aq and tq else None
+    cands, albums, top_artist = _search_providers(q, count, source)
     album_out: list[AlbumResult] = []
     pinned_title = ""
     for a in albums[:6]:
@@ -1161,7 +1161,8 @@ def search(q: str = Query(..., min_length=1), limit: int = Query(10, ge=1, le=50
             ar.pinned = True
             pinned_title = ar.title
         album_out.append(ar)
-    ranked = rank(cands, query=q, top_artist=top_artist, pinned_album=pinned_title)
+    # rank mutates badges and scores. Never modify shared provider results.
+    ranked = rank([c.model_copy() for c in cands], query=q, top_artist=top_artist, pinned_album=pinned_title)
     # de-dupe by videoId preserving best score
     seen: dict[str, Candidate] = {}
     for c in ranked:
@@ -1176,17 +1177,9 @@ def search(q: str = Query(..., min_length=1), limit: int = Query(10, ge=1, le=50
         if (len(q.strip()) >= 3 and re.fullmatch(r"[A-Za-z0-9_-]{11}", first.videoId)
                 and any(ranking._normalize(q) == ranking._normalize(t) for t in terms)):
             previews.warm([first.videoId])
-    # Spelling correction is a separate cheap lookup: only when the query
-    # parses as artist+title and Last.fm knows a correction. Never blocks.
-    correction: Correction | None = None
-    try:
-        aq, tq = discovery.split_artist_title(q)
-        if aq and tq:
-            fixed = discovery.lastfm_correction(aq, tq)
-            if fixed:
-                correction = Correction(**fixed)
-    except Exception as e:
-        log.info("correction lookup failed for %r: %s", q, e)
+    suggestions = search_jobs.result(suggest_f, 0, [])
+    fixed = search_jobs.result(corr_f, 0, None) if corr_f else None
+    correction = Correction(**fixed) if fixed else None
     return SearchResponse(candidates=out, albums=album_out,
                           correction=correction, suggestions=suggestions)
 
@@ -1195,18 +1188,12 @@ def search(q: str = Query(..., min_length=1), limit: int = Query(10, ge=1, le=50
 def suggest(q: str = Query(..., min_length=1)) -> SuggestResponse:
     """As-you-type resolve: YTM suggestions + Last.fm correction.
     Fast, total — never fails the omnibar."""
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        sug_f = pool.submit(discovery.ytm_suggestions, q, 8)
-        aq, tq = discovery.split_artist_title(q)
-        corr_f = pool.submit(discovery.lastfm_correction, aq, tq) if aq and tq else None
-        suggestions = sug_f.result()
-        correction = None
-        if corr_f is not None:
-            try:
-                fixed = corr_f.result()
-                correction = Correction(**fixed) if fixed else None
-            except Exception:
-                correction = None
+    sug_f = search_jobs.lookup(discovery.ytm_suggestions, q, 8)
+    aq, tq = discovery.split_artist_title(q)
+    corr_f = search_jobs.lookup(discovery.lastfm_correction, aq, tq) if aq and tq else None
+    suggestions = search_jobs.result(sug_f, 1, [])
+    fixed = search_jobs.result(corr_f, 0.05, None) if corr_f else None
+    correction = Correction(**fixed) if fixed else None
     return SuggestResponse(suggestions=suggestions, correction=correction)
 
 
@@ -1367,24 +1354,38 @@ def _search_providers(
     if source == "youtube":
         # Same artist signal as the music path — the frontend merges both
         # responses by score, so they must be ranked with identical inputs.
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            cands_f = pool.submit(_search_yt_dlp, q, count)
-            meta_f = pool.submit(_find_albums, q)
-            cands = cands_f.result()
-            _, top_artist = meta_f.result()
+        cands_f = search_jobs.lookup(_search_yt_dlp, q, count, slow=True)
+        meta_f = search_jobs.lookup(_find_albums, q)
+        cands = search_jobs.result(cands_f, 4, [])
+        _, top_artist = search_jobs.result(meta_f, 0.1, ([], ""))
         return cands, [], top_artist
     return _search_both(q, count)
 
 
-@app.api_route("/audio/{song_id}", methods=["GET", "HEAD"], dependencies=[Depends(require_token)])
-def iphone_rendition(song_id: str) -> FileResponse:
-    """Range-capable AAC for playback and offline downloads of library Opus."""
+def _iphone_source(song_id: str) -> Path:
     if len(song_id) > 256:
         raise HTTPException(400, "Invalid song id")
     path = _track_file(song_id)
     if path.suffix.lower() not in {".opus", ".ogg", ".oga", ".webm"}:
         raise HTTPException(415, "Use the original audio for this song")
-    return iphone_audio.rendition(path)
+    return path
+
+
+@app.api_route("/audio/{song_id}", methods=["GET", "HEAD"], dependencies=[Depends(require_token)])
+def iphone_rendition(song_id: str, request: Request) -> FileResponse:
+    """Complete offline copy, also used for playback by previous builds."""
+    interactive = request.method == "HEAD" or "range" in request.headers
+    return iphone_audio.rendition(_iphone_source(song_id), interactive=interactive)
+
+
+@app.get("/listen/{song_id}/index.m3u8", dependencies=[Depends(require_token)])
+def iphone_playlist(song_id: str) -> Response:
+    return iphone_audio.stream(_iphone_source(song_id))
+
+
+@app.get("/listen/{song_id}/{number}.aac", dependencies=[Depends(require_token)])
+def iphone_segment(song_id: str, number: int) -> Response:
+    return iphone_audio.stream(_iphone_source(song_id), number)
 
 
 def _extract_preview_url(video_id: str) -> str:
@@ -1717,21 +1718,25 @@ def delete_job(job_id: str) -> OkResponse:
 
 
 def _music_search(query: str, limit: int) -> tuple[list[Candidate], list[dict], str]:
-    """Songs + album expansion + album/artist metadata, concurrently."""
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        songs = pool.submit(_search_ytmusic, query, limit)
-        expanded = pool.submit(_album_candidates, query)
-        meta = pool.submit(_find_albums, query)
-        albums, top_artist = meta.result()
-        return songs.result() + expanded.result(), albums, top_artist
+    """Prioritize playable songs over album details and tracklist extraction."""
+    songs = search_jobs.lookup(_search_ytmusic, query, limit)
+    meta = search_jobs.lookup(_find_albums, query)
+    hits = search_jobs.result(songs, 3, [])
+    albums, top_artist = search_jobs.result(meta, 0.15 if hits else 0.5, ([], ""))
+    if any(is_album_intent(query, a["title"], a["artist"]) for a in albums):
+        expanded = search_jobs.lookup(_album_candidates, query, slow=True)
+        hits = hits + search_jobs.result(expanded, 0.1, [])
+    return hits, albums, top_artist
 
 
 def _search_both(query: str, limit: int = 20) -> tuple[list[Candidate], list[dict], str]:
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        music = pool.submit(_music_search, query, limit)
-        youtube = pool.submit(_search_yt_dlp, query, limit)
-        (songs, albums, top_artist) = music.result()
-        return songs + youtube.result(), albums, top_artist
+    youtube = search_jobs.lookup(_search_yt_dlp, query, limit, slow=True)
+    # ytmusicapi paginates serially. Mix its first song page with YouTube
+    # instead of fetching several continuations on every keystroke. Explicit
+    # source=music searches can still request all 50 Music candidates.
+    songs, albums, top_artist = _music_search(query, min(20, limit))
+    videos = search_jobs.result(youtube, 0.1 if songs else 1.5, [])
+    return songs + videos, albums, top_artist
 
 
 def _album_candidates(query: str, max_albums: int = 2) -> list[Candidate]:
@@ -1746,7 +1751,7 @@ def _album_candidates(query: str, max_albums: int = 2) -> list[Candidate]:
     try:
         from rapidfuzz import fuzz as _fuzz
 
-        albums, _ = _find_albums(query)
+        albums, _ = search_jobs.result(search_jobs.lookup(_find_albums, query), 2, ([], ""))
         if not albums:
             return []
         import re as _re
@@ -2110,23 +2115,7 @@ def _search_ytmusic(query: str, limit: int) -> list[Candidate]:
 def _search_yt_dlp(query: str, limit: int) -> list[Candidate]:
     """Plain YouTube ytsearch — covers content YT Music misses (§3.4, §8.3)."""
     try:
-        import json
-        import subprocess
-
-        if shutil.which("yt-dlp") is None:
-            return []
-        cmd = ytdlp_cmd(
-            f"ytsearch{limit}:{query}",
-            "--dump-single-json",
-            "--flat-playlist",
-            "--playlist-items", f"1-{limit}",
-        )
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=18)
-        if out.returncode != 0:
-            log.warning("yt-dlp search failed: %s", out.stderr[-300:])
-            return []
-        data = json.loads(out.stdout)
-        entries = data.get("entries") or []
+        entries = previews.search_videos(query, limit)
         cands: list[Candidate] = []
         for e in entries:
             vid = e.get("id")

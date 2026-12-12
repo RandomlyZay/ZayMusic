@@ -35,6 +35,26 @@ enum SearchChip: String, CaseIterable {
     }
 }
 
+/// Preserve library-first deduplication even if online results arrive first.
+/// Online spelling suggestions and metadata belong to this query alone.
+struct SearchProgress {
+    private var library: [String: Any]?
+    private(set) var online: [String: Any]?
+
+    mutating func receive(_ value: [String: Any], local: Bool) {
+        if local { library = value } else { online = value }
+    }
+
+    func snapshot(query: String) -> [String: Any] {
+        let saved = library?["rows"] as? [[String: Any]] ?? []
+        let other = online?["rows"] as? [[String: Any]] ?? []
+        let ranked = musicResults(saved + other, query: query)
+        var extra = online?["extra"] as? [String: Any] ?? [:]
+        extra["sections"] = ranked.sections
+        return ["rows": ranked.rows, "extra": extra, "offline": online?["offline"] as? Bool ?? false]
+    }
+}
+
 /// A pasted YouTube address is resolved by the core into its tracks instead of being
 /// searched as text. Mirrors the core's own link detection closely enough to choose the
 /// right screen: a scheme, a YouTube host, and something for it to point at.

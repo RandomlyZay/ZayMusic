@@ -1,8 +1,11 @@
 """Search sources can return independently for progressive results."""
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 from fastapi.testclient import TestClient
 
-from zayfetch import main
+from zayfetch import main, search_jobs
 from zayfetch.models import Candidate
 
 
@@ -38,7 +41,7 @@ def test_search_source_selects_one_provider(monkeypatch):
     assert client.get("/search", params={"q": "Dreams", "source": "youtube"}).status_code == 200
     # the youtube path computes the same artist signal so the frontend can
     # merge both responses by score
-    assert calls == ["youtube", "find_albums"]
+    assert sorted(calls) == ["find_albums", "youtube"]
 
 
 def test_exact_search_warms_only_the_first_recording(monkeypatch):
@@ -54,3 +57,61 @@ def test_exact_search_warms_only_the_first_recording(monkeypatch):
     for text in ["Lov", "Love Musiq Soulchild"]:
         assert client.get("/search", params={"q":text}).status_code == 200
     assert calls == [["primary1234"]]
+
+
+def test_rapid_repeats_share_only_successful_lookups():
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def lookup(query, limit):
+        calls.append(limit)
+        started.set()
+        assert release.wait(5)
+        return [query] if limit else []
+
+    first = search_jobs.lookup(lookup, "Love", 50)
+    try:
+        assert started.wait(2)
+        assert search_jobs.lookup(lookup, " LOVE ", 50) is first
+    finally:
+        release.set()
+    assert first.result(timeout=2) == ["Love"]
+    assert search_jobs.lookup(lookup, "love", 50) is first
+    assert not search_jobs.lookup(lookup, "love", 0).result(timeout=2)
+    assert not search_jobs.lookup(lookup, "love", 0).result(timeout=2)
+    assert calls == [50, 0, 0]
+
+
+def test_playable_match_does_not_wait_for_enrichment_or_plain_youtube(monkeypatch):
+    release = threading.Event()
+    original = Candidate(videoId="track", source="ytmusic", title="Love", channel="Musiq Soulchild")
+
+    def slow(*args):
+        assert release.wait(5)
+        return []
+
+    monkeypatch.setattr(main, "_search_ytmusic", lambda *args: [original])
+    monkeypatch.setattr(main, "_search_yt_dlp", slow)
+    monkeypatch.setattr(main, "_find_albums", lambda q: (slow(q), ""))
+    monkeypatch.setattr(main.discovery, "ytm_suggestions", slow)
+    with ThreadPoolExecutor() as pool:
+        request = pool.submit(main.search, "Love", 50, "all")
+        try:
+            assert request.result(timeout=2).candidates[0].title == "Love"
+            assert original.score == 0
+        finally:
+            release.set()
+
+
+def test_album_expansion_reuses_metadata(monkeypatch):
+    calls = []
+    album = {"title": "Views", "artist": "Drake", "browseId": "album"}
+    monkeypatch.setattr(main, "_find_albums", lambda q: (calls.append(q) or [album], "Drake"))
+    monkeypatch.setattr(main, "_search_ytmusic", lambda *args: [])
+    monkeypatch.setattr(main, "_expand_album", lambda a: [
+        Candidate(videoId="song", source="ytmusic", title="One Dance", channel="Drake")
+    ])
+    songs, albums, _ = main._music_search("Drake Views", 20)
+    assert songs[0].title == "One Dance"
+    assert albums == [album]
+    assert calls == ["Drake Views"]

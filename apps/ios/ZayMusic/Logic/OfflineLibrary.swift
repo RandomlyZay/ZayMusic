@@ -55,7 +55,7 @@ struct OfflineLibrary {
     /// Keep enough room for iOS and the staged copy during commit. A bounded window avoids
     /// handing thousands of simultaneous tasks to the OS or retrying failures in a loop.
     func batch(marks: [String: DownloadMark], attempted: Set<String>, free: UInt64,
-               wifi: Bool, allowCellular: Bool, limit: Int = 24) -> Batch {
+               wifi: Bool, allowCellular: Bool, limit: Int = 2) -> Batch {
         var result = Batch()
         var capacity = free - min(free, 1_000_000_000)
         var candidates: [Track] = []

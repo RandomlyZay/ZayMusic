@@ -150,9 +150,11 @@ impl NativeCore {
                 json!({"title":page,"kind":kind,"rows":rows,"offline":false,"extra":{}}),
             ));
         }
+        let entries = crate::search::search_entries(&snapshot);
         let mut db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
         let failure = |_| err("Could not store library");
         let tx = db.transaction().map_err(failure)?;
+        crate::search::write_search_index(&tx, entries).map_err(failure)?;
         for id in list(&snapshot["removed"]) {
             tx.execute(
                 "DELETE FROM recent_songs WHERE id=?1",

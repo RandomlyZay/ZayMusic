@@ -261,3 +261,67 @@ fn a_server_ignoring_offsets_cannot_create_duplicates_or_an_endless_search() {
     assert_eq!(page["rows"].as_array().unwrap().len(), 40);
     assert_eq!(server.take().len(), 2);
 }
+
+#[test]
+fn search_uses_the_synced_library_across_restarts_without_network_or_a_query_cache() {
+    let server = discovery_server();
+    let root = Root::new("local-search");
+    let core = root.core(&server.url);
+    let mut songs = (0..120)
+        .map(|i| json!({"id":format!("cover{i}"), "title":format!("Love (cover {i})"), "artist":"Someone else"}))
+        .collect::<Vec<_>>();
+    songs.extend([
+        json!({"id":"exact", "title":"Love", "artist":"Musiq Soulchild", "artistId":"artist", "album":"Aijuswanaseing", "albumId":"album", "suffix":"opus"}),
+        json!({"id":"other", "title":"Mary Go Round", "artist":"Musiq Soulchild", "artistId":"artist","album":"Aijuswanaseing", "albumId":"album"}),
+        json!({"id":"accent","title":"Déjà Vu","artist":"Beyoncé"}),
+    ]);
+    core.cache_library(json!({"songs":songs,"albums":[],"labels":[],"removed":[]}).to_string())
+        .unwrap();
+    drop(core);
+    let core = root.core(&server.url);
+    let search = |q: &str| parse(&core.browse("Search".into(), q.into()).unwrap());
+    let broad = search("love");
+    assert_eq!(broad["rows"].as_array().unwrap().len(), 50);
+    assert_eq!(broad["rows"][0]["id"], "exact");
+    assert_eq!(broad["rows"][0]["suffix"], "opus");
+    for query in [
+        "Love Musiq Soulchild",
+        "Musiq Soulchild - Love",
+        "love by Musiq Soulchild",
+        "soulch lov",
+    ] {
+        assert_eq!(ids(&search(query)["rows"]), ["exact"], "{query}");
+    }
+    assert_eq!(ids(&search("Beyonce deja")["rows"]), ["accent"]);
+    assert_eq!(
+        ids(&search("Musiq")["rows"]),
+        ["exact", "other", "album", "artist"]
+    );
+    assert_eq!(ids(&search("Aijus")["rows"]), ["album"]);
+    assert!(ids(&search("zzzzzz")["rows"]).is_empty());
+    assert_eq!(
+        core.cached_page("Search".into(), "love".into()).unwrap(),
+        "null"
+    );
+    core.setting("library.removed".into(), Some(json!(["exact"]).to_string()))
+        .unwrap();
+    assert!(ids(&search("Love Musiq")["rows"]).is_empty());
+    core.cache_library(json!({"songs":[],"albums":[],"labels":[],"removed":[]}).to_string())
+        .unwrap();
+    assert!(ids(&search("love")["rows"]).is_empty());
+    assert!(server.routes().is_empty());
+}
+
+#[test]
+fn interactive_search_before_first_sync_does_not_fetch_a_page_per_forty_matches() {
+    let server = Server::new(|_| {
+        Some(rest(
+            json!({"searchResult3":{"song":(0..40).map(|i|json!({"id":format!("s{i}")})).collect::<Vec<_>>()}}),
+        ))
+    });
+    let root = Root::new("fresh-search");
+    root.core(&server.url)
+        .browse("Search".into(), "l".into())
+        .unwrap();
+    assert_eq!(server.take().len(), 1);
+}

@@ -197,7 +197,9 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         var request = URLRequest(url: url)
         request.allowsCellularAccess = !wifiOnly && Self.cellularAllowed
         request.timeoutInterval = 60
+        request.networkServiceType = .background
         let task = session.downloadTask(with: request)
+        task.priority = URLSessionTask.lowPriority
         task.taskDescription = encodeJSON(["id": id, "ticket": ticket, "song": song, "cellular": request.allowsCellularAccess, "wifiOnly": wifiOnly])
         return task
     }

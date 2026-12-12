@@ -229,7 +229,7 @@ def _ydl_options(with_cookies: bool) -> dict[str, Any]:
     return opts
 
 
-def _ydl(with_cookies: bool):
+def _ydl(with_cookies: bool, *, search: bool = False):
     """This thread's YoutubeDL, rebuilt whenever the cookies file changes."""
     import yt_dlp
 
@@ -239,20 +239,31 @@ def _ydl(with_cookies: bool):
     except OSError:
         stamp = 0
     key = (with_cookies, cookies, stamp)
-    instances: dict[bool, tuple[tuple, Any]] = getattr(_local, "instances", None) or {}
+    instances = getattr(_local, "instances", None) or {}
     _local.instances = instances
-    current = instances.get(with_cookies)
+    current = instances.get((with_cookies, search))
     if current and current[0] == key:
         return current[1]
     # First initialization registers process-global format providers.
+    options = _ydl_options(with_cookies)
+    if search:
+        options.update(extract_flat=True, noplaylist=False, socket_timeout=4,
+                       retries=0, extractor_retries=0)
     with _plugin_lock:
-        ydl = yt_dlp.YoutubeDL(_ydl_options(with_cookies))
+        ydl = yt_dlp.YoutubeDL(options)
     # yt-dlp initializes its cookie jar lazily. Materialize it before
     # suppressing write-back to the session manager's file.
     _ = ydl.cookiejar
     ydl.params["cookiefile"] = None
-    instances[with_cookies] = (key, ydl)
+    instances[with_cookies, search] = (key, ydl)
     return ydl
+
+
+def search_videos(query: str, limit: int) -> list[dict]:
+    """Reuse a flat-playlist extractor, isolated from full audio resolution."""
+    ydl = _ydl(with_cookies=True, search=True)
+    data = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
+    return (data or {}).get("entries") or []
 
 
 def _extract_in_process(video_id: str, *, with_cookies: bool) -> str:

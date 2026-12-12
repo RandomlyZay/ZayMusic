@@ -86,9 +86,8 @@ def lastfm_correction(artist: str, title: str) -> dict | None:
             return None
         cache_key = f"lfmcorr:{artist.casefold()}:{title.casefold()}"
         hit = _cache_get(cache_key)
-        if isinstance(hit, dict) or hit is None:
-            # None is a valid negative cache only when explicitly stored
-            pass
+        if isinstance(hit, dict):
+            return hit
         try:
             resp = httpx.get(
                 _LASTFM_BASE,
@@ -373,12 +372,43 @@ def ytmusic_client(authenticated: bool = True):
     return next(_ytmusic_clients(authenticated))
 
 
+_catalog = threading.local()
+
+
+def _public_search(method, *args, **kwargs):
+    """Keep visitor setup and pooled HTTP connections on the owning worker.
+
+    This client never holds account credentials and is only for public searches.
+    """
+    from ytmusicapi import YTMusic
+    import requests
+
+    if not getattr(_catalog, "client", None):
+        class SearchSession(requests.Session):
+            def request(self, *args, **kwargs):
+                kwargs.setdefault("timeout", 3)
+                return super().request(*args, **kwargs)
+
+        _catalog.client = YTMusic(requests_session=SearchSession())
+    return getattr(_catalog.client, method)(*args, **kwargs)
+
+
 def ytmusic_call(method: str, *args, **kwargs):
     """Prefer Music's richer metadata. OAuth can fail on Music's browse
     endpoint while the same client still has access to YouTube Data API v3.
     Keep anonymous fallback for public search/radio, never an account listing.
     """
     from ytmusicapi.auth.types import AuthType
+
+    # The public catalog needs neither account setup nor a fresh visitor
+    # request for each keystroke. Keep signed-in fallbacks on failure.
+    if method in {"search", "get_search_suggestions"} and not kwargs.get("scope"):
+        try:
+            value = _public_search(method, *args, **kwargs)
+            if value or method == "get_search_suggestions":
+                return value
+        except Exception:
+            _catalog.client = None
 
     error: Exception | None = None
     oauth = None

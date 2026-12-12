@@ -1,4 +1,4 @@
-"""Playback and offline use the same real M4A bytes, including Range probes."""
+"""Interactive audio and complete offline renditions of the same library track."""
 
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -87,3 +87,56 @@ def test_bounded_cache_evicts_old_copies_but_keeps_active_reader(library, monkey
     monkeypatch.setattr(iphone_audio, "_READERS", {active: 1})
     iphone_audio._trim(0)
     assert active.exists() and not old.exists()
+
+
+def test_cold_play_and_seeking_bypass_full_download_queue(library, monkeypatch, tmp_path):
+    import io
+    from mutagen.id3 import ID3
+
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=8.5:sample_rate=48000",
+        "-c:a", "libopus", str(library),
+    ], check=True)
+    client = TestClient(main.app)
+    route = "/listen/original/"
+    # Simulate a saturated background pool without relying on execution speed.
+    class Busy:
+        def __enter__(self):
+            pytest.fail("Playback tried to acquire a background slot")
+
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(iphone_audio, "_ENCODERS", Busy())
+    listing = client.get(route + "index.m3u8")
+    assert listing.status_code == 200
+    assert listing.headers["content-type"] == "application/vnd.apple.mpegurl"
+    assert "#EXTINF:4.096000,\n0.aac\n#EXTINF:4.404000,\n1.aac\n#EXT-X-ENDLIST" in listing.text
+    assert client.get(route + "2.aac").status_code == 404
+    assert client.get(route + "-1.aac").status_code == 404
+    # Seek to the end first. Each interval must decode in isolation and
+    # have the exact start timestamp expected by the player.
+    for index in (1, 0):
+        part = client.get(route + f"{index}.aac")
+        assert part.status_code == 200 and part.headers["content-type"] == "audio/aac"
+        tag = ID3(io.BytesIO(part.content))
+        stamp = tag.getall("PRIV")[0]
+        assert stamp.owner == "com.apple.streaming.transportStreamTimestamp"
+        assert int.from_bytes(stamp.data, "big") == index * 368640
+        (tmp_path / f"{index}.aac").write_bytes(part.content)
+    playlist = tmp_path / "index.m3u8"
+    playlist.write_text(listing.text)
+    pcm = subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", str(playlist),
+                          "-f", "s16le", "-ac", "1", "pipe:1"], check=True, capture_output=True)
+    assert 8.5 * 48000 <= len(pcm.stdout) // 2 < 8.5 * 48000 + 1024
+    assert not iphone_audio._CACHE.exists()
+    # Legacy AVFoundation probes also have reserved capacity.
+    assert client.get("/audio/original", headers={"Range": "bytes=0-1"}).status_code == 206
+    assert client.get("/audio/original").status_code == 200
+    library.unlink()
+    assert client.get(route + "0.aac").status_code == 404
+
+
+def test_stream_rejects_unreadable_audio(library):
+    library.write_bytes(b"bad audio")
+    assert TestClient(main.app).get("/listen/original/index.m3u8").status_code == 503

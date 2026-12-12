@@ -90,10 +90,14 @@ def _unwrap(response: httpx.Response) -> dict:
     return body
 
 
+# A sync reads every label, then pages through the songs. Reuse the
+# thread-safe connection pool rather than rebuilding TLS state for each page.
+_navidrome_reads = httpx.Client(timeout=20, headers={"User-Agent": _BROWSER_UA})
+
+
 def _navidrome_get(endpoint: str, **params: str) -> dict:
     url, _, _ = _navidrome_config()
-    with httpx.Client(timeout=20, headers={"User-Agent": _BROWSER_UA}) as client:
-        return _unwrap(client.get(f"{url}/rest/{endpoint}", params=_subsonic_params(**params)))
+    return _unwrap(_navidrome_reads.get(f"{url}/rest/{endpoint}", params=_subsonic_params(**params)))
 
 
 def _navidrome_post(endpoint: str, data: dict | None = None, **params: str) -> dict:
