@@ -175,6 +175,11 @@ impl NativeCore {
             &serde_json::from_str::<Value>(&self.recent_songs()?)
                 .map_err(|_| err("Invalid history"))?,
         );
+        // The server retains audio for recovery. Neither that file nor a
+        // stale shelf should put a retired recording back on Home.
+        let removed = self.removed_ids()?;
+        let visible = |song: &Value| !removed.contains(song["id"].as_str().unwrap_or(""));
+        rows.retain(visible);
         let recent_songs = rows.clone();
         let mut sections = vec![];
         if !rows.is_empty() {
@@ -186,7 +191,13 @@ impl NativeCore {
             }
             let start = section["start"].as_u64().unwrap_or(0) as usize;
             let count = section["count"].as_u64().unwrap_or(0) as usize;
-            let shelf: Vec<_> = old_rows.iter().skip(start).take(count).cloned().collect();
+            let shelf: Vec<_> = old_rows
+                .iter()
+                .skip(start)
+                .take(count)
+                .filter(|song| visible(song))
+                .cloned()
+                .collect();
             if !shelf.is_empty() {
                 sections
                     .push(json!({"title":section["title"],"start":rows.len(),"count":shelf.len()}));
@@ -231,8 +242,10 @@ impl NativeCore {
             }
         }
         let newest = home_items(page, "recentlyAddedAlbums", "Recently added albums");
-        let top = home_items(page, "topSongs", "Your top songs");
-        let rediscover = home_items(page, "rediscover", "Rediscover");
+        let mut top = home_items(page, "topSongs", "Your top songs");
+        let mut rediscover = home_items(page, "rediscover", "Rediscover");
+        top.retain(visible);
+        rediscover.retain(visible);
         page["extra"]["shelves"] = json!([
             shelf(
                 "recentlyPlayedCollections",

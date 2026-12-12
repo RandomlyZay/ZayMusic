@@ -63,6 +63,15 @@ fn cached_home_refreshes_history_without_requests_and_keeps_partial_shelves() {
         "playlists"
     );
     assert_eq!(ids(&home["extra"]["shelves"][4]["items"]), ["recent"]);
+    core.setting(
+        "library.removed".into(),
+        Some(json!(["top", "recent"]).to_string()),
+    )
+    .unwrap();
+    let filtered = parse(&core.cached_page("Home".into(), "".into()).unwrap());
+    assert_eq!(ids(&filtered["rows"]), ["old"]);
+    assert!(ids(&filtered["extra"]["shelves"][2]["items"]).is_empty());
+    assert!(ids(&filtered["extra"]["shelves"][4]["items"]).is_empty());
     let settings = format!("browse:{}", json!(["Settings", ""]));
     core.setting(settings, Some(json!({"title":"Settings"}).to_string()))
         .unwrap();
