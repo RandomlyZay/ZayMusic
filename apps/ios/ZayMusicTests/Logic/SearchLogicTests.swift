@@ -8,6 +8,21 @@ final class SearchLogicTests: XCTestCase {
         XCTAssertEqual(firstPreviewID([["id": "saved"], ["id": "yt:first"], ["id": "yt:next"]]), "yt:first")
     }
 
+    func testPreviewWarmIDsAreBoundedDistinctAndSkipLibraryAndNonSongs() {
+        let rows: [[String: Any]] = [["id": "saved"], ["id": "yt:first"], ["id": "yt:first"],
+                                     ["id": "yt:"], ["id": "yt:album", "browseKind": "albums"],
+                                     ["id": "yt:second"], ["id": "yt:third"]]
+        XCTAssertEqual(previewWarmIDs(rows), ["yt:first", "yt:second"],
+                       "At most two distinct yt: songs, in row order")
+        XCTAssertEqual(previewWarmIDs(rows, limit: 1), ["yt:first"])
+        XCTAssertEqual(previewWarmIDs(rows, limit: 0), [])
+        XCTAssertEqual(previewWarmIDs([["id": "saved"], ["id": "yt:album", "browseKind": "albums"]]), [],
+                       "Library songs and non-song rows are never warmed")
+        XCTAssertEqual(previewWarmIDs([[String: Any]]()), [])
+        XCTAssertEqual(previewWarmIDs(["saved", "yt:a", "yt:a", "yt:", "yt:b", "yt:c"]), ["yt:a", "yt:b"],
+                       "The raw-ID form dedupes and caps the same way")
+    }
+
     func testRecentSearchesKeepTheNewestTen() {
         var searches = RecentSearches()
         for index in 1...12 { searches.record("query \(index)") }

@@ -93,6 +93,7 @@ private struct CollectionPageList: View {
         if !catalog.hasCollectionCopy && catalog.error != nil {
             CatalogPlaceholder(catalog: catalog)
         } else {
+            let warmIDs = previewWarmIDs(entries.map(\.value))
             List {
                 if !editingOrder {
                     CollectionHero(catalog: catalog, entries: entries, editOrder: editOrder)
@@ -101,8 +102,8 @@ private struct CollectionPageList: View {
                 contentRows
             }
             .listStyle(.plain)
-            .task(id: entries.first?.id) {
-                await music.preparePreview(entries.first?.id.item)
+            .task(id: warmIDs.joined(separator: ",")) {
+                await music.preparePreview(warmIDs)
             }
         }
     }

@@ -14,6 +14,7 @@ struct ListenLaterScreen: View {
         let later = music.listenLater
         let entries = CollectionSongSort.custom.entries(later.songs, matching: query, liked: false)
         let songs = entries.map(\.value)
+        let warmIDs = previewWarmIDs(songs)
         List {
             if !songs.isEmpty {
                 ListenLaterHeader(songs: songs, saving: later.saving)
@@ -23,6 +24,7 @@ struct ListenLaterScreen: View {
             }
         }
         .listStyle(.plain)
+        .task(id: warmIDs.joined(separator: ",")) { await music.preparePreview(warmIDs) }
         .navigationTitle("Listen Later")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Find songs")
