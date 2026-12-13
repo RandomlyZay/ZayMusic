@@ -257,7 +257,7 @@ enum CatalogChange {
                 if generation == request, error != nil { scheduleReadRetry(request: request) }
                 return
             }
-            let needsFixture = music.fixture && (page == "Downloads" || page == "Queue")
+            let needsFixture = music.fixture && page == "Queue"
                 && Self.seededFixturePages.insert(page).inserted
             let ref = collection
             if !loaded && rows.isEmpty && Self.showsSavedCopy(page), !music.fixture {
@@ -269,7 +269,7 @@ enum CatalogChange {
                 if !saved.isEmpty { apply(saved, keepRecentContexts: recentRequest != contextsGeneration) }
             }
             let value = try await Task.detached {
-                if needsFixture { Self.seedFixture(page, core: core) }
+                if needsFixture { Self.seedQueueFixture(core: core) }
                 if let ref { return try Self.readCollection(ref, core: core, cached: false) }
                 return decodeJSON(try core.browse(page: page, query: query))
             }.value
@@ -431,16 +431,12 @@ enum CatalogChange {
             return ["id": "fixture-\(index)", "title": "Fixture song \(index)", "artist": "ZayMusic", "album": "Fixture album \(album)", "albumId": "fixture-album-\(album)", "coverArt": "al-fixture-\(album)", "duration": 120 + index * 17]
         }
     }
-    nonisolated private static func seedFixture(_ page: String, core: NativeCore) {
-        if page == "Queue" {
-            let songs = fixtureSongs()
-            _ = try? core.queueCommand(command: encodeJSON(["op": "set", "songs": songs]))
-            _ = try? core.queueCommand(command: encodeJSON(["op": "playNext", "songs": [songs[2]]]))
-        } else if page == "Downloads" {
-            let plan = decodeJSON((try? core.queueDownload(songJson: encodeJSON(["id": "offline-fixture", "title": "Offline fixture", "artist": "ZayMusic"]))) ?? "{}")
-            if let ticket = plan["ticket"] as? UInt64 { try? core.failDownload(id: "offline-fixture", ticket: ticket, reason: "transport") }
-        }
+    nonisolated private static func seedQueueFixture(core: NativeCore) {
+        let songs = fixtureSongs()
+        _ = try? core.queueCommand(command: encodeJSON(["op": "set", "songs": songs]))
+        _ = try? core.queueCommand(command: encodeJSON(["op": "playNext", "songs": [songs[2]]]))
     }
+
     private func concerns(_ change: CatalogChange) -> Bool {
         switch change {
         case .playlists(let id, _):

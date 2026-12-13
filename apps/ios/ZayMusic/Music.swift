@@ -19,8 +19,6 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     @Published var shuffleOn = false
     @Published var repeatMode = "off"
     @Published var radioError = ""
-    /// The Settings connection row's one line. Read on appear and on pull to refresh, never polled.
-    @Published var serverStatus = ConnectionStatus()
     /// The collection the queue was started from; empty for search results and shelves.
     @Published var playContext: [String: Any] = [:]
     @Published var storageBytes: UInt64 = 0
@@ -738,22 +736,6 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
 }
 
 extension Music {
-    /// Envelopes can contain pasted cookies: they are sent once and never stored, logged or echoed.
-    func manage(_ command: [String: Any]) async -> Bool {
-        guard let core else { return false }
-        let envelope = encodeJSON(command)
-        do {
-            _ = try await Task.detached { try core.managementCommand(command: envelope) }.value
-            // Starting or cancelling a code does not change playlist access. The core
-            // notifies observers once authorization actually completes.
-            if let op = command["op"] as? String, op == "oauthStart" || op == "oauthCancel" { return true }
-            changes.send(.management)
-            // Authorization completes through this path; refresh the library
-            // signed in against, without any Jobs badge fetching.
-            syncLibrary()
-            return true
-        } catch { return false }
-    }
     /// `extra` adds top-level fields such as `edits` (tag edits) or `playlistId` (album save target).
     @discardableResult
     func library(_ op: String, item: [String: Any], kind: String, extra: [String: Any] = [:]) async -> Bool {

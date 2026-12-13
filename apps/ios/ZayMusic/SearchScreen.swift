@@ -147,7 +147,7 @@ private struct SearchBrowse: View {
             }
             Section("Browse") {
                 NavigationLink(value: Route.page("Downloads")) {
-                    Label("Available offline", systemImage: "arrow.down.circle")
+                    Label("Download settings", systemImage: "arrow.down.circle")
                 }
                 NavigationLink(value: Route.page("All Albums")) {
                     Label("All albums", systemImage: "square.stack")

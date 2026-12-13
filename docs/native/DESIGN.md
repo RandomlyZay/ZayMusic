@@ -90,7 +90,8 @@ clients use the same palette.
   When space is limited, preserve downloaded
   music and prioritize liked songs.
 - The server address is fixed. Google authorization is renewed on the server.
-  Settings keeps Google sign-in available. The server manages its own browser session.
+  The server manages its own browser session. Settings shows the offline library
+  and build number. Downloads shows sync progress, Pause or Resume, and storage usage.
 
 ## Accessibility and test hooks
 

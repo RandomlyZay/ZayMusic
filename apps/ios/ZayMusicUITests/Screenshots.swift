@@ -197,6 +197,20 @@ final class Screenshots: XCTestCase {
         XCTAssertFalse(app.buttons["queue-row-fixture-album-1"].exists, "Album rows must never be queued as songs")
         XCTAssertFalse(app.buttons["queue-row-fixture-artist"].exists, "Artist rows must never be queued as songs")
     }
+    private func assertDownloadSummary(_ app: XCUIApplication) {
+        XCTAssertTrue(app.descendants(matching: .any)["downloads-storage"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["downloads-pause"].exists)
+        XCTAssertFalse(app.buttons["downloads-sync"].exists)
+        XCTAssertFalse(app.buttons["downloads-sort"].exists)
+        XCTAssertFalse(app.searchFields.firstMatch.exists)
+        XCTAssertFalse(app.buttons["collection-play"].exists)
+        XCTAssertFalse(app.buttons["Shuffle play"].exists)
+        XCTAssertFalse(app.buttons["Retry"].exists)
+        XCTAssertFalse(app.staticTexts["Downloaded"].exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "row-")).firstMatch.exists)
+        XCTAssertFalse(app.buttons["Remove download"].exists)
+    }
+
     func testManagementScreens() {
         let app = launchFixtures()
         openSettings(app: app)
@@ -213,32 +227,16 @@ final class Screenshots: XCTestCase {
         XCTAssertFalse(app.staticTexts["Version"].exists)
         XCTAssertTrue(app.staticTexts["Build"].exists)
         XCTAssertTrue(app.descendants(matching: .any)["build-commit"].firstMatch.exists)
-        // The connection row reports the server's state without opening anything else.
-        XCTAssertTrue(app.buttons["connection-status"].waitForExistence(timeout: 10))
-        app.buttons["connection-status"].tap()
-        XCTAssertTrue(app.navigationBars["YouTube Music"].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.textFields["server-address"].exists)
-        XCTAssertFalse(app.buttons["connect-server"].exists)
-        XCTAssertFalse(app.buttons["import-youtube-playlist"].exists, "Imports belong to the server, not the phone")
-        XCTAssertFalse(app.descendants(matching: .any)["managed-browser-status"].firstMatch.exists)
-        if managementFixtures {
-            XCTAssertFalse(app.buttons["google-sign-in"].exists, "Working access never prompts for Google")
-        }
-        capture("SettingsConnection", app: app)
-        XCTAssertFalse(app.buttons["Advanced"].exists)
-        XCTAssertFalse(app.buttons["open-remote-browser"].exists)
-        XCTAssertFalse(app.buttons["cookie-file"].exists)
-        tapBack(to: "Settings", app: app)
+        XCTAssertFalse(app.buttons["connection-status"].exists)
+        XCTAssertFalse(app.buttons["YouTube Music"].exists)
+        XCTAssertFalse(app.staticTexts["YouTube Music"].exists)
+        XCTAssertFalse(app.buttons["google-sign-in"].exists)
         let downloads = app.buttons["Offline library"]
         reveal(downloads, app: app)
         downloads.tap()
         XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 10))
-        let pauseDownloads = app.buttons["downloads-pause"]
-        XCTAssertTrue(pauseDownloads.waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons["downloads-sync"].exists, "Downloads syncs itself; there is no Sync button")
-        XCTAssertFalse(app.buttons["Retry"].exists, "A failed download read retries silently")
-        XCTAssertFalse(app.buttons["collection-play"].exists, "Downloads has no Play row")
-        pauseDownloads.tap()
+        assertDownloadSummary(app)
+        app.buttons["downloads-pause"].tap()
         let resumeDownloads = app.buttons["downloads-resume"]
         XCTAssertTrue(resumeDownloads.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Downloads paused"].waitForExistence(timeout: 5))
@@ -356,15 +354,8 @@ final class Screenshots: XCTestCase {
         app.buttons["library-sort"].tap()
         app.buttons["Downloads"].tap()
         XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 10))
-        let offline = app.descendants(matching: .any)["downloads-storage"].firstMatch
-        XCTAssertTrue(offline.waitForExistence(timeout: 10))
+        assertDownloadSummary(app)
         capture("Downloads", app: app)
-        XCTAssertTrue(app.buttons["downloads-pause"].exists)
-        XCTAssertFalse(app.buttons["collection-play"].exists, "Songs play from their rows; Downloads has no Play or Shuffle row")
-        XCTAssertFalse(app.buttons["Shuffle play"].exists)
-        XCTAssertFalse(app.buttons["Retry"].exists, "Failed downloads retry silently instead of showing an error row")
-        XCTAssertFalse(app.staticTexts["Offline fixture"].exists, "A failed download stays out of the list while it retries")
-        XCTAssertFalse(app.buttons["Remove download"].exists)
         tapBack(to: "Your Library", app: app)
         // Labels are the default Library filter.
         let playlistRow = app.buttons["library-item-fixture-playlist"]

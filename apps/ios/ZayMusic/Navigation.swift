@@ -18,7 +18,6 @@ enum Route: Hashable {
     case collection(CollectionRef)
     case labelMix([CollectionRef])
     case settings
-    case connection
 }
 
 struct CollectionRef: Hashable {
@@ -101,7 +100,6 @@ struct CollectionRef: Hashable {
     case .collection(let ref): return AnyView(CollectionScreen(collection: ref))
     case .labelMix(let labels): return AnyView(LabelMixScreen(labels: labels))
     case .settings: return AnyView(SettingsScreen())
-    case .connection: return AnyView(ConnectionScreen())
     }
 }
 

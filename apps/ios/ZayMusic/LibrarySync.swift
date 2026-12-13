@@ -28,6 +28,14 @@ import UIKit
     private var updatingViews = false
     private var followUp: Task<Void, Never>?
 
+    /// Space the system says apps may use for important data, such as offline playback.
+    nonisolated static func freeSpace() -> UInt64 {
+        let url = URL(fileURLWithPath: NSHomeDirectory())
+        let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        guard let available = values?.volumeAvailableCapacityForImportantUsage, available > 0 else { return 0 }
+        return UInt64(available)
+    }
+
     deinit { network.cancel() }
 
     func attach(to music: Music) {
@@ -177,7 +185,7 @@ import UIKit
                         tracker.forget(marks.filter { $0.value.ready }.map(\.key))
                         tracker.observeFailed(marks.filter { $0.value.failed }.map(\.key), at: Date())
                         let obsolete = library.obsoleteDownloads(in: marks)
-                        let batch = library.batch(marks: marks, attempted: tracker.blocked(at: Date()), free: DownloadsModel.freeSpace(), paused: paused)
+                        let batch = library.batch(marks: marks, attempted: tracker.blocked(at: Date()), free: Self.freeSpace(), paused: paused)
                         return (batch, Array(obsolete), tracker)
                     }.value
                     guard music.core === core, music.downloads === downloads, !pendingRefresh else { continue }
