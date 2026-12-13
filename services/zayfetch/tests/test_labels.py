@@ -39,6 +39,23 @@ def expire():
         db.execute("UPDATE trash SET removed=removed-?", (labels.RETENTION+1,))
 
 
+def test_label_journal_preserves_existing_rows_isolation_and_rollback(music):
+    labels.remember("previous", single=True)
+    with labels.database(keep_journal=True) as reader:
+        with pytest.raises(RuntimeError):
+            with labels.database() as writer:
+                assert writer.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+                assert writer.execute("PRAGMA synchronous").fetchone()[0] == 2
+                writer.execute("DELETE FROM pending")
+                assert reader.execute("SELECT job FROM pending").fetchone()[0] == "previous"
+                raise RuntimeError("label write failed")
+        labels.remember("new", liked=True)
+        assert not reader.in_transaction
+    with labels.database(keep_journal=True) as reopened:
+        assert {r[0] for r in reopened.execute("SELECT job FROM pending")} == {"previous", "new"}
+        assert reopened.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+
+
 def test_last_home_even_when_liked_and_manual_restore(music):
     state, audio, resolve = music
     assert remove(resolve)["removedIds"] == ["t"]

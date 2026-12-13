@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -58,7 +59,18 @@ log = logging.getLogger("zayfetch")
 # HTTP request lines can contain signed media URLs.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-app = FastAPI(title="ZayFetch", version="0.1.0")
+
+@asynccontextmanager
+async def _lifespan(app):
+    with labels.database(keep_journal=True):
+        await _startup()
+        try:
+            yield
+        finally:
+            await _shutdown_audio()
+
+
+app = FastAPI(title="ZayFetch", version="0.1.0", lifespan=_lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -833,7 +845,6 @@ def ensure_session_keeper() -> None:
             pass
 
 
-@app.on_event("startup")
 async def _startup() -> None:
     Path(os.environ.get("STAGING_DIR", "/data/staging")).mkdir(parents=True, exist_ok=True)
     MUSIC_DIR.mkdir(parents=True, exist_ok=True)
@@ -850,7 +861,6 @@ async def _startup() -> None:
     ensure_session_keeper()
 
 
-@app.on_event("shutdown")
 async def _shutdown_audio():
     global _audio_starts
     if _audio_starts:

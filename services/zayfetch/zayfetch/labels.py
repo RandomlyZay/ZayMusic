@@ -38,12 +38,17 @@ CREATE TABLE IF NOT EXISTS excluded (label TEXT, song TEXT, PRIMARY KEY(label,so
 
 
 @contextmanager
-def database():
+def database(*, keep_journal=False):
     root = store._data_dir()
     root.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(root / "labels.db", timeout=15)
     db.row_factory = sqlite3.Row
     try:
+        if keep_journal:
+            # The service keeps one idle connection, so a short-lived label
+            # write doesn't have to checkpoint and recreate the WAL every tap.
+            db.execute("PRAGMA journal_mode=WAL").fetchone()
+        db.execute("PRAGMA synchronous=FULL")
         db.executescript(_SCHEMA)
         with db:
             yield db
