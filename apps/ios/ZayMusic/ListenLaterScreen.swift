@@ -24,7 +24,7 @@ struct ListenLaterScreen: View {
             }
         }
         .listStyle(.plain)
-        .task(id: warmIDs.joined(separator: ",")) { await music.preparePreview(warmIDs) }
+        .task(id: warmIDs) { await music.preparePreview(warmIDs) }
         .navigationTitle("Listen Later")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Find songs")

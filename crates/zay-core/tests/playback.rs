@@ -326,3 +326,71 @@ fn complete_sync_drops_only_retired_label_pages_and_shortcuts() {
         "Main"
     );
 }
+
+#[test]
+fn tap_returns_only_current_song_then_plans_the_identical_durable_queue() {
+    let root = Root::new("tap");
+    let core = root.core("http://127.0.0.1:9");
+    core.queue_command(json!({"op":"shuffle"}).to_string())
+        .unwrap();
+    let rows: Vec<_> = (0..1200)
+        .map(|i| json!({"id":i.to_string(),"title":"Track","artist":"Artist","duration":123.0}))
+        .collect();
+    let context = json!({"kind":"albums","id":"album"});
+    let start = parse(
+        &core
+            .queue_command(
+                json!({"op":"tap","songs":rows,"index":712,"context":context}).to_string(),
+            )
+            .unwrap(),
+    );
+    assert_eq!(start["current"]["id"], "712");
+    assert_eq!(start["context"], context);
+    assert_eq!(start["state"], json!({"shuffle":false,"repeat":"off"}));
+    assert_eq!(start["upcoming"], json!([]));
+    let primed = parse(
+        &core
+            .queue_command(json!({"view":"playback"}).to_string())
+            .unwrap(),
+    );
+    assert_eq!(primed["state"], start["state"]);
+    assert_eq!(primed["playbackEpoch"], start["playbackEpoch"]);
+    assert_eq!(primed["upcoming"][0]["id"], "713");
+    drop(core);
+    let core = root.core("http://127.0.0.1:9");
+    let restored = parse(&core.queue_command("{}".into()).unwrap());
+    assert_eq!(restored["current"], start["current"]);
+    assert_eq!(restored["state"]["queue"].as_array().unwrap().len(), 1200);
+    assert_eq!(restored["upcoming"], primed["upcoming"]);
+}
+
+#[test]
+fn search_tap_preserves_priority_and_an_immediate_skip_works_without_priming() {
+    let root = Root::new("search-tap");
+    let core = root.core("http://127.0.0.1:9");
+    core.play_rows(songs().to_string(), 0, "{}".into()).unwrap();
+    core.queue_command(json!({"op":"playNext","songs":[{"id":"priority"}]}).to_string())
+        .unwrap();
+    let tap = parse(
+        &core
+            .queue_command(
+                json!({"op":"tap","songs":[{"id":"song"}],"fromSearch":true}).to_string(),
+            )
+            .unwrap(),
+    );
+    assert_eq!(tap["current"]["id"], "song");
+    assert!(tap["context"].is_null());
+    let next = parse(
+        &core
+            .queue_command(json!({"op":"next"}).to_string())
+            .unwrap(),
+    );
+    assert_eq!(next["current"]["id"], "priority");
+    assert!(core
+        .queue_command(json!({"op":"tap","songs":[{}]}).to_string())
+        .is_err());
+    assert_eq!(
+        parse(&core.queue_command("{}".into()).unwrap())["current"]["id"],
+        "priority"
+    );
+}

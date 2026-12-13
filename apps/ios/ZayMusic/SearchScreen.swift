@@ -289,7 +289,7 @@ private struct SearchResults: View {
         }
         // One bounded warm for the first likely streams of this settled result
         // set (search or a resolved link); the task key cancels it on a new query.
-        .task(id: warmIDs.joined(separator: ",")) { await music.preparePreview(warmIDs) }
+        .task(id: warmIDs) { await music.preparePreview(warmIDs) }
     }
 
     @ViewBuilder private var placeholder: some View {

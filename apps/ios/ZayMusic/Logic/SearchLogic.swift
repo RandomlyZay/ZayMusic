@@ -200,31 +200,15 @@ func searchSections(_ sections: [[String: Any]], rowCount: Int, highlightFirst: 
     }
 }
 
-
-/// The bounded set of preview streams worth warming for a screen: the first
-/// distinct `yt:` song IDs in order (at most `limit`, default two), skipping
-/// library songs, non-song rows, bare `yt:` and duplicates. Callers make one
-/// warm request for this set instead of one per row or section.
-private func cappedPreviewIDs<S: Sequence>(_ ids: S, limit: Int) -> [String] where S.Element == String {
-    guard limit > 0 else { return [] }
-    var result: [String] = []
-    for id in ids where id.hasPrefix("yt:") && id.count > 3 {
-        guard !result.contains(id) else { continue }
-        result.append(id)
-        if result.count == limit { break }
+/// The server has two speculative workers. Stop scanning as soon as both
+/// have a distinct song, even when the source is a large playlist.
+func previewWarmIDs(_ rows: some Sequence<[String: Any]>) -> [String] {
+    var ids: [String] = []
+    for row in rows {
+        guard let id = row["id"] as? String, id.hasPrefix("yt:"), id.count > 3,
+              !ids.contains(id), isSongRow(row) else { continue }
+        ids.append(id)
+        if ids.count == 2 { break }
     }
-    return result
-}
-
-func previewWarmIDs(_ ids: [String], limit: Int = 2) -> [String] {
-    cappedPreviewIDs(ids, limit: limit)
-}
-
-func previewWarmIDs(_ rows: [[String: Any]], limit: Int = 2) -> [String] {
-    cappedPreviewIDs(rows.lazy.filter(isSongRow).compactMap { $0["id"] as? String }, limit: limit)
-}
-
-/// A saved top result can start locally. Warm the first stream in view instead.
-func firstPreviewID(_ rows: [[String: Any]]) -> String? {
-    previewWarmIDs(rows, limit: 1).first
+    return ids
 }

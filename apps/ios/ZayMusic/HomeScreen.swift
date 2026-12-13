@@ -11,18 +11,18 @@ struct HomeScreen: View {
     private var hasContent: Bool { !shortcuts.isEmpty || !shelves.isEmpty }
 
     var body: some View {
-        // First likely streams from the top of Home, in shelf order, capped at two.
-        let warmIDs = previewWarmIDs(shelves.flatMap(\.items))
+        let visible = shelves
+        let warmIDs = previewWarmIDs(visible.lazy.flatMap(\.items))
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
                 if hasContent { HomeShortcuts(recent: shortcuts, sync: music.librarySync) }
-                ForEach(shelves) { shelf in
+                ForEach(visible) { shelf in
                     HomeShelfSection(shelf: shelf)
                 }
             }
             .padding(.vertical, 8)
         }
-        .task(id: warmIDs.joined(separator: ",")) { await music.preparePreview(warmIDs) }
+        .task(id: warmIDs) { await music.preparePreview(warmIDs) }
         .navigationTitle(homeGreeting(hour: Calendar.current.component(.hour, from: Date())))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { HomeSettingsButton() }

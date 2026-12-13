@@ -209,12 +209,12 @@ impl NativeCore {
 }
 
 pub(crate) fn playable(value: Value) -> Result<Vec<Song>> {
-    value
-        .as_array()
-        .ok_or_else(|| err("Invalid song list"))?
-        .iter()
+    let Value::Array(rows) = value else {
+        return Err(err("Invalid song list"));
+    };
+    rows.into_iter()
         .filter(|s| s["browseKind"].as_str().is_none_or(|kind| kind == "songs"))
-        .map(|s| serde_json::from_value(s.clone()).map_err(|_| err("Invalid song")))
+        .map(|s| serde_json::from_value(s).map_err(|_| err("Invalid song")))
         .collect()
 }
 impl NativeCore {

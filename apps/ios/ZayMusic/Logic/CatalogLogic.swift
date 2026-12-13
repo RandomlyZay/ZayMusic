@@ -37,8 +37,13 @@ func downloadableRows(_ rows: [[String: Any]]) -> [[String: Any]] { rows.filter(
 func playbackContext(_ rows: [[String: Any]], sections: [Range<Int>], selected: Int) -> (songs: [[String: Any]], index: Int)? {
     guard rows.indices.contains(selected), isSongRow(rows[selected]) else { return nil }
     let range = sections.first { $0.contains(selected) && $0.upperBound <= rows.count } ?? rows.indices
-    let songs = playableRows(Array(rows[range]))
-    let index = playableRows(Array(rows[range.lowerBound..<selected])).count
+    var songs: [[String: Any]] = []
+    songs.reserveCapacity(range.count)
+    var index = 0
+    for position in range where isSongRow(rows[position]) {
+        if position == selected { index = songs.count }
+        songs.append(rows[position])
+    }
     return (songs, index)
 }
 /// The collection a tapped row plays from. Home shelves and search results have none, so the

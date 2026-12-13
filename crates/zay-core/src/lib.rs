@@ -158,7 +158,14 @@ impl NativeCore {
         let index = |key: &str| v[key].as_u64().unwrap_or(0) as usize;
         let mut playing = true;
         let restart = v["op"] == "previous" && v["position"].as_f64().unwrap_or(0.) > 3.;
-        let op = v["op"].as_str().unwrap_or("snapshot");
+        // A tap sets exactly the same durable queue. The player only needs
+        // this song and the modes until it asks to prime upcoming items.
+        let tap = v["op"] == "tap";
+        let op = if tap {
+            "set"
+        } else {
+            v["op"].as_str().unwrap_or("snapshot")
+        };
         let mut prepared = self
             .prepared
             .lock()
@@ -173,7 +180,17 @@ impl NativeCore {
             "set" => {
                 let context = queue::play_context(v["context"].clone())?;
                 let songs = songs()?;
-                if v["shuffleMode"] == "off" {
+                if tap && (songs.is_empty() || songs.iter().any(|song| song.id.is_empty())) {
+                    return Err(err("Choose a song"));
+                }
+                if v["shuffleMode"] == "off"
+                    || (tap
+                        && (v["fromSearch"] == true
+                            || matches!(
+                                v["context"]["kind"].as_str(),
+                                Some("albums" | "newAlbums")
+                            )))
+                {
                     q.shuffle = false;
                 }
                 let selected = index("index");
@@ -328,30 +345,38 @@ impl NativeCore {
         }
         if op != "snapshot" {
             self.queue_revision.fetch_add(1, Ordering::SeqCst);
-            if (["set", "next", "previous", "jump", "jumpSecondary", "weave"].contains(&op)
+            let reset = (["set", "next", "previous", "jump", "jumpSecondary", "weave"]
+                .contains(&op)
                 && !restart)
-                || previous_id != q.current().map(|s| s.id.clone())
-            {
+                || previous_id != q.current().map(|s| s.id.clone());
+            if reset {
                 self.playback_epoch.fetch_add(1, Ordering::SeqCst);
                 *self
                     .resume_position
                     .lock()
                     .map_err(|_| err("Playback unavailable"))? = Value::Null;
-                self.setting("playbackPosition".into(), Some("null".into()))?;
             }
             let encoded = serde_json::to_string(&*q).map_err(|_| err("Cannot serialize queue"))?;
+            // Keep a new track and its position reset in the same commit.
+            let sql = if reset {
+                "INSERT OR REPLACE INTO kv VALUES('queue',?1),('playbackPosition','null')"
+            } else {
+                "INSERT OR REPLACE INTO kv VALUES('queue',?1)"
+            };
             self.db
                 .lock()
                 .map_err(|_| err("Catalog unavailable"))?
-                .execute("INSERT OR REPLACE INTO kv VALUES('queue',?1)", [encoded])
+                .execute(sql, [encoded])
                 .map_err(|_| err("Cannot save queue"))?;
         }
-        let mut lookahead = prepared.last().cloned().unwrap_or_else(|| q.clone());
-        while prepared.len() < 3 {
-            if !lookahead.advance() {
-                break;
+        if !tap && prepared.len() < 3 {
+            let mut lookahead = prepared.last().cloned().unwrap_or_else(|| q.clone());
+            while prepared.len() < 3 {
+                if !lookahead.advance() {
+                    break;
+                }
+                prepared.push(lookahead.clone());
             }
-            prepared.push(lookahead.clone());
         }
         let upcoming: Vec<Song> = prepared
             .iter()
@@ -368,7 +393,21 @@ impl NativeCore {
         } else {
             0.
         };
-        let result = json!({"context":q.context,"restart":restart,"resumePosition":resume_position,"playbackEpoch":self.playback_epoch.load(Ordering::SeqCst),"state":*q,"current":q.current(),"upcoming":upcoming,"volume":self.volume(),"gain":q.current().map(Song::gain).unwrap_or(1.0)*self.volume(),"continue":playing,"generation":self.generation.load(Ordering::SeqCst),"autoplay":self.autoplay.load(Ordering::SeqCst),"radioLoading":radio.running,"radioError":radio.error}).to_string();
+        let mut result = json!({
+            "context":q.context, "restart":restart, "resumePosition":resume_position,
+            "playbackEpoch":self.playback_epoch.load(Ordering::SeqCst),
+            "current":q.current(), "upcoming":upcoming, "volume":self.volume(),
+            "gain":q.current().map(Song::gain).unwrap_or(1.0)*self.volume(),
+            "continue":playing, "generation":self.generation.load(Ordering::SeqCst),
+            "autoplay":self.autoplay.load(Ordering::SeqCst),
+            "radioLoading":radio.running, "radioError":radio.error
+        });
+        result["state"] = if tap || v["view"] == "playback" {
+            json!({"shuffle":q.shuffle, "repeat":q.repeat})
+        } else {
+            serde_json::to_value(&*q).map_err(|_| err("Cannot serialize queue"))?
+        };
+        let result = result.to_string();
         drop(radio);
         drop(prepared);
         drop(q);
