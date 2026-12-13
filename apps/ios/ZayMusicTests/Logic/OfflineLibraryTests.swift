@@ -122,3 +122,50 @@ extension OfflineLibraryTests {
         XCTAssertEqual(phoneAudioURL(local, supportsOpus: false), local)
     }
 }
+
+extension OfflineLibraryTests {
+    func testListenLaterSeparatesStreamingFromDownloadsAndPromotesOnlySavedSongs() throws {
+        let preview = ["id": "yt:pending", "title": "Try me"]
+        let later: [String: Any] = ["streamOnlyIds": ["a", "c"],
+            "items": [["id": "a"], preview, ["id": "a"]],
+            "videos": ["yt:owned": "b", "yt:source": "a"]]
+        var data = snapshot
+        data["listenLater"] = later
+        let library = try XCTUnwrap(OfflineLibrary(data))
+        XCTAssertEqual(library.tracks.map(\.id), ["b"])
+        XCTAssertNil(library.savedSongs.match(["id": "a"]))
+        XCTAssertEqual(library.savedSongs.match(["id": "yt:owned"])?["id"] as? String, "b")
+        let batch = library.batch(marks: ["a": DownloadMark(state: "ready")], attempted: [], free: 4_000_000_000)
+        XCTAssertEqual(batch.ready, 0)
+        XCTAssertEqual(batch.songs.compactMap { $0["id"] as? String }, ["b"])
+        var state = library.listenLater
+        XCTAssertEqual(state.songs.compactMap { $0["id"] as? String }, ["a", "yt:pending"])
+        XCTAssertTrue(state.contains(["id": "yt:source"]))
+        XCTAssertFalse(state.canAdd(["id": "b"]))
+        XCTAssertFalse(state.canAdd(["id": "yt:owned"]))
+        XCTAssertTrue(state.canAdd(["id": "c"]))
+        state.apply(preview, included: false)
+        XCTAssertTrue(state.canAdd(preview))
+        state.apply(preview, included: true)
+        XCTAssertEqual(state.songs.first?["id"] as? String, "yt:pending")
+
+        data["listenLater"] = ["streamOnlyIds": ["c"], "items": [preview], "videos": ["yt:source": "a"]]
+        let promoted = try XCTUnwrap(OfflineLibrary(data))
+        XCTAssertFalse(promoted.listenLater.contains(["id": "a"]))
+        XCTAssertFalse(promoted.listenLater.canAdd(["id": "a"]))
+        XCTAssertEqual(promoted.tracks.map(\.id), ["b", "a"])
+    }
+
+    func testListenLaterRejectsInvalidMembershipAndKnownPreviews() throws {
+        var data = snapshot
+        data["listenLater"] = ["streamOnlyIds": ["missing"], "items": [], "videos": [:]]
+        XCTAssertNil(OfflineLibrary(data))
+        data["listenLater"] = ["streamOnlyIds": [], "items": [["id":"a"]], "videos": [:]]
+        XCTAssertNil(OfflineLibrary(data))
+        data["listenLater"] = ["streamOnlyIds": [], "items": [], "videos": [:]]
+        data["songs"] = [["id":"a", "artist":"Artist", "title":"Track", "duration":180]]
+        let state = try XCTUnwrap(OfflineLibrary(data)).listenLater
+        XCTAssertFalse(state.canAdd(["id":"yt:other", "artist":"artist", "title":"Track", "duration":181]))
+        XCTAssertTrue(state.canAdd(["id":"yt:live", "artist":"artist", "title":"Track", "duration":280]))
+    }
+}

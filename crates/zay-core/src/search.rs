@@ -70,6 +70,14 @@ pub(crate) struct SearchEntry {
 }
 
 pub(crate) fn search_entries(snapshot: &Value) -> Vec<SearchEntry> {
+    // Keep source playlists playable without presenting their unsaved tracks
+    // or inferred albums and artists as "In your library".
+    let streams: HashSet<_> = snapshot["listenLater"]["streamOnlyIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     let mut entries = Vec::new();
     let mut seen = HashSet::new();
     let mut add = |kind: usize, row: &Value| {
@@ -90,10 +98,15 @@ pub(crate) fn search_entries(snapshot: &Value) -> Vec<SearchEntry> {
     };
     for (kind, field) in ["songs", "albums", "artists"].iter().enumerate() {
         for row in snapshot[field].as_array().into_iter().flatten() {
-            add(kind, row);
+            if kind != 0 || !streams.contains(row["id"].as_str().unwrap_or("")) {
+                add(kind, row);
+            }
         }
     }
     for song in snapshot["songs"].as_array().into_iter().flatten() {
+        if streams.contains(song["id"].as_str().unwrap_or("")) {
+            continue;
+        }
         if song["album"].is_string() {
             add(
                 1,
@@ -348,4 +361,15 @@ impl NativeCore {
         extra["sections"] = json!(sections);
         Ok(json!({"rows":rows,"extra":extra}))
     }
+}
+
+#[test]
+fn listen_later_does_not_populate_library_search() {
+    let entries = search_entries(&json!({
+        "songs": [{"id":"later","albumId":"album","album":"Stream","artistId":"artist","artist":"New"},
+                  {"id":"saved","title":"Saved"}],
+        "listenLater":{"streamOnlyIds":["later"]}
+    }));
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].id, "saved");
 }

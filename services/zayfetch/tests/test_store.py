@@ -213,3 +213,10 @@ def test_parallel_claims_do_not_run_same_video_or_recording():
     assert claimed.count(None) == 1
     store.update_job(active.id, status="done")
     assert store.next_queued().id == "copy"
+
+
+def test_song_videos_links_finished_jobs_only():
+    job = store.create_job("preview")
+    store.create_job("pending")
+    store.update_job(job.id, status="done", result=JobResult(songId="indexed"))
+    assert store.song_videos() == {"preview": "indexed"}

@@ -32,7 +32,7 @@ private struct DownloadsSettings: View {
         } header: {
             Text("Offline listening")
         } footer: {
-            Text("Your whole library syncs automatically over Wi-Fi and cellular.")
+            Text("Saved songs download over Wi-Fi and cellular. Listen Later streams on demand.")
         }
     }
 

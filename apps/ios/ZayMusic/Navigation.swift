@@ -99,6 +99,7 @@ struct CollectionRef: Hashable {
 @MainActor func routeDestination(_ route: Route) -> AnyView {
     switch route {
     case .page("Liked Songs"): return AnyView(CollectionScreen())
+    case .page("Listen Later"): return AnyView(ListenLaterScreen())
     case .page("Downloads"): return AnyView(DownloadsScreen())
     case .page(let page): return AnyView(CatalogListScreen(page: page))
     case .collection(let ref): return AnyView(CollectionScreen(collection: ref))

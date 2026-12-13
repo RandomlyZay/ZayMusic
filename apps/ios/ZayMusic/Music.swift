@@ -27,6 +27,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     @Published var storageBytes: UInt64 = 0
     let librarySync = LibrarySync()
     @Published var savedSongs = SavedSongs()
+    @Published var listenLater = ListenLaterState()
     @Published var failedSelection: [String: Any]?
     let changes = PassthroughSubject<CatalogChange, Never>()
     let toasts: Toasts

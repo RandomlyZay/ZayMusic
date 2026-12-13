@@ -641,6 +641,18 @@ def list_import_items(import_id: str) -> list[dict[str, Any]]:
     return [_row_to_import_item(r) for r in rows]
 
 
+def song_videos() -> dict[str, str]:
+    """Link previews to their indexed copies in one read, including single saves."""
+    with _LOCK:
+        rows = get_conn().execute("""
+            SELECT video_id, song_id FROM import_items WHERE song_id IS NOT NULL
+            UNION ALL
+            SELECT videoId, json_extract(result_json, '$.songId') FROM jobs
+            WHERE status='done' AND json_valid(result_json)
+        """).fetchall()
+    return {video: song for video, song in rows if video and song}
+
+
 def video_for_song(song_id: str) -> str | None:
     """The exact YouTube video a library song came from, when it was imported."""
     if not song_id:

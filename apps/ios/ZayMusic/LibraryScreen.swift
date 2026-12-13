@@ -111,6 +111,7 @@ struct LibraryScreen: View {
 }
 
 private struct LibrarySection: View {
+    @EnvironmentObject private var music: Music
     @EnvironmentObject private var router: Router
     @ObservedObject var catalog: Catalog
     let filter: String?
@@ -130,6 +131,9 @@ private struct LibrarySection: View {
             }
             if !combining, filter == "playlists", let liked = visible.first(where: { $0["browseKind"] as? String == "liked" }) {
                 LibraryCollectionRow(item: liked, kind: "liked")
+            }
+            if listenLaterShows {
+                ListenLaterLibraryRow()
             }
             ForEach(CatalogRow.entries(collections, kind: "library")) { entry in
                 if combining {
@@ -156,13 +160,31 @@ private struct LibrarySection: View {
 
     private func showsEmpty(_ visible: [[String: Any]], _ collections: [[String: Any]]) -> Bool {
         guard catalog.loaded, !catalog.loading, catalog.error == nil, collections.isEmpty else { return false }
-        // A search that only matched the pinned Liked Songs row is not an empty list.
-        if searching { return combining || filter != "playlists" || visible.isEmpty }
+        // A search that only matched a pinned row is not an empty list.
+        if searching {
+            if combining || filter != "playlists" { return true }
+            return visible.isEmpty && !listenLaterShows
+        }
         return true
     }
 
     private var searching: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Listen Later sits under Liked Songs on the Labels filter, outside the
+    /// mix picker. Library search finds it by its name or a song saved there;
+    /// the labels underneath keep matching as before.
+    private var listenLaterShows: Bool {
+        guard !combining, filter == "playlists" else { return false }
+        let needle = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return true }
+        if "listen later".contains(needle) { return true }
+        return music.listenLater.songs.contains { song in
+            [rowTitle(song), song["artist"] as? String, song["album"] as? String]
+                .compactMap { $0 }
+                .contains { $0.localizedStandardContains(needle) }
+        }
     }
 }
 
@@ -322,6 +344,32 @@ private struct LibraryEmptyRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 8)
+        .listRowSeparator(.hidden)
+    }
+}
+
+/// Listen Later pinned under Liked Songs. It is not a label, so it never
+/// enters the mix picker; the labels below stay available beside it.
+private struct ListenLaterLibraryRow: View {
+    @EnvironmentObject private var music: Music
+    @EnvironmentObject private var router: Router
+
+    private var subtitle: String {
+        guard music.listenLater.loaded else { return "Songs to hear later" }
+        let count = music.listenLater.songs.count
+        return count == 0 ? "No songs yet" : listenLaterCountText(count)
+    }
+
+    var body: some View {
+        Button { router.open(.page("Listen Later")) } label: {
+            LibraryRow(title: "Listen Later", subtitle: subtitle, symbol: "clock.fill")
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Listen Later")
+        .accessibilityValue(subtitle)
+        .accessibilityIdentifier("library-listen-later")
         .listRowSeparator(.hidden)
     }
 }

@@ -12,17 +12,23 @@ struct OfflineLibrary {
     let tracks: [Track]
     let labels: [[String: Any]]
     let savedSongs: SavedSongs
+    let listenLater: ListenLaterState
     let removed: Set<String>
     let revision: String
     init?(_ response: [String: Any], supportsOpus: Bool = true) {
         guard let songs = response["songs"] as? [[String: Any]],
               let removed = response["removed"] as? [String],
               let revision = response["revision"] as? String, !revision.isEmpty else { return nil }
+        let later = response["listenLater"] as? [String: Any]
+        if response["listenLater"] != nil && later?["streamOnlyIds"] as? [String] == nil { return nil }
+        let streamIDs = Set(later?["streamOnlyIds"] as? [String] ?? [])
+        var streams: [String: [String: Any]] = [:]
         var seen = Set<String>()
         var tracks: [Track] = []
         for song in songs {
             guard let id = song["id"] as? String, !id.isEmpty, !id.hasPrefix("yt:"),
                   seen.insert(id).inserted else { return nil }
+            if streamIDs.contains(id) { streams[id] = song; continue }
             let size = (song["size"] as? NSNumber)?.uint64Value ?? 0
             let lossless = needsPhoneMP4(song) && (!supportsOpus || song["suffix"] as? String != "opus")
             let seconds = min(max((song["duration"] as? NSNumber)?.doubleValue ?? 300, 1), 86_400)
@@ -38,7 +44,13 @@ struct OfflineLibrary {
         self.removed = Set(removed)
         guard self.removed.isDisjoint(with: seen), !self.removed.contains("") else { return nil }
         self.revision = revision
-        savedSongs = SavedSongs(songs: songs, removed: self.removed)
+        guard streams.count == streamIDs.count else { return nil }
+        savedSongs = SavedSongs(songs: tracks.map(\.song), removed: self.removed,
+                                videos: later?["videos"] as? [String: String] ?? [:])
+        if let later {
+            guard let state = ListenLaterState(data: later, streams: streams, saved: savedSongs) else { return nil }
+            listenLater = state
+        } else { listenLater = ListenLaterState() }
         self.tracks = tracks.filter(\.liked) + tracks.filter { !$0.liked }
     }
 
@@ -95,10 +107,18 @@ struct SavedSongs {
     private var removed: Set<String>
     private var recordings: [[String]: [[String: Any]]] = [:]
 
-    init(songs: [[String: Any]]? = nil, removed: Set<String> = []) {
+    private var previews: [String: [String: Any]] = [:]
+
+    init(songs: [[String: Any]]? = nil, removed: Set<String> = [], videos: [String: String] = [:]) {
         self.removed = removed
         guard let songs else { return }
         ids = Set(songs.compactMap { $0["id"] as? String })
+        if !videos.isEmpty {
+            let byID = Dictionary(songs.compactMap { song in
+                (song["id"] as? String).map { ($0, song) }
+            }, uniquingKeysWith: { first, _ in first })
+            previews = videos.compactMapValues { byID[$0] }
+        }
         for song in songs {
             if let key = Self.key(song) { recordings[key, default: []].append(song) }
         }
@@ -116,14 +136,23 @@ struct SavedSongs {
             // Before first sync, offline rows already carry their library IDs.
             return !removed.contains(id) && (ids?.contains(id) ?? true) ? song : nil
         }
+        if let exact = previews[id], let savedID = exact["id"] as? String, !removed.contains(savedID) { return exact }
+        let matches = matchingRecordings(song)
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    func hasRecording(_ song: [String: Any]) -> Bool {
+        match(song) != nil || !matchingRecordings(song).isEmpty
+    }
+
+    private func matchingRecordings(_ song: [String: Any]) -> [[String: Any]] {
         guard let key = Self.key(song), let candidates = recordings[key],
-              let length = (song["duration"] as? NSNumber)?.doubleValue, length > 0 else { return nil }
-        let matches = candidates.filter { row in
+              let length = (song["duration"] as? NSNumber)?.doubleValue, length > 0 else { return [] }
+        return candidates.filter { row in
             guard let savedID = row["id"] as? String, !removed.contains(savedID),
                   let duration = (row["duration"] as? NSNumber)?.doubleValue, duration > 0 else { return false }
             return abs(duration - length) <= 2
         }
-        return matches.count == 1 ? matches[0] : nil
     }
 
     mutating func remove(_ retired: [String]) {

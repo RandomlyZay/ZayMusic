@@ -19,7 +19,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from . import importer, iphone_audio, library, store
+from . import importer, iphone_audio, library, store, listen_later as later
 
 log = logging.getLogger(__name__)
 LOCK = threading.RLock()
@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS trash (
     song TEXT PRIMARY KEY, title TEXT, artist TEXT, removed INTEGER, fingerprint TEXT,
     purged INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS listen_later (song TEXT PRIMARY KEY, item TEXT);
 CREATE TABLE IF NOT EXISTS individual (song TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS pending (job TEXT PRIMARY KEY, single_save INTEGER, liked INTEGER);
 CREATE TABLE IF NOT EXISTS excluded (label TEXT, song TEXT, PRIMARY KEY(label,song));
@@ -77,7 +78,26 @@ def homes(labels, albums, songs):
     return ids | {s["id"] for s in songs if s.get("albumId") in saved}
 
 
-def snapshot():
+def _regular(labels):
+    return [p for p in labels if p.get("name") not in later.SOURCES]
+
+
+def set_listen_later(song, included):
+    if (not isinstance(song, dict) or not isinstance(song.get("id"), str)
+            or not song["id"] or type(included) is not bool):
+        raise HTTPException(400, "Choose a song.")
+    with LOCK:
+        labels, albums, _ = inventory()
+        songs = library.all_songs()
+        active = homes(labels, albums, songs)
+        saved = homes(_regular(labels), albums, songs)
+        inbox = later.Inbox(labels, [s for s in songs if s["id"] in active], saved, store.song_videos())
+        with database() as db:
+            inbox.edit(db, song, included)
+    return {"ok": True}
+
+
+def snapshot(*, listen_later=True):
     with LOCK:
         labels, albums, artists = inventory()
         songs = library.all_songs()
@@ -88,13 +108,25 @@ def snapshot():
             removed = {r[0] for r in db.execute("SELECT song FROM trash")}
             db.executemany("DELETE FROM trash WHERE song=?", [(i,) for i in removed & active])
             singles = {r[0] for r in db.execute("SELECT song FROM individual")}
+        # Older phones enqueue every song in the snapshot. Keep their cached
+        # label pages consistent without changing either source playlist.
+        regular = _regular(labels)
+        removed -= active
+        if not listen_later:
+            labels = regular
+            active = homes(regular, albums, songs)
+            songs = [s for s in songs if s["id"] in active]
         # Never send the server filesystem layout to the offline catalog.
         for song in songs:
             song.pop("path", None)
         for label in labels:
             label.pop("owner", None)
         data = dict(songs=songs, labels=labels, albums=albums, artists=artists,
-                    removed=sorted(removed - active), singleIds=sorted(singles & active))
+                    removed=sorted(removed), singleIds=sorted(singles & active))
+        if listen_later:
+            inbox = later.Inbox(labels, songs, homes(regular, albums, songs), store.song_videos())
+            with database() as db:
+                data["listenLater"] = inbox.snapshot(db)
         data["revision"] = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
         return data
 

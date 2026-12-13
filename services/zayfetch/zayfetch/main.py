@@ -446,11 +446,16 @@ def _existing_download_result(video_id: str, overrides: Overrides | None,
 
 
 @app.get("/library/sync", dependencies=[Depends(require_token)])
-def sync_library(revision: str = ""):
-    data = labels.snapshot()
+def sync_library(revision: str = "", listenLater: bool = False):
+    data = labels.snapshot(listen_later=listenLater)
     if data["revision"] == revision:
         return {"revision": revision, "unchanged": True}
     return data
+
+
+@app.post("/library/listen-later", dependencies=[Depends(require_token)])
+def update_listen_later(body: dict):
+    return labels.set_listen_later(body.get("song"), body.get("included"))
 
 
 @app.get("/library/trash", dependencies=[Depends(require_token)])

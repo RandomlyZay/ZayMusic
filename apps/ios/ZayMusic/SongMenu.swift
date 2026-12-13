@@ -1,5 +1,9 @@
 import SwiftUI
 
+/// The trailing swipe on Listen Later already removes the song, so the menu
+/// and accessibility actions must not offer that same removal a second time.
+let listenLaterRemoveTitle = "Remove from Listen Later"
+
 struct SongMenu: View {
     struct Context {
         var page = ""
@@ -20,6 +24,7 @@ struct SongMenu: View {
         if !((song["id"] as? String ?? "").isEmpty) {
             Section { queueActions }
             Section { SongLikeButton(song: song, context: context) }
+            if context.page != "Listen Later" { SongListenLaterButton(song: song) }
             Section { destinations }
             if let action = trailingAction {
                 Section {
@@ -84,14 +89,41 @@ struct SongLikeButton: View {
     }
 }
 
+struct SongListenLaterButton: View {
+    @EnvironmentObject private var music: Music
+    let song: [String: Any]
+
+    var body: some View {
+        let included = music.listenLater.contains(song)
+        if included || music.listenLater.canAdd(song) {
+            button(included: included)
+        }
+    }
+
+    private func button(included: Bool) -> some View {
+        Button {
+            Task { await music.setListenLater(song, included: !included) }
+        } label: {
+            Label(included ? listenLaterRemoveTitle : "Add to Listen Later",
+                  systemImage: included ? "bookmark.fill" : "bookmark")
+        }
+        .disabled(music.listenLater.saving)
+        .accessibilityIdentifier(included ? "listen-later-remove" : "listen-later-add")
+    }
+}
+
 extension Music {
     /// A library recording already has a home. For a new recording, accept
     /// a label first. Cancelling the picker never leaves an orphan Like.
+    /// Stream-only songs and previews have no saved match, so they take the
+    /// picker before Like even when their id does not carry a preview prefix.
     func toggleSongLike(_ song: [String: Any], liked: Bool, presenter: Presenter, host: PresentationHost) {
-        if isLibrarySong(song) {
-            Task { await library(liked ? "unsave" : "save", item: song, kind: "songs") }
+        if liked {
+            Task { await library("unsave", item: song, kind: "songs") }
+        } else if let saved = savedSongs.match(song) {
+            Task { await library("save", item: saved, kind: "songs") }
         } else {
-            presenter.present(.playlist(PlaylistSelection(song: song, likeAfterFiling: true)), from: host)
+            presenter.present(.playlist(PlaylistSelection(song: listenLater.canonical(song), likeAfterFiling: true)), from: host)
         }
     }
 }

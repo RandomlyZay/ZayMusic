@@ -58,6 +58,7 @@ struct SongRow: View {
             Button("Play next") { music.action("playNext", song) }
             Button("Add to queue") { music.action("playLast", song) }
             SongLikeButton(song: song, context: context)
+            SongListenLaterButton(song: song)
         }
     }
 
@@ -136,7 +137,7 @@ struct LabelSongButton: View {
         let match = music.savedSongs.match(song)
         let saved = match != nil
         Button {
-            presenter.present(.playlist(PlaylistSelection(song: match ?? song)), from: host)
+            presenter.present(.playlist(PlaylistSelection(song: match ?? music.listenLater.canonical(song))), from: host)
         } label: {
             Image(systemName: saved ? "checkmark.circle.fill" : "plus.circle")
                 .font(player ? .title2 : .title3)

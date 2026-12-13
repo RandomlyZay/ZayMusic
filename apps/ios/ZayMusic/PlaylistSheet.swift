@@ -510,7 +510,12 @@ private struct PlaylistChoice: Identifiable {
             }
             queued = waiting
             if core === music.core {
-                music.savedSongs.restore(songs.filter(isLibrarySong).compactMap { $0["id"] as? String })
+                let filed = songs.filter(isLibrarySong)
+                music.savedSongs.restore(filed.compactMap { $0["id"] as? String })
+                // Queued previews stay until sync confirms a successful save.
+                for song in filed where music.listenLater.contains(song) {
+                    music.listenLater.apply(song, included: false)
+                }
             }
             choices[index].membership = PlaylistMembership(selectionCount: songs.count, songCount: count + added,
                                                            contains: songs.count - queued, awaitingDownload: queued > 0)
@@ -588,7 +593,8 @@ private struct PlaylistChoice: Identifiable {
     private func ordered(_ rows: [[String: Any]]) -> [[String: Any]] {
         // Use the core's recently played order for playlists the sheet hasn't edited.
         let recent = UserDefaults.standard.stringArray(forKey: Self.recentKey) ?? []
-        return rows.enumerated().sorted { first, second in
+        // Source playlists are managed separately from regular saves.
+        return rows.filter { !isListenSource($0) }.enumerated().sorted { first, second in
             let a = recent.firstIndex(of: first.element["id"] as? String ?? "") ?? Int.max
             let b = recent.firstIndex(of: second.element["id"] as? String ?? "") ?? Int.max
             return a == b ? first.offset < second.offset : a < b

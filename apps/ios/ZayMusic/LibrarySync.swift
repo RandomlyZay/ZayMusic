@@ -17,12 +17,13 @@ import UIKit
     private weak var music: Music?
     private var subscriptions: Set<AnyCancellable> = []
     private let network = NWPathMonitor()
-    private(set) var online = false
+    @Published private(set) var online = false
     private var catalog: OfflineLibrary?
     private var attempted = Set<String>()
     private var running = false
     private var backgroundWake: UUID?
     private var pendingRefresh = false
+    private var editVersion = 0
     private var pendingRefill = false
     private var updatingViews = false
     private var followUp: Task<Void, Never>?
@@ -112,18 +113,24 @@ import UIKit
                 guard let core = music.core, let downloads = music.downloads else { continue }
                 do {
                     if refresh || catalog == nil {
+                        let version = editVersion
                         let existing = catalog
                         let previous = existing?.revision
                         let library = try await Task.detached(priority: .utility) {
                             try Self.readLibrary(core, existing: existing)
                         }.value
                         guard music.core === core, music.downloads === downloads else { continue }
+                        guard version == editVersion else { pendingRefresh = true; pendingRefill = true; continue }
                         catalog = library
                         if total != library.tracks.count { total = library.tracks.count }
                         if previous != library.revision {
                             labels = library.labels
                             music.savedSongs = library.savedSongs
+                            var later = library.listenLater
+                            later.saving = music.listenLater.saving
+                            music.listenLater = later
                             attempted.subtract(library.removed)
+                            attempted.subtract(later.streamOnlyIDs)
                             // Wake an open label or Liked Songs after an asynchronous save or restore.
                             updatingViews = true
                             music.changes.send(.tags)
@@ -133,15 +140,16 @@ import UIKit
                     guard let library = catalog else { continue }
                     let attempted = self.attempted
                     let paused = self.paused
-                    let (batch, obsolete) = try await Task.detached(priority: .utility) {
+                    let (batch, obsolete, stop) = try await Task.detached(priority: .utility) {
                         let states = try core.downloadStates(songIdsJson: "[]")
                         let marks = downloadMarks(decodeJSON(states))
                         let obsolete = library.removed.intersection(marks.keys)
                         let batch = library.batch(marks: marks, attempted: attempted, free: DownloadsModel.freeSpace(), paused: paused)
-                        return (batch, Array(obsolete))
+                        let stop = library.listenLater.streamOnlyIDs.filter { marks[$0]?.active == true }
+                        return (batch, Array(obsolete), Array(stop))
                     }.value
                     guard music.core === core, music.downloads === downloads, !pendingRefresh else { continue }
-                    try await downloads.remove(obsolete)
+                    try await downloads.remove(obsolete, cancelOnly: stop)
                     guard music.core === core, music.downloads === downloads, !pendingRefresh else { continue }
                     if ready != batch.ready { ready = batch.ready }
                     // Metadata, removals and the ready count stay current while paused.
@@ -163,6 +171,28 @@ import UIKit
         }
     }
 
+    func editListenLater(_ song: [String: Any], included: Bool) async {
+        guard let music, let core = music.core, !music.listenLater.saving,
+              included ? music.listenLater.canAdd(song) : music.listenLater.contains(song) else { return }
+        music.listenLater.saving = true
+        defer { music.listenLater.saving = false }
+        let row = music.listenLater.canonical(song)
+        let body = encodeJSON(["song": row, "included": included])
+        do {
+            let result = try await Task.detached {
+                try core.api(service: "fetch", endpoint: "library/listen-later", method: "POST", parameters: body)
+            }.value
+            guard music.core === core else { return }
+            guard decodeJSON(result)["ok"] as? Bool == true else { throw CocoaError(.fileReadCorruptFile) }
+            editVersion += 1
+            music.listenLater.apply(row, included: included)
+            music.toasts.show(included ? "Added to Listen Later" : "Removed from Listen Later", style: .success)
+        } catch {
+            music.toasts.show("Couldn’t update Listen Later. Try again.", style: .error)
+        }
+        request(refresh: true)
+    }
+
     private func report(_ batch: OfflineLibrary.Batch) {
         needsRetry = batch.failed > 0 || batch.storageLimited
         if batch.storageLimited { syncStatus = "Low storage • Liked Songs first" }
@@ -172,7 +202,9 @@ import UIKit
     }
 
     nonisolated private static func readLibrary(_ core: NativeCore, existing: OfflineLibrary?) throws -> OfflineLibrary {
-        let query = existing.map { encodeJSON(["revision": $0.revision]) } ?? "{}"
+        var parameters = ["listenLater": "true"]
+        parameters["revision"] = existing?.revision
+        let query = encodeJSON(parameters)
         let text = try core.api(service: "fetch", endpoint: "library/sync", method: "GET", parameters: query)
         let response = decodeJSON(text)
         if let existing, response["unchanged"] as? Bool == true,
@@ -188,5 +220,9 @@ import UIKit
 }
 
 extension Music {
+    func setListenLater(_ song: [String: Any], included: Bool) async {
+        await librarySync.editListenLater(song, included: included)
+    }
+
     func syncLibrary() { librarySync.request(refresh: true, retry: true) }
 }
