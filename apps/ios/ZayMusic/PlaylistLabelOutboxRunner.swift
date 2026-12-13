@@ -22,7 +22,19 @@ import Network
     @Published private(set) var revision = 0
     private(set) var store = LabelEditStore()
     private(set) var inFlightID: String?
-    var onEvent: ((Event) -> Bool)?
+    private var onEvent: ((Event) -> Bool)?
+    private weak var listener: AnyObject?
+
+    func observe(_ owner: AnyObject, handler: @escaping (Event) -> Bool) {
+        listener = owner
+        onEvent = handler
+    }
+
+    func stopObserving(_ owner: AnyObject) {
+        guard listener === owner else { return }
+        listener = nil
+        onEvent = nil
+    }
 
     private weak var music: Music?
     private weak var loadedCore: NativeCore?
@@ -86,34 +98,26 @@ import Network
 
     // MARK: - Enqueue (called on tap; persisted before the runner starts)
 
-    @discardableResult
-    func enqueueAdd(playlistID: String, songs: [[String: Any]], selectionKey: [String]) -> LabelOutboxOperation {
-        let op = store.outbox.enqueue(kind: .add, playlistID: playlistID,
-                                      songIDs: songs.compactMap { $0["id"] as? String },
-                                      songsJSON: encodeJSON(songs), selectionKey: selectionKey)
+    /// Persist one complete tap. A new label, its members and the optional
+    /// heart must survive dismissal or termination together.
+    func enqueueAdd(playlistID: String, songs: [[String: Any]], selectionKey: [String],
+                    createName: String? = nil, like: Bool = false) {
+        if let name = createName {
+            store.outbox.enqueue(kind: .create, playlistID: playlistID, playlistName: name, selectionKey: selectionKey)
+        }
+        store.outbox.enqueue(kind: .add, playlistID: playlistID,
+                             songIDs: songs.compactMap { $0["id"] as? String },
+                             songsJSON: encodeJSON(LabelOutbox.members(songs)), selectionKey: selectionKey)
+        if like, let song = songs.first, let id = song["id"] as? String {
+            store.outbox.enqueue(kind: .like, playlistID: "", songIDs: [id],
+                                 songsJSON: encodeJSON(song), selectionKey: selectionKey)
+        }
         persist()
-        return op
     }
 
     @discardableResult
     func enqueueRemove(playlistID: String, songIDs: [String], selectionKey: [String]) -> LabelOutboxOperation {
         let op = store.outbox.enqueue(kind: .remove, playlistID: playlistID, songIDs: songIDs, selectionKey: selectionKey)
-        persist()
-        return op
-    }
-
-    @discardableResult
-    func enqueueCreate(tempID: String, name: String, selectionKey: [String]) -> LabelOutboxOperation {
-        let op = store.outbox.enqueue(kind: .create, playlistID: tempID, playlistName: name, selectionKey: selectionKey)
-        persist()
-        return op
-    }
-
-    @discardableResult
-    func enqueueLike(song: [String: Any], selectionKey: [String]) -> LabelOutboxOperation {
-        let op = store.outbox.enqueue(kind: .like, playlistID: "",
-                                      songIDs: [(song["id"] as? String) ?? ""],
-                                      songsJSON: encodeJSON(song), selectionKey: selectionKey)
         persist()
         return op
     }
@@ -238,12 +242,17 @@ import Network
         switch event {
         case .created(let realID):
             store.outbox.materialize(op.playlistID, as: realID)
+            music.librarySync.noteCreatedLabel(id: realID, name: op.playlistName ?? "")
             touchRecent(realID)
             music.changes.send(.playlists(id: realID, deleted: false))
         case .added(_, let queued):
             let rows = Self.rows(op.songsJSON)
             let filed = rows.filter(isLibrarySong)
-            music.savedSongs.restore(filed.compactMap { $0["id"] as? String })
+            let ids = filed.compactMap { $0["id"] as? String }
+            music.savedSongs.restore(ids)
+            if !ids.isEmpty {
+                music.librarySync.noteConfirmedLabelEdit(playlistID: op.playlistID, songIDs: ids, added: true)
+            }
             for song in filed where music.listenLater.contains(song) { music.listenLater.apply(song, included: false) }
             if queued > 0 {
                 store.recordPendingPreviews(selectionKey: op.selectionKey, playlistID: op.playlistID,
@@ -255,11 +264,15 @@ import Network
             music.changes.send(.playlists(id: op.playlistID, deleted: false))
             if queued > 0 { music.changes.send(.management) }
         case .removed(_, let removedIDs):
+            // removedIDs are only the songs that lost their last home.
+            // Every requested id is absent from this label, even on a replay.
+            music.librarySync.noteConfirmedLabelEdit(playlistID: op.playlistID, songIDs: op.songIDs, added: false)
             if !removedIDs.isEmpty { music.savedSongs.remove(removedIDs) }
             store.forgetPendingPreviews(selectionKey: op.selectionKey, playlistID: op.playlistID)
             touchRecent(op.playlistID)
             music.changes.send(.playlists(id: op.playlistID, deleted: false))
         case .inserted:
+            music.librarySync.noteConfirmedLabelEdit(playlistID: op.playlistID, songIDs: op.songIDs, added: true)
             music.savedSongs.restore(op.songIDs)
             music.changes.send(.playlists(id: op.playlistID, deleted: false))
         case .liked:
@@ -314,13 +327,13 @@ import Network
             guard let id = createdPlaylistID(result) else { throw CocoaError(.fileReadCorruptFile) }
             return .created(id)
         case .add:
-            let result = try await command(["op": "addMissing", "id": op.playlistID, "songs": rows(op.songsJSON)], core: core)
+            let result = try await command(["op": "labelAdd", "id": op.playlistID, "songs": rows(op.songsJSON)], core: core)
             guard let added = result["added"] as? Int, let queued = result["queued"] as? Int else {
                 throw CocoaError(.fileReadCorruptFile)
             }
             return .added(count: added, queued: queued)
         case .remove:
-            let result = try await command(["op": "removeSongs", "id": op.playlistID, "songIds": op.songIDs], core: core)
+            let result = try await command(["op": "labelRemove", "id": op.playlistID, "songIds": op.songIDs], core: core)
             guard let positions = result["removed"] as? [[String: Any]] else { throw CocoaError(.fileReadCorruptFile) }
             return .removed(positions: positions, removedIDs: result["removedIds"] as? [String] ?? [])
         case .insert:

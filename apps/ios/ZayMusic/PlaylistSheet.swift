@@ -264,7 +264,7 @@ private struct PlaylistChoiceRow: View {
     }
     // Only reached for acknowledged, durable preview jobs still downloading;
     // an in-flight save flips the checkmark without this note.
-    private var pendingNote: String { "Downloading…" }
+    private var pendingNote: String { "Download pending" }
 
     var body: some View {
         Button(action: action) {
@@ -334,7 +334,6 @@ private struct PlaylistChoice: Identifiable {
     private var songs: [[String: Any]] = []
     private var sourceWasOffline = false
     private weak var loadedCore: NativeCore?
-    private weak var loadedMusic: Music?
     /// Set when the server answered the legacy membership read fresh, which
     /// proves the one-round-trip endpoint is absent; later reads skip it
     /// instead of burdening a failing network on every retry.
@@ -384,10 +383,9 @@ private struct PlaylistChoice: Identifiable {
             return
         }
         loadedCore = core
-        loadedMusic = music
         activeSelection = selection
         runner.attach(music: music)
-        runner.onEvent = { [weak self] event in self?.handle(event) ?? false }
+        runner.observe(self) { [weak self] event in self?.handle(event) ?? false }
         loading = true
         if choices.isEmpty { phase = .loading }
         defer { loading = false }
@@ -462,7 +460,7 @@ private struct PlaylistChoice: Identifiable {
     /// The sheet is gone: pending queue work continues in the runner, and a
     /// still-visible Undo moves to the app-level toast so it stays tappable.
     func detach(music: Music) {
-        runner.onEvent = nil
+        runner.stopObserving(self)
         guard !undoBundle.isEmpty, toasts.message?.id == undoToastID else { return }
         let bundle = undoBundle
         undoBundle = [:]
@@ -508,10 +506,8 @@ private struct PlaylistChoice: Identifiable {
         revision += 1
         switch edit {
         case .add:
-            runner.enqueueAdd(playlistID: id, songs: songs, selectionKey: selectionKey)
-            if activeSelection?.likeAfterFiling == true, let song = songs.first {
-                runner.enqueueLike(song: song, selectionKey: selectionKey)
-            }
+            runner.enqueueAdd(playlistID: id, songs: songs, selectionKey: selectionKey,
+                              like: activeSelection?.likeAfterFiling == true)
         case .remove:
             runner.enqueueRemove(playlistID: id, songIDs: songs.compactMap { $0["id"] as? String }, selectionKey: selectionKey)
         }
@@ -531,11 +527,8 @@ private struct PlaylistChoice: Identifiable {
         revision += 1
         choices.insert(choice, at: 0)
         createdID = tempID
-        runner.enqueueCreate(tempID: tempID, name: name, selectionKey: selectionKey)
-        runner.enqueueAdd(playlistID: tempID, songs: songs, selectionKey: selectionKey)
-        if activeSelection?.likeAfterFiling == true, let song = songs.first {
-            runner.enqueueLike(song: song, selectionKey: selectionKey)
-        }
+        runner.enqueueAdd(playlistID: tempID, songs: songs, selectionKey: selectionKey,
+                          createName: name, like: activeSelection?.likeAfterFiling == true)
         runner.drain()
     }
 
@@ -571,12 +564,12 @@ private struct PlaylistChoice: Identifiable {
         switch event {
         case .added(let op, _, _), .removed(let op, _, _), .inserted(let op, _), .liked(let op):
             guard op.selectionKey == selectionKey else { return false }
-        case .created: break
+        case .created(let tempID, _, _):
+            guard choices.contains(where: { $0.id == tempID }) else { return false }
         }
         revision += 1
         switch event {
         case .created(let tempID, let realID, let name):
-            loadedMusic?.librarySync.noteCreatedLabel(id: realID, name: name)
             guard let index = choices.firstIndex(where: { $0.id == tempID }) else { return true }
             let old = choices[index]
             var row = old.artwork
@@ -589,18 +582,11 @@ private struct PlaylistChoice: Identifiable {
             }
             if createdID == tempID { createdID = realID }
         case .added(let op, let count, let queued):
-            // Confirmed library songs join the in-memory sets now; queued
-            // previews are not members until their arrival is confirmed.
-            loadedMusic?.librarySync.noteConfirmedLabelEdit(playlistID: op.playlistID,
-                                                            songIDs: op.songIDs.filter { !$0.hasPrefix("yt:") },
-                                                            added: true)
             guard let index = choices.firstIndex(where: { $0.id == op.playlistID }) else { return true }
             var copy = choices[index]
             _ = copy.membership.finish(.added(count: count, queued: queued))
             choices[index] = copy
-        case .removed(let op, let positions, let removedIDs):
-            let gone = removedIDs.isEmpty ? positions.compactMap { $0["songId"] as? String } : removedIDs
-            loadedMusic?.librarySync.noteConfirmedLabelEdit(playlistID: op.playlistID, songIDs: gone, added: false)
+        case .removed(let op, let positions, _):
             if let index = choices.firstIndex(where: { $0.id == op.playlistID }) {
                 var copy = choices[index]
                 _ = copy.membership.finish(.removed(count: positions.count))
@@ -608,7 +594,6 @@ private struct PlaylistChoice: Identifiable {
             }
             if !positions.isEmpty { accumulateUndo(playlistID: op.playlistID, positions: positions) }
         case .inserted(let op, let restored):
-            loadedMusic?.librarySync.noteConfirmedLabelEdit(playlistID: op.playlistID, songIDs: op.songIDs, added: true)
             guard let index = choices.firstIndex(where: { $0.id == op.playlistID }),
                   choices[index].membership.saving == .add else { return true }
             var copy = choices[index]

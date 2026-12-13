@@ -39,6 +39,15 @@ struct LabelOutbox: Codable, Equatable {
     private(set) var operations: [LabelOutboxOperation] = []
     private(set) var nextSequence: UInt64 = 1
 
+    /// Library edits need only identity. A new recording still needs its
+    /// metadata so an offline replay can make the same acquisition request.
+    static func members(_ songs: [[String: Any]]) -> [[String: Any]] {
+        songs.map { song in
+            guard isLibrarySong(song), let id = song["id"] as? String else { return song }
+            return ["id": id]
+        }
+    }
+
     var head: LabelOutboxOperation? { operations.first }
     var isEmpty: Bool { operations.isEmpty }
 

@@ -8,6 +8,15 @@ final class PlaylistLabelOutboxTests: XCTestCase {
         outbox.enqueue(kind: kind, playlistID: playlist, songIDs: ["s1"], selectionKey: key)
     }
 
+    func testLibraryEditsStoreOnlyIdentityAndKeepPreviewMetadata() {
+        let rows = LabelOutbox.members([["id": "saved", "title": "Song", "lyrics": "long text"],
+                                        ["id": "yt:music", "title": "Song", "artist": "Singer", "track": 2]])
+        XCTAssertEqual(rows.first as? [String: String], ["id": "saved"])
+        XCTAssertEqual(rows.last?["title"] as? String, "Song")
+        XCTAssertEqual(rows.last?["artist"] as? String, "Singer")
+        XCTAssertEqual(rows.last?["track"] as? Int, 2)
+    }
+
     func testQueueKeepsTapOrderAndCoalescesIdenticalPendingEdits() {
         var outbox = LabelOutbox()
         let add = enqueue(&outbox, .add, "a")
