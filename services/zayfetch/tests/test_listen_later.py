@@ -22,7 +22,7 @@ def music(tmp_path, monkeypatch):
         posts=[],
     )
     monkeypatch.setattr(labels, "inventory",
-                        lambda: (deepcopy(state["labels"]), deepcopy(state["albums"]), []))
+                        lambda **_: (deepcopy(state["labels"]), deepcopy(state["albums"]), []))
     monkeypatch.setattr(library, "all_songs", lambda: deepcopy(state["songs"]))
     monkeypatch.setattr(importer, "_navidrome_get",
                         lambda endpoint, **params: {"song": deepcopy(next(

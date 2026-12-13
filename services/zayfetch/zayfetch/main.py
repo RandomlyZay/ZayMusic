@@ -489,9 +489,20 @@ def attach_songs(body: dict):
     return labels.attach(body)
 
 
+@app.post("/library/label-membership", dependencies=[Depends(require_token)])
+def label_membership(body: dict):
+    return labels.membership(body)
+
+
+@app.post("/library/label", dependencies=[Depends(require_token)])
+def save_label(body: dict):
+    return labels.add_missing(body)
+
+
 @app.post("/library/detach", dependencies=[Depends(require_token)])
 def detach_songs(body: dict):
-    if body.get("op") not in ("delete", "remove", "unsaveAlbum") or not body.get("id"):
+    if (body.get("op") not in ("delete", "remove", "removeSongs", "unsaveAlbum")
+            or not isinstance(body.get("id"), str) or not body["id"]):
         raise HTTPException(400, "Choose a label or saved album.")
     if body["op"] == "remove" and not (isinstance(body.get("positions"), list)
                                       and isinstance(body.get("expected"), list)):
@@ -563,6 +574,7 @@ async def worker_loop() -> None:
             job = await asyncio.to_thread(store.next_queued)
             if job:
                 await asyncio.to_thread(run_job, job)
+                _targets_ready.set()
             else:
                 await asyncio.sleep(0.75)
         except asyncio.CancelledError:
@@ -595,21 +607,28 @@ def ensure_worker() -> None:
 
 _reconciler_started = False
 _reconciler_lock = threading.Lock()
+_targets_ready = asyncio.Event()
 
 
 async def reconcile_loop() -> None:
     """Advance album saves and playlist targets as downloads land."""
     while True:
+        _targets_ready.clear()
         try:
-            await asyncio.to_thread(library.reconcile_album_saves)
             await asyncio.to_thread(importer.reconcile_job_targets)
+            await asyncio.to_thread(library.reconcile_album_saves)
             await asyncio.to_thread(labels.purge, labels.indexed_file, _start_navidrome_scan)
             await asyncio.to_thread(labels.resolve_pending)
         except asyncio.CancelledError:
             break
         except Exception:
             log.exception("reconcile loop error")
-        await asyncio.sleep(8)
+        # A newly indexed download or an already completed job can be filed
+        # immediately. Keep periodic retries for scans and transient failures.
+        try:
+            await asyncio.wait_for(_targets_ready.wait(), timeout=8)
+        except TimeoutError:
+            pass
 
 
 def ensure_reconciler() -> None:
@@ -1578,6 +1597,8 @@ async def create_job(request: Request) -> JobResponse:
         if targets:
             store.add_job_targets(reusable.id, targets)
         labels.remember(reusable.id, single=bool(targets and body.get("singleSave")), liked=bool(body.get("likeOnSave")))
+        if targets and reusable.status == "done":
+            _targets_ready.set()
         return JobResponse(job=reusable)
     existing = await run_in_threadpool(_existing_download_result, video_id, overrides)
     # Premium-first: YouTube jobs exist only for a connected account.
@@ -1587,6 +1608,8 @@ async def create_job(request: Request) -> JobResponse:
     if targets:
         store.add_job_targets(job.id, targets)
     labels.remember(job.id, single=bool(targets and body.get("singleSave")), liked=bool(body.get("likeOnSave")))
+    if targets and job.status == "done":
+        _targets_ready.set()
     ensure_worker()
     return JobResponse(job=job)
 

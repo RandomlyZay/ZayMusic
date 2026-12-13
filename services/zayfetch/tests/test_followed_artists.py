@@ -71,7 +71,7 @@ def test_followed_artist_routes(seed, monkeypatch):
 
 
 def test_snapshot_merges_before_hashing_revision(seed, monkeypatch):
-    monkeypatch.setattr(labels, "inventory", lambda: ([], [], []))
+    monkeypatch.setattr(labels, "inventory", lambda **_: ([], [], []))
     monkeypatch.setattr(library, "all_songs", lambda: [])
     seed([])
     empty = labels.snapshot()

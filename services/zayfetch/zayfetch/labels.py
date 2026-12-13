@@ -19,7 +19,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from . import followed_artists, importer, iphone_audio, library, store, listen_later as later
+from . import followed_artists, importer, iphone_audio, label_index, library, store, listen_later as later
 
 log = logging.getLogger(__name__)
 LOCK = threading.RLock()
@@ -64,13 +64,59 @@ def _label(row):
     return {**row, "songIds": songs}
 
 
-def inventory():
+def _playlists(*, indexed=False, target=None):
     playlists = importer._navidrome_get("getPlaylists")["playlists"]
-    starred = importer._navidrome_get("getStarred2")["starred2"]
+    rows = _rows(playlists, "playlist")
+    if target is not None:
+        rows = [p for p in rows if p["id"] == target]
+    # Only look up playlists Navidrome made visible to the current account.
+    # Its API remains the fallback for a scan, unknown schema or smart list.
+    if indexed and (entries := label_index.entries(rows)) is not None:
+        return [{**row, "songIds": entries[row["id"]]} for row in rows]
     with ThreadPoolExecutor(max_workers=4) as pool:
-        labels = list(pool.map(_label, _rows(playlists, "playlist")))
-    albums = _rows(starred, "album")
-    return labels, albums, _rows(starred, "artist")
+        return list(pool.map(_label, rows))
+
+
+def inventory(*, indexed=False):
+    labels = _playlists(indexed=indexed)
+    starred = importer._navidrome_get("getStarred2")["starred2"]
+    return labels, _rows(starred, "album"), _rows(starred, "artist")
+
+
+def _song_ids(command):
+    ids = command.get("songIds")
+    if not isinstance(ids, list) or not ids or not all(isinstance(key, str) and key for key in ids):
+        raise HTTPException(400, "Choose songs.")
+    return list(dict.fromkeys(ids))
+
+
+def membership(command):
+    """Return just the selected memberships. A slow picker never holds the write lock."""
+    wanted = set(_song_ids(command))
+    labels, albums, _ = inventory(indexed=True)
+    result = []
+    for label in _regular(labels):
+        hits = wanted.intersection(label["songIds"])
+        summary = {k: v for k, v in label.items() if k not in ("owner", "songIds")}
+        result.append(dict(summary, contains=len(hits), matchedIds=sorted(hits)))
+    return {"playlists": result, "savedAlbumIds": [a["id"] for a in albums]}
+
+
+def add_missing(command):
+    """Check and append under the same lock, including a replay after a lost reply."""
+    key = command.get("id")
+    if command.get("op") != "addMissing" or not isinstance(key, str) or not key:
+        raise HTTPException(400, "Choose a label.")
+    ids = _song_ids(command)
+    with LOCK:
+        rows = _regular(_playlists(indexed=True, target=key))
+        if len(rows) != 1 or rows[0].get("readonly"):
+            raise HTTPException(409, "Label is no longer editable.")
+        current = set(rows[0]["songIds"])
+        missing = [song for song in ids if song not in current]
+        if missing:
+            attach({"endpoint": "updatePlaylist", "data": {"playlistId": key, "songIdToAdd": missing}})
+        return {"added": len(missing)}
 
 
 def homes(labels, albums, songs):
@@ -108,9 +154,11 @@ def set_listen_later(song, included):
 
 
 def snapshot(*, listen_later=True):
+    # The paged catalog read can take much longer than a label edit. Get the
+    # current homes afterwards so an edit during the read wins.
+    songs = library.all_songs()
     with LOCK:
-        labels, albums, artists = inventory()
-        songs = library.all_songs()
+        labels, albums, artists = inventory(indexed=True)
         regular = _regular(labels)
         saved = homes(regular, albums, songs)
         with database() as db:
@@ -214,11 +262,11 @@ def _fingerprint(path: Path):
 def detach(command, resolve):
     """Verify the intended ids at their positions before touching the label."""
     with LOCK:
-        labels, albums, _ = inventory()
-        songs = library.all_songs()
-        by_id = {s["id"]: s for s in songs}
         key = command["id"]
         op = command["op"]
+        selected = set(_song_ids(command)) if op == "removeSongs" else None
+        labels, albums, _ = inventory(indexed=True) if selected else inventory()
+        songs = [] if selected else library.all_songs()
         if op == "unsaveAlbum":
             if not any(a["id"] == key for a in albums):
                 raise HTTPException(409, "Album is no longer saved.")
@@ -227,7 +275,7 @@ def detach(command, resolve):
             endpoint, params = "unstar", {"albumId": key}
         else:
             label = next((p for p in labels if p["id"] == key), None)
-            if not label or label.get("readonly"):
+            if not label or label.get("readonly") or (selected and label.get("name") in later.SOURCES):
                 raise HTTPException(409, "Label is no longer editable.")
             ids = label["songIds"]
             if op == "delete":
@@ -235,17 +283,34 @@ def detach(command, resolve):
                 leaving = set(ids)
                 endpoint, params = "deletePlaylist", {"id": key}
             else:
-                positions = command["positions"]
+                if selected:
+                    positions = [i for i, song in enumerate(ids) if song in selected]
+                    removed = [{"songId": ids[i], "index": i} for i in positions]
+                    if not positions:
+                        return {"removed": [], "removedIds": []}
+                    expected = [ids[i] for i in positions]
+                else:
+                    positions, expected = command["positions"], command["expected"]
                 if not positions or any(type(i) is not int or i < 0 or i >= len(ids) for i in positions) or (
-                        [ids[i] for i in positions] != command["expected"]):
+                        [ids[i] for i in positions] != expected):
                     raise HTTPException(409, "Label changed. Refresh before removing songs.")
-                leaving = set(command["expected"])
+                leaving = set(expected)
                 indexes = set(positions)
                 label["songIds"] = [s for i, s in enumerate(ids) if i not in indexes]
                 leaving.difference_update(label["songIds"])
                 endpoint, params = "updatePlaylist", {"playlistId": key, "songIndexToRemove": sorted(indexes)}
         with database() as db:
             orphaned = leaving - homes(labels, albums, songs) - _listen_sources(db, labels)
+        # A tap removes one song. Fetch metadata only for candidates that
+        # have no remaining playlist or inbox membership to protect them.
+        if selected and orphaned:
+            for song_id in orphaned:
+                track = importer._navidrome_get("getSong", id=song_id)["song"]
+                if track.get("id") != song_id:
+                    raise HTTPException(409, "Library is still updating. Retry shortly.")
+                songs.append(track)
+            orphaned -= homes([], albums, songs)
+        by_id = {s["id"]: s for s in songs}
         now = int(time.time())
         records = []
         for song_id in orphaned:
@@ -260,7 +325,10 @@ def detach(command, resolve):
             db.executemany("INSERT OR REPLACE INTO trash(song,title,artist,removed,fingerprint) VALUES (?,?,?,?,?)", records)
             importer._navidrome_post(endpoint, data=params)
         library._home_cache = None
-        return {"removedIds": sorted(orphaned)}
+        result = {"removedIds": sorted(orphaned)}
+        if selected:
+            result["removed"] = removed
+        return result
 
 
 def recently_deleted():

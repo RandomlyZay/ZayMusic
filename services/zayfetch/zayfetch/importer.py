@@ -90,20 +90,19 @@ def _unwrap(response: httpx.Response) -> dict:
     return body
 
 
-# A sync reads every label, then pages through the songs. Reuse the
-# thread-safe connection pool rather than rebuilding TLS state for each page.
-_navidrome_reads = httpx.Client(timeout=20, headers={"User-Agent": _BROWSER_UA})
+# Share connections across reads and writes. A tap often does both.
+_navidrome = httpx.Client(timeout=20, headers={"User-Agent": _BROWSER_UA})
 
 
 def _navidrome_get(endpoint: str, **params: str) -> dict:
     url, _, _ = _navidrome_config()
-    return _unwrap(_navidrome_reads.get(f"{url}/rest/{endpoint}", params=_subsonic_params(**params)))
+    return _unwrap(_navidrome.get(f"{url}/rest/{endpoint}", params=_subsonic_params(**params)))
 
 
 def _navidrome_post(endpoint: str, data: dict | None = None, **params: str) -> dict:
     url, _, _ = _navidrome_config()
-    with httpx.Client(timeout=30, headers={"User-Agent": _BROWSER_UA}) as client:
-        return _unwrap(client.post(f"{url}/rest/{endpoint}", params=_subsonic_params(**params), data=data or {}))
+    return _unwrap(_navidrome.post(f"{url}/rest/{endpoint}", params=_subsonic_params(**params),
+                                  data=data or {}, timeout=30))
 
 
 def navidrome_search_songs(query: str, count: int = 20) -> list[dict]:
@@ -630,7 +629,9 @@ def reconcile_job_targets() -> None:
         log.info("could not list job playlist targets: %s", exc)
         return
     now = datetime.now(timezone.utc)
-    playlists: dict[str, list[str] | None] = {}
+    from . import labels
+
+    ready: dict[str, list[tuple[dict, str]]] = {}
     songs: dict[str, str | None] = {}
     for row in targets:
         job_id = row["jobId"]
@@ -654,22 +655,24 @@ def reconcile_job_targets() -> None:
                 songs[job_id] = song_id
             if not song_id:
                 continue
-            playlist_id = row["playlistId"]
-            current = playlists.get(playlist_id)
-            if current is None and playlist_id not in playlists:
-                current = navidrome_playlist_song_ids(playlist_id)
-                playlists[playlist_id] = current
-            if current is None:
-                log.info("playlist %s is gone; dropping target for job %s", playlist_id, job_id)
-                _drop_target(row)
-                continue
-            if song_id in current:
-                _drop_target(row)
-                continue
-            _navidrome_post("updatePlaylist", data={"playlistId": playlist_id, "songIdToAdd": [song_id]})
-            current.append(song_id)
-            _drop_target(row)
+            ready.setdefault(row["playlistId"], []).append((row, song_id))
         except (ImportError_, httpx.HTTPError) as exc:
             log.info("playlist target %s → %s not applied yet: %s", job_id, row["playlistId"], exc)
         except Exception as exc:  # noqa: BLE001 - one bad target must not stop the rest
             log.info("reconcile failed for job target %s → %s: %s", job_id, row["playlistId"], exc)
+
+    # Use one read and one append per label. Serialize the check and append
+    # with interactive edits so a simultaneous save cannot add a duplicate.
+    for playlist_id, group in ready.items():
+        try:
+            with labels.LOCK:
+                current = navidrome_playlist_song_ids(playlist_id)
+                if current is not None:
+                    existing = set(current)
+                    missing = list(dict.fromkeys(song for _, song in group if song not in existing))
+                    if missing:
+                        _navidrome_post("updatePlaylist", data={"playlistId": playlist_id, "songIdToAdd": missing})
+                for row, _ in group:
+                    _drop_target(row)
+        except Exception as exc:  # one failed label must not hold up the others
+            log.info("Could not file completed tracks (%s)", type(exc).__name__)

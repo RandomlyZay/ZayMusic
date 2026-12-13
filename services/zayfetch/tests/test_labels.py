@@ -13,7 +13,7 @@ def music(tmp_path, monkeypatch):
     audio = tmp_path / song["path"]
     audio.write_bytes(b"original")
     state = dict(labels=[dict(id="p", name="Unsorted", songIds=["t"])], albums=[], scanned=False)
-    monkeypatch.setattr(labels, "inventory", lambda: (deepcopy(state["labels"]), deepcopy(state["albums"]), []))
+    monkeypatch.setattr(labels, "inventory", lambda **_: (deepcopy(state["labels"]), deepcopy(state["albums"]), []))
     monkeypatch.setattr(library, "all_songs", lambda: [song.copy()])
     monkeypatch.setattr(importer, "_navidrome_get", lambda *a, **kw: {"song":song.copy()})
 
