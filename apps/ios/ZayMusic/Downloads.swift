@@ -210,15 +210,13 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         return task
     }
 
-    /// Only an explicit tombstone from a complete snapshot removes a local copy.
-    func remove(_ ids: [String], cancelOnly: [String] = []) async throws {
-        guard !ids.isEmpty || !cancelOnly.isEmpty else { return }
+    /// Remove only local audio and transfer records. Playlist membership stays intact.
+    func remove(_ ids: [String]) async throws {
+        guard !ids.isEmpty else { return }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             whenRestored {
                 let result = Result {
                     for id in ids { try self.core.deleteDownload(id: id) }
-                    // A restored task may predate Listen Later. Keep completed files.
-                    for id in cancelOnly { try self.core.cancelDownload(id: id) }
                 }
                 // Only cancel obsolete tickets. A retry can create a new active task before this callback.
                 self.session.getAllTasks { tasks in

@@ -54,6 +54,12 @@ struct OfflineLibrary {
         self.tracks = tracks.filter(\.liked) + tracks.filter { !$0.liked }
     }
 
+    /// Only explicit server removals and stream-only IDs can retire local files.
+    /// Include dismissed items and interrupted upgrades that may still own audio.
+    func obsoleteDownloads(in marks: [String: DownloadMark]) -> Set<String> {
+        removed.union(listenLater.streamOnlyIDs).intersection(marks.keys)
+    }
+
     struct Batch {
         var songs: [[String: Any]] = []
         var storageLimited = false

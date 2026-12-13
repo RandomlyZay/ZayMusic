@@ -140,17 +140,20 @@ import UIKit
                     guard let library = catalog else { continue }
                     let attempted = self.attempted
                     let paused = self.paused
-                    let (batch, obsolete, stop) = try await Task.detached(priority: .utility) {
+                    let (batch, obsolete) = try await Task.detached(priority: .utility) {
                         let states = try core.downloadStates(songIdsJson: "[]")
                         let marks = downloadMarks(decodeJSON(states))
-                        let obsolete = library.removed.intersection(marks.keys)
+                        let obsolete = library.obsoleteDownloads(in: marks)
                         let batch = library.batch(marks: marks, attempted: attempted, free: DownloadsModel.freeSpace(), paused: paused)
-                        let stop = library.listenLater.streamOnlyIDs.filter { marks[$0]?.active == true }
-                        return (batch, Array(obsolete), Array(stop))
+                        return (batch, Array(obsolete))
                     }.value
                     guard music.core === core, music.downloads === downloads, !pendingRefresh else { continue }
-                    try await downloads.remove(obsolete, cancelOnly: stop)
-                    guard music.core === core, music.downloads === downloads, !pendingRefresh else { continue }
+                    if !obsolete.isEmpty {
+                        try await downloads.remove(obsolete)
+                        // Recheck free space after cleanup before starting more transfers.
+                        pendingRefill = true
+                        continue
+                    }
                     if ready != batch.ready { ready = batch.ready }
                     // Metadata, removals and the ready count stay current while paused.
                     // The user may have paused during either await above.

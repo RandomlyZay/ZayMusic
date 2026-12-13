@@ -34,6 +34,27 @@ struct NativeSwiftCheck {
         precondition(offlineURL.hasPrefix("file:"))
         let stats = decodeJSON(try core.storageStats())
         precondition(stats["readyBytes"] as? UInt64 == 4)
+        // Exercise the phone's cleanup against real files, including a saved
+        // song that shares the same source playlist as the streaming track.
+        let later = encodeJSON(["id": "later", "title": "Later", "suffix": "wav"])
+        try core.registerDownload(songJson: later, temporaryFile: file.path)
+        let laterURL = try core.mediaUrl(songJson: later, download: false)
+        let library = OfflineLibrary([
+            "revision": "cleanup", "removed": [String](),
+            "songs": [["id": "offline"], ["id": "later"]],
+            "labels": [["name": "Listen (M)", "songIds": ["offline", "later"]],
+                       ["name": "Main", "songIds": ["offline"]]],
+            "listenLater": ["streamOnlyIds": ["later"], "items": [["id": "later"]], "videos": [:]]
+        ])!
+        let marks = downloadMarks(decodeJSON(try core.downloadStates(songIdsJson: "[]")))
+        precondition(marks["later"]?.ready == true && laterURL.hasPrefix("file:"))
+        for id in library.obsoleteDownloads(in: marks) { try core.deleteDownload(id: id) }
+        precondition(!FileManager.default.fileExists(atPath: URL(string: laterURL)!.path))
+        precondition(FileManager.default.fileExists(atPath: URL(string: offlineURL)!.path))
+        let remaining = decodeJSON(try core.storageStats())
+        precondition(remaining["readyBytes"] as? UInt64 == 4 && remaining["readyCount"] as? Int == 1)
+        let streamingURL = try core.mediaUrl(songJson: later, download: false)
+        precondition(streamingURL.hasPrefix("https:"))
         try core.deleteDownload(id: "offline")
         let playlists = try NativeCore(server: ProcessInfo.processInfo.environment["NATIVE_FIXTURE_URL"]!, directory: root.appendingPathComponent("playlists").path)
         func edit(_ command: [String: Any]) throws -> [String: Any] { decodeJSON(try playlists.playlistCommand(command: encodeJSON(command))) }

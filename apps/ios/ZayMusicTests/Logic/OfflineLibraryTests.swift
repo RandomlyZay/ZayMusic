@@ -124,6 +124,23 @@ extension OfflineLibraryTests {
 }
 
 extension OfflineLibraryTests {
+    func testOfflineCleanupOnlyRetiresExplicitStreamOnlyAndRemovedIDs() throws {
+        var data = snapshot
+        data["listenLater"] = ["streamOnlyIds": ["a", "c"], "items": [["id": "a"]], "videos": [:]]
+        let marks = ["a": DownloadMark(state: "ready"), "b": DownloadMark(state: "ready"),
+                     "c": DownloadMark(state: "downloading"), "d": DownloadMark(state: "ready"),
+                     "unknown": DownloadMark(state: "ready")]
+        let library = try XCTUnwrap(OfflineLibrary(data))
+        let obsolete = library.obsoleteDownloads(in: marks)
+        XCTAssertEqual(obsolete, ["a", "c", "d"])
+        XCTAssertEqual(library.listenLater.songs.first?["id"] as? String, "a")
+        XCTAssertTrue(library.obsoleteDownloads(in: marks.filter { !obsolete.contains($0.key) }).isEmpty)
+        // Saving a song to another label protects its copy on the next sync.
+        data["listenLater"] = ["streamOnlyIds": ["c"], "items": [], "videos": [:]]
+        XCTAssertEqual(OfflineLibrary(data)?.obsoleteDownloads(in: marks), ["c", "d"])
+        XCTAssertEqual(OfflineLibrary(snapshot)?.obsoleteDownloads(in: marks), ["d"])
+    }
+
     func testListenLaterSeparatesStreamingFromDownloadsAndPromotesOnlySavedSongs() throws {
         let preview = ["id": "yt:pending", "title": "Try me"]
         let later: [String: Any] = ["streamOnlyIds": ["a", "c"],
