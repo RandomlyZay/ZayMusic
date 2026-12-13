@@ -140,6 +140,21 @@ impl NativeCore {
                     self.add_playlist_songs(id, songs, &mut attention)?
                 }
             }
+            "labelAdd" => {
+                if id.is_empty() {
+                    return Err(err("Choose a playlist"));
+                }
+                let songs = v["songs"]
+                    .as_array()
+                    .ok_or_else(|| err("Choose songs to add"))?;
+                self.add_label_missing(id, songs, &mut attention)?
+            }
+            "labelRemove" => {
+                if id.is_empty() {
+                    return Err(err("Choose a playlist"));
+                }
+                self.remove_label_songs(id, &v["songIds"])?
+            }
             "removeSongs" => {
                 let ids: HashSet<String> = serde_json::from_value(v["songIds"].clone())
                     .map_err(|_| err("Choose songs to remove"))?;
@@ -273,6 +288,20 @@ impl NativeCore {
         songs: &[Value],
         attention: &mut AttentionChange<'_>,
     ) -> Result<Value> {
+        let (ids, queued) = self.queue_previews(id, songs, attention)?;
+        if !ids.is_empty() {
+            self.attach("updatePlaylist", json!({"playlistId":id,"songIdToAdd":ids}))?;
+        }
+        Ok(json!({"added":ids.len(),"queued":queued}))
+    }
+
+    /// Queue preview acquisitions, returning the library song ids in order.
+    fn queue_previews<'a>(
+        &self,
+        id: &str,
+        songs: &'a [Value],
+        attention: &mut AttentionChange<'_>,
+    ) -> Result<(Vec<&'a str>, usize)> {
         let mut ids = vec![];
         let mut queued = 0;
         for song in songs {
@@ -290,10 +319,70 @@ impl NativeCore {
                 ids.push(key);
             }
         }
-        if !ids.is_empty() {
-            self.attach("updatePlaylist", json!({"playlistId":id,"songIdToAdd":ids}))?;
+        Ok((ids, queued))
+    }
+
+    /// One-round-trip label add: dedupe/validate first, queue previews, then a
+    /// single `library/label` POST for the library songs (never a pre-read).
+    fn add_label_missing(
+        &self,
+        id: &str,
+        songs: &[Value],
+        attention: &mut AttentionChange<'_>,
+    ) -> Result<Value> {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut deduped = vec![];
+        for song in songs {
+            if seen.insert(song_id(song)?) {
+                deduped.push(song.clone());
+            }
         }
-        Ok(json!({"added":ids.len(),"queued":queued}))
+        let (ids, queued) = self.queue_previews(id, &deduped, attention)?;
+        let mut added = 0;
+        if !ids.is_empty() {
+            let response: Value = serde_json::from_str(&self.api(
+                "fetch".into(),
+                "library/label".into(),
+                "POST".into(),
+                json!({"op":"addMissing","id":id,"songIds":ids}).to_string(),
+            )?)
+            .map_err(|_| err("Invalid playlist response"))?;
+            added = response["added"]
+                .as_u64()
+                .ok_or_else(|| err("Invalid playlist response"))?;
+        }
+        Ok(json!({"added":added,"queued":queued}))
+    }
+
+    /// One-round-trip label remove via `detach` (which persists removed ids),
+    /// never a pre-read. Dedupe/validate ids before the single request.
+    fn remove_label_songs(&self, id: &str, song_ids: &Value) -> Result<Value> {
+        let raw = song_ids
+            .as_array()
+            .ok_or_else(|| err("Choose songs to remove"))?;
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut ids = vec![];
+        for raw_id in raw {
+            let song_id = raw_id
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| err("Choose songs to remove"))?;
+            if seen.insert(song_id) {
+                ids.push(song_id.to_owned());
+            }
+        }
+        if ids.is_empty() {
+            return Ok(json!({"removed":[],"removedIds":[]}));
+        }
+        let response = self.detach(json!({"op":"removeSongs","id":id,"songIds":ids}))?;
+        if !response["removed"].is_array()
+            || response
+                .get("removedIds")
+                .is_some_and(|value| !value.is_array())
+        {
+            return Err(err("Invalid removal response"));
+        }
+        Ok(response)
     }
 }
 
