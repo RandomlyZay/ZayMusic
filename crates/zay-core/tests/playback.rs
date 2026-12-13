@@ -289,3 +289,40 @@ fn preview_uses_exact_library_source_until_removed_or_forced_remote() {
         .unwrap()
         .contains("/preview/abcdefghijk"));
 }
+
+#[test]
+fn complete_sync_drops_only_retired_label_pages_and_shortcuts() {
+    let root = Root::new("retired-labels");
+    let core = root.core("http://127.0.0.1:9");
+    let mut snapshot = json!({"songs":[{"id":"stream"}],"albums":[],"removed":[],
+        "labels":[{"id":"keep","name":"Main","songIds":[]},
+                  {"id":"old","name":"Listen (M)","songIds":["stream"]}]});
+    core.cache_library(snapshot.to_string()).unwrap();
+    for (kind, id) in [
+        ("playlists", "keep"),
+        ("playlists", "old"),
+        ("albums", "old"),
+    ] {
+        core.record_context(json!({"kind":kind,"id":id}).to_string())
+            .unwrap();
+    }
+    snapshot["labels"].as_array_mut().unwrap().pop();
+    snapshot["listenLater"] = json!({"streamOnlyIds":["stream"],"items":[{"id":"stream"}]});
+    core.cache_library(snapshot.to_string()).unwrap();
+    let recent = parse(&core.recent_contexts().unwrap());
+    assert_eq!(ids(&recent), ["old", "keep"]);
+    assert_eq!(recent[0]["kind"], "albums");
+    assert_eq!(
+        core.cached_collection("playlists".into(), "old".into())
+            .unwrap(),
+        "null"
+    );
+    assert_eq!(
+        parse(
+            &core
+                .cached_collection("playlists".into(), "keep".into())
+                .unwrap()
+        )["title"],
+        "Main"
+    );
+}

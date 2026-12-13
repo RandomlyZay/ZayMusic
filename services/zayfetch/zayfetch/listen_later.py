@@ -1,4 +1,4 @@
-"""A streaming inbox. Source playlists stay intact, even after dismissal."""
+"""A streaming inbox with independent membership and dismissal history."""
 from __future__ import annotations
 
 import json
@@ -37,10 +37,10 @@ def _preview(song):
 
 
 class Inbox:
-    def __init__(self, labels, songs, saved, videos):
+    def __init__(self, sources, songs, saved, videos):
         self.songs = {s["id"]: s for s in songs}
-        self.sources = dict.fromkeys(i for p in labels if p.get("name") in SOURCES for i in p["songIds"])
-        self.streams = (self.sources.keys() & self.songs.keys()) - saved
+        self.sources = sources
+        self.streams = (self.sources & self.songs.keys()) - saved
         self.videos = {"yt:" + video: key for video, key in videos.items() if key in self.songs}
         self.recordings = defaultdict(list)
         for song in songs:

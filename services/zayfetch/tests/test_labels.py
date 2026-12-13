@@ -143,7 +143,7 @@ def test_legacy_sync_excludes_only_listen_sources_and_never_retires_audio(music)
     state["labels"].append(dict(id="q", name="Listen (A)", songIds=["t"]))
     legacy = labels.snapshot(listen_later=False)
     assert legacy["songs"] == legacy["labels"] == legacy["removed"] == []
-    assert len(labels.snapshot()["labels"]) == 2
+    assert labels.snapshot()["labels"] == []
     state["labels"].append(dict(id="r", name="Main", songIds=["t"]))
     assert len(labels.snapshot(listen_later=False)["songs"]) == 1
     state["labels"].pop()

@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS trash (
     purged INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS listen_later (song TEXT PRIMARY KEY, item TEXT);
+CREATE TABLE IF NOT EXISTS listen_source (song TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS individual (song TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS pending (job TEXT PRIMARY KEY, single_save INTEGER, liked INTEGER);
 CREATE TABLE IF NOT EXISTS excluded (label TEXT, song TEXT, PRIMARY KEY(label,song));
@@ -82,6 +83,14 @@ def _regular(labels):
     return [p for p in labels if p.get("name") not in later.SOURCES]
 
 
+def _listen_sources(db, labels):
+    # Keep the original inbox order independently of visible labels. Include
+    # legacy memberships during migration, even if only one label remains.
+    sources = dict.fromkeys(row[0] for row in db.execute("SELECT song FROM listen_source ORDER BY rowid"))
+    sources.update(dict.fromkeys(k for p in labels if p.get("name") in later.SOURCES for k in p["songIds"]))
+    return sources.keys()
+
+
 def set_listen_later(song, included):
     if (not isinstance(song, dict) or not isinstance(song.get("id"), str)
             or not song["id"] or type(included) is not bool):
@@ -89,10 +98,11 @@ def set_listen_later(song, included):
     with LOCK:
         labels, albums, _ = inventory()
         songs = library.all_songs()
-        active = homes(labels, albums, songs)
         saved = homes(_regular(labels), albums, songs)
-        inbox = later.Inbox(labels, [s for s in songs if s["id"] in active], saved, store.song_videos())
         with database() as db:
+            sources = _listen_sources(db, labels)
+            active = saved | sources
+            inbox = later.Inbox(sources, [s for s in songs if s["id"] in active], saved, store.song_videos())
             inbox.edit(db, song, included)
     return {"ok": True}
 
@@ -101,21 +111,21 @@ def snapshot(*, listen_later=True):
     with LOCK:
         labels, albums, artists = inventory()
         songs = library.all_songs()
-        active = homes(labels, albums, songs)
-        songs = [s for s in songs if s["id"] in active]
+        regular = _regular(labels)
+        saved = homes(regular, albums, songs)
         with database() as db:
+            sources = _listen_sources(db, labels)
+            active = saved | sources
             # Undo by adding the original back to a label, or saving its album.
             removed = {r[0] for r in db.execute("SELECT song FROM trash")}
             db.executemany("DELETE FROM trash WHERE song=?", [(i,) for i in removed & active])
             singles = {r[0] for r in db.execute("SELECT song FROM individual")}
-        # Older phones enqueue every song in the snapshot. Keep their cached
-        # label pages consistent without changing either source playlist.
-        regular = _regular(labels)
         removed -= active
+        # Legacy clients download every row. Both clients see only real labels.
         if not listen_later:
-            labels = regular
-            active = homes(regular, albums, songs)
-            songs = [s for s in songs if s["id"] in active]
+            active = saved
+        songs = [s for s in songs if s["id"] in active]
+        labels = regular
         # Never send the server filesystem layout to the offline catalog.
         for song in songs:
             song.pop("path", None)
@@ -129,7 +139,7 @@ def snapshot(*, listen_later=True):
         # before the revision hash, so a follow change re-syncs the snapshot.
         data["artists"] = followed_artists.merge(data["artists"])
         if listen_later:
-            inbox = later.Inbox(labels, songs, homes(regular, albums, songs), store.song_videos())
+            inbox = later.Inbox(sources, songs, saved, store.song_videos())
             with database() as db:
                 data["listenLater"] = inbox.snapshot(db)
         if history := library.listening_history(songs):
@@ -234,7 +244,8 @@ def detach(command, resolve):
                 label["songIds"] = [s for i, s in enumerate(ids) if i not in indexes]
                 leaving.difference_update(label["songIds"])
                 endpoint, params = "updatePlaylist", {"playlistId": key, "songIndexToRemove": sorted(indexes)}
-        orphaned = leaving - homes(labels, albums, songs)
+        with database() as db:
+            orphaned = leaving - homes(labels, albums, songs) - _listen_sources(db, labels)
         now = int(time.time())
         records = []
         for song_id in orphaned:
@@ -292,7 +303,7 @@ def purge(resolve, rescan):
                 if track.get("id") != key:
                     continue
                 labels, albums, _ = inventory()
-                if key in homes(labels, albums, [track]):
+                if key in homes(labels, albums, [track]) or key in _listen_sources(db, labels):
                     db.execute("DELETE FROM trash WHERE song=?", (key,))
                     continue
                 iphone_audio.forget(path)

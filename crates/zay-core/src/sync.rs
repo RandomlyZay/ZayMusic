@@ -205,6 +205,20 @@ impl NativeCore {
         let mut db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
         let failure = |_| err("Could not store library");
         let tx = db.transaction().map_err(failure)?;
+        // This complete snapshot replaces every label page. Forget retired
+        // labels in Home shortcuts too, even when they were played recently.
+        tx.execute(
+            r#"DELETE FROM kv WHERE key LIKE 'collection:["playlists",%'"#,
+            [],
+        )
+        .map_err(failure)?;
+        let label_ids: Vec<_> = labels.iter().map(|label| &label["id"]).collect();
+        tx.execute(
+            "DELETE FROM kv WHERE key GLOB 'context:playlists:*' AND key NOT IN
+             (SELECT 'context:playlists:' || value FROM json_each(?1))",
+            [json!(label_ids).to_string()],
+        )
+        .map_err(failure)?;
         crate::search::write_search_index(&tx, entries).map_err(failure)?;
         // Only the embedded source URL proves an exact match. Legacy imports
         // can associate a video with a different recording of the same title.

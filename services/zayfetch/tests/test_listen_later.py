@@ -52,7 +52,7 @@ def test_stream_only_songs_stay_in_the_snapshot_but_are_flagged(music):
     assert data["listenLater"]["streamOnlyIds"] == ["t"]
     assert data["listenLater"]["items"] == [{"id": "t"}]
     assert [s["id"] for s in data["songs"]] == ["t"]
-    assert {p["id"]: p["songIds"] for p in data["labels"]} == {"p": [], "m": ["t"], "a": ["t"]}
+    assert {p["id"]: p["songIds"] for p in data["labels"]} == {"p": []}
 
 
 def test_two_streams_are_seeded_once_in_source_order(music):
@@ -163,3 +163,35 @@ def test_exact_video_link_survives_tag_edits(music, monkeypatch):
         labels.set_listen_later(preview(), True)
     label(state, "Main")["songIds"] = []
     assert labels.snapshot()["listenLater"]["items"] == []
+
+
+def test_retiring_both_source_playlists_keeps_order_and_dismissals(music):
+    state, _ = music
+    state["songs"].extend(dict(id=k, title=k, artist="Artist") for k in ("u", "v"))
+    label(state, "Listen (A)")["songIds"] = ["u", "v"]
+    label(state, "Listen (M)")["songIds"] = ["t", "u"]
+    labels.set_listen_later({"id": "v"}, False)
+    before = labels.snapshot()
+    with labels.database() as db:
+        db.executemany("INSERT INTO listen_source VALUES(?)", [("t",), ("u",), ("v",)])
+    for name in ("Listen (M)", "Listen (A)"):
+        state["labels"].remove(label(state, name))
+        assert labels.snapshot() == before
+    assert labels.snapshot(listen_later=False)["songs"] == []
+    assert [s["id"] for s in before["listenLater"]["items"]] == ["t", "u"]
+    labels.set_listen_later({"id": "v"}, True)
+    assert labels.snapshot()["listenLater"]["items"][0] == {"id": "v"}
+
+
+def test_detaching_a_saved_inbox_track_keeps_its_stream_only_copy(music):
+    state, _ = music
+    state["labels"] = [dict(id="p", name="Main", songIds=["t"])]
+    with labels.database() as db:
+        db.execute("INSERT INTO listen_source VALUES('t')")
+    assert labels.snapshot()["listenLater"]["streamOnlyIds"] == []
+    result = labels.detach({"op": "delete", "id": "p"}, lambda _: pytest.fail("unexpected expiry"))
+    assert result == {"removedIds": []}
+    state["labels"].clear()
+    later = labels.snapshot()["listenLater"]
+    assert later["streamOnlyIds"] == ["t"]
+    assert later["items"] == []

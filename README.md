@@ -97,10 +97,9 @@ file and tags for rollback. Verify the revision at `/healthz`, then check
 `/api/fetch/audio/{song_id}/original.mp4` and the legacy AAC route through
 the production gateway. Never replace live data with a development copy.
 
-Listen Later combines the playlists named `Listen (M)` and `Listen (A)` with
-bookmarked previews. A regular label or saved album takes precedence. Dismissing
-a song changes only the Listen Later list in `labels.db`. The iPhone requests
-`library/sync?listenLater=true` for full source playlists and streaming metadata.
+Listen Later keeps its ordered source IDs and dismissals in `labels.db`. It no
+longer needs visible source playlists. A regular label or saved album takes
+precedence. The iPhone requests `library/sync?listenLater=true` to include streams.
 Older builds receive just the offline library so they cannot queue the whole inbox.
 
 The original playlists back the labels. The one-time Unsorted migration is
