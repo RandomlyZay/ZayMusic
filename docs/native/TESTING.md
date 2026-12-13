@@ -64,11 +64,11 @@ belong in native settings or test command lines.
    connectivity during playback and background downloads.
 6. On mypc verify MPRIS metadata, play/pause, next/previous, seek and hardware media
    keys while another application has keyboard focus.
-7. Check calls, Bluetooth/headphone removal, ReplayGain, failed imports, retries,
+7. Check calls, Bluetooth/headphone removal, ReplayGain, automatic retries,
    large/concurrently edited playlists and downloads while suspended.
-8. Stage a label move with + and Done, then remove the final home. Check Undo,
-   Recently Deleted and automatic recovery of the phone copy.
-9. Start a bulk import on cellular. Confirm initial sync, imports and audio upgrades
+8. Tap a label and swipe down. Check persistence after relaunch, add-only bulk
+   edits, final-home confirmation, Undo and automatic recovery of the phone copy.
+9. Add a playlist from a pasted link on cellular. Confirm initial sync and audio upgrades
    keep transferring across a switch to Wi-Fi. Check that low storage preserves existing downloads.
    In Downloads, tap Pause during a transfer. Keep playing music, refresh, switch
    networks and relaunch. Verify downloads stay paused, then tap Resume and

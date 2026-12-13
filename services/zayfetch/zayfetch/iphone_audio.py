@@ -50,7 +50,7 @@ def _release(path: Path) -> None:
 
 
 def forget(source: Path) -> None:
-    """Called before the original's 30-day retention window expires."""
+    """Called before the original's seven-day retention window expires."""
     key = _cache_key(source)
     with _LOCKS[int(key[:2], 16) % len(_LOCKS)], _CACHE_LOCK:
         for suffix in _SUFFIXES:

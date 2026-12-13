@@ -86,25 +86,6 @@ func searchCorrection(_ value: Any?) -> String {
     return [pair["artist"] as? String, pair["title"] as? String].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
 }
 
-/// ZayFetch job states grouped as the Jobs filters show them.
-func jobBucket(_ status: String) -> String {
-    switch status {
-    case "queued", "pending", "running", "downloading": return "active"
-    case "failed", "cancelled", "error": return "attention"
-    default: return "done"
-    }
-}
-
-/// Only an explicit access failure on the private playlist endpoint can prompt for sign-in.
-func youtubeAccessDenied(page: String, message: String) -> Bool {
-    page == "YouTube Playlists" && (message.hasSuffix("(HTTP 412)") || message == "Server returned HTTP 412")
-}
-
-func youtubeAttention(_ youtube: [String: Any], accessDenied: Bool) -> String {
-    guard accessDenied, !youtube.isEmpty, !hasYouTubeAccess(youtube) else { return "" }
-    return "Connect YouTube Music to see your playlists."
-}
-
 /// Offline means the server could not be reached, not that the server rejected the stream.
 func isOfflineError(_ error: Error?) -> Bool {
     let offline = [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorCannotFindHost,

@@ -72,15 +72,7 @@ final class LogicTests: XCTestCase {
         XCTAssertTrue(playbackFailureMessage(nil, preview: true, local: false).contains("play this version"))
         XCTAssertTrue(playbackFailureMessage(offline, preview: false, local: true).contains("downloaded file"))
     }
-    func testManagementAndNavigationHelpers() {
-        XCTAssertEqual(["queued", "running", "done", "failed", "cancelled"].map(jobBucket), ["active", "active", "done", "attention", "attention"])
-        XCTAssertTrue(youtubeAttention(["configured": false], accessDenied: false).isEmpty)
-        XCTAssertFalse(youtubeAttention(["configured": false], accessDenied: true).isEmpty)
-        XCTAssertTrue(youtubeAttention([:], accessDenied: true).isEmpty)
-        XCTAssertTrue(youtubeAccessDenied(page: "YouTube Playlists", message: "Response (HTTP 412)"))
-        XCTAssertTrue(youtubeAccessDenied(page: "YouTube Playlists", message: "Server returned HTTP 412"))
-        XCTAssertFalse(youtubeAccessDenied(page: "Jobs", message: "Server returned HTTP 412"))
-        XCTAssertFalse(youtubeAccessDenied(page: "YouTube Playlists", message: "Server returned HTTP 502"))
+    func testNavigationHelpers() {
         let song: [String: Any] = ["id": "s1", "album": "Fake album", "albumId": "al1", "artist": "Fake artist", "artistId": "ar1"]
         XCTAssertEqual(albumLink(song)?["id"] as? String, "al1")
         XCTAssertEqual(artistLink(song)?["name"] as? String, "Fake artist")

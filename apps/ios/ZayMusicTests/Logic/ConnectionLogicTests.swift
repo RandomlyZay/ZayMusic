@@ -14,7 +14,7 @@ final class ConnectionLogicTests: XCTestCase {
         }
     }
 
-    func testEitherWorkingSessionAllowsImportsWithoutPrompting() {
+    func testEitherWorkingSessionCountsAsConnected() {
         let cases: [[String: Any]] = [
             ["configured": true, "verified": true],
             ["configured": false, "oauth": ["connected": true]],
@@ -23,7 +23,6 @@ final class ConnectionLogicTests: XCTestCase {
         ]
         for youtube in cases {
             XCTAssertEqual(connectionStatus(reachable: true, youtube: youtube), ConnectionStatus(level: .connected, text: "Connected"))
-            XCTAssertTrue(youtubeAttention(youtube, accessDenied: true).isEmpty)
         }
     }
 
@@ -31,15 +30,5 @@ final class ConnectionLogicTests: XCTestCase {
         let checking = ConnectionStatus()
         XCTAssertEqual(checking.level, .checking)
         XCTAssertFalse(checking.attention)
-    }
-
-    func testOnlyTheProductionGatewayCanAdvertiseTheManagedBrowser() {
-        let browser = "https://fedora-server.tailfc5dc.ts.net:8446/vnc.html"
-        XCTAssertEqual(managedBrowserURL(["remoteBrowserUrl": browser])?.absoluteString, browser)
-        for invalid in ["https://other.invalid:8446", "https://user@fedora-server.tailfc5dc.ts.net:8446",
-                        "http://fedora-server.tailfc5dc.ts.net:8446", browser + "?redirect=elsewhere", defaultServerAddress] {
-            XCTAssertNil(managedBrowserURL(["remoteBrowserUrl": invalid]))
-        }
-        XCTAssertNil(managedBrowserURL([:]))
     }
 }

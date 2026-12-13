@@ -45,16 +45,9 @@ private struct ListenLaterStatus: View {
     @ObservedObject var sync: LibrarySync
 
     var body: some View {
-        if !sync.online || sync.needsRetry {
-            ContentUnavailableView {
-                Label("Can’t load Listen Later", systemImage: "wifi.exclamationmark")
-            } description: {
-                Text("Connect to your server to stream these songs.")
-            } actions: {
-                Button("Retry") { sync.request(refresh: true) }
-                    .frame(minWidth: 44, minHeight: 44)
-                    .accessibilityIdentifier("listen-later-retry")
-            }
+        if !sync.online {
+            ContentUnavailableView("Offline", systemImage: "wifi.slash",
+                                   description: Text("Listen Later streams when you’re connected."))
         } else {
             ProgressView("Loading Listen Later…")
         }

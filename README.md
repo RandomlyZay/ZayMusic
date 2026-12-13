@@ -105,7 +105,10 @@ Older builds receive just the offline library so they cannot queue the whole inb
 
 The original playlists back the labels. The one-time Unsorted migration is
 complete. Back up the music, catalog and job state together before a migration.
-ZayFetch stores label removals and 30-day recovery records in `labels.db`.
+ZayFetch stores label removals in `labels.db` for seven days from each original removal.
+Account playlist imports have ended. Pasted links still resolve for playback and labeling.
+The private `listening-history.json` and `followed-artists.json` files in the service data
+directory preserve recent listens and subscriptions without a local artist record.
 The service reads the Navidrome index read-only to verify files by ID and
 rechecks each file and its current memberships before permanent deletion.
 

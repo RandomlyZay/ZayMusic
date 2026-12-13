@@ -149,3 +149,18 @@ def test_legacy_sync_excludes_only_listen_sources_and_never_retires_audio(music)
     state["labels"].pop()
     state["albums"] = [{"id":"a"}]
     assert len(labels.snapshot(listen_later=False)["songs"]) == 1
+
+
+def test_existing_removal_expires_at_seven_days(music, monkeypatch):
+    _, audio, resolve = music
+    remove(resolve)
+    with labels.database() as db:
+        removed = db.execute("SELECT removed FROM trash WHERE song='t'").fetchone()[0]
+    deadline = removed + 7 * 86400
+    assert labels.recently_deleted()["songs"][0]["expires"] == deadline
+    monkeypatch.setattr(labels.time, "time", lambda: deadline - 1)
+    labels.purge(resolve, lambda: pytest.fail("too early"))
+    assert audio.exists()
+    monkeypatch.setattr(labels.time, "time", lambda: deadline)
+    labels.purge(resolve, lambda: None)
+    assert not audio.exists()

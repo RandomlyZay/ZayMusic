@@ -74,23 +74,23 @@ clients use the same palette.
 - Home, Search and Library have independent navigation stacks. Home has recent music,
   quick shuffles and a short set of recommendations. Settings lives on Home.
 - Tap a song to play it. Search starts one recording, keeps the explicit queue and
-  lets Autoplay supply related music afterwards. Failed playback offers Retry
-  and other versions. The player and queue share the same playback state.
-- The + button stages label changes. Done adds new memberships before removing
-  the old ones. A heart is independent and requires a home for the song.
+  lets Autoplay supply related music afterwards. Search gives the top result
+  larger artwork and a prominent title. Playback retries silently before skipping.
+- The + button opens labels. Each tap saves immediately, including offline.
+  Bulk edits only add labels. A heart is independent and requires a home for the song.
 - Labels and Liked Songs shuffle. Saved albums stay in track order and count as
   a home. The album + applies labels to all tracks. A label mix matches all
   the selected labels by default and can switch to any.
-- Removing the last home retires the phone copy and starts 30-day server
-  recovery. Undo or Recently Deleted can recover a song. Future imports respect
-  deliberate removals.
+- Confirm removal of the last label when no saved album remains. Undo can
+  restore a song. The server retains it for seven days from removal.
+- Account imports have ended. Pasted playlist links still work in Search.
 - Library audio syncs automatically on Wi-Fi and cellular, including the first
-  sync and bulk imports. Pause in Downloads suspends transfers until Resume,
+  sync and bulk edits. Pause in Downloads suspends transfers until Resume,
   including after relaunch. Streaming and library edits remain available.
   When space is limited, preserve downloaded
   music and prioritize liked songs.
 - The server address is fixed. Google authorization is renewed on the server.
-  The separate browser session and its diagnostics live in Advanced.
+  Settings keeps Google sign-in available. The server manages its own browser session.
 
 ## Accessibility and test hooks
 

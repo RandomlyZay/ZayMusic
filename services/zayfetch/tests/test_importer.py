@@ -390,46 +390,20 @@ def test_reconcile_is_total_on_navidrome_failure(monkeypatch):
 # --- HTTP wiring -----------------------------------------------------------
 
 
-def test_endpoints_require_and_report_connection(monkeypatch):
+def test_account_playlist_import_routes_are_gone(monkeypatch):
     from fastapi.testclient import TestClient
 
     from zayfetch import main
 
     monkeypatch.setattr(main, "TOKEN", "")
-    monkeypatch.setattr(importer.downloader, "cookies_file", lambda: "")
     client = TestClient(main.app)
-    assert client.get("/youtube/library/playlists").status_code == 412
-    assert client.post("/youtube/imports", json={"playlistId": "PL1"}).status_code == 412
-
-    # A stored-but-rejected session is actionable, not a silent empty library.
-    monkeypatch.setattr(importer.downloader, "cookies_file", lambda: "/data/cookies/youtube.txt")
-    monkeypatch.setattr(main, "_youtube_status", lambda: {"configured": True, "verified": False})
-    response = client.get("/youtube/library/playlists")
-    assert response.status_code == 412
-    assert "reconnect" in response.json()["detail"].lower()
-
-
-def test_import_endpoint_creates(monkeypatch):
-    from fastapi.testclient import TestClient
-
-    from zayfetch import main
-
-    monkeypatch.setattr(main, "TOKEN", "")
-    _connected(monkeypatch)
-    _install_navidrome(monkeypatch)
-    monkeypatch.setattr(importer.discovery, "ytmusic_call", lambda method, *a, **k: _ytm_playlist([
-        _track("vid00000001", "Song A", "Artist A"),
-    ]))
-    monkeypatch.setattr(importer, "find_library_song", lambda track: "song-1")
-    monkeypatch.setattr(main, "_youtube_status", lambda: {"configured": True, "verified": True})
-    monkeypatch.setattr(main, "ensure_worker", lambda: None)
-    monkeypatch.setattr(main, "ensure_reconciler", lambda: None)
-    client = TestClient(main.app)
-    response = client.post("/youtube/imports", json={"playlistId": "PL1"})
-    assert response.status_code == 200
-    body = response.json()["import"]
-    assert body["name"] == "Road Trip" and body["done"] == 1
-    assert client.get("/youtube/imports").json()["imports"][0]["id"] == body["id"]
+    assert client.get("/youtube/library/playlists").status_code == 404
+    assert client.get("/youtube/library/playlists/PL1").status_code == 404
+    assert client.post("/youtube/imports", json={"playlistId": "PL1"}).status_code == 404
+    assert client.get("/youtube/imports").status_code == 404
+    assert client.post("/youtube/imports/abc/sync").status_code == 404
+    assert client.post("/youtube/imports/abc/pull").status_code == 404
+    assert client.delete("/youtube/imports/abc").status_code == 404
 
 
 def test_repeated_playlist_tracks_are_seeded_once(monkeypatch):

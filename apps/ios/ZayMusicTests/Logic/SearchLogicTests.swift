@@ -119,3 +119,16 @@ extension SearchLogicTests {
         XCTAssertEqual(output.sections.compactMap { $0["start"] as? Int }, [0, 3])
     }
 }
+
+extension SearchLogicTests {
+    func testTopResultKeepsIndicesAndDoesNotDuplicateSmallGroups() {
+        let sections: [[String: Any]] = [["title": "Songs", "start": 0, "count": 1],
+                                        ["title": "Albums", "start": 1, "count": 2]]
+        let groups = searchSections(sections, rowCount: 3, highlightFirst: true)
+        XCTAssertEqual(groups.map(\.title), ["Top result", "Albums"])
+        XCTAssertEqual(groups.flatMap(\.range), [0, 1, 2])
+        XCTAssertEqual(searchSections([], rowCount: 1, highlightFirst: true).map(\.range), [0..<1])
+        XCTAssertEqual(searchSections([], rowCount: 3, highlightFirst: false).map(\.range), [0..<3])
+        XCTAssertFalse(searchSections([], rowCount: 0, highlightFirst: true).contains { $0.title == "Top result" })
+    }
+}

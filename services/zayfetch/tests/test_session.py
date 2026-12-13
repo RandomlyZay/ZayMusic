@@ -618,3 +618,20 @@ def test_maybe_relogin_skips_when_not_configured(monkeypatch):
                         lambda: pytest.fail("must not run without credentials"))
 
     main._maybe_relogin()
+
+
+def test_relogin_supports_text_identifier_and_totp_pin(monkeypatch):
+    class TextIdentifierPage(FakePage):
+        def visible_steps(self, selector):
+            if "identifierId" in selector:
+                return {"email"}
+            if "#totpPin" in selector:
+                return {"totp"}
+            if "email" in selector or "Pin" in selector or "one-time-code" in selector:
+                return set()
+            return super().visible_steps(selector)
+
+    page = TextIdentifierPage()
+    relogin_context(monkeypatch, page)
+    assert session.attempt_relogin() == "reconnected"
+    assert "private account" not in session._snippet("private account")

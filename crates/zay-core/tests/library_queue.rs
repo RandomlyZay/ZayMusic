@@ -162,7 +162,6 @@ fn moving_upcoming_songs_in_shuffle_reorders_play_order_not_the_list() {
 fn recent_collections_are_most_recent_first_and_forget_deleted_playlists() {
     let server = Server::new(|r| match r.path.as_str() {
         "/rest/deletePlaylist" => Some(rest(json!({}))),
-        "/api/fetch/youtube/imports" => Some(fetch(json!({"imports":[]}))),
         "/api/fetch/home" => Some(fetch(json!({"topSongs":[],"rediscover":[]}))),
         _ => None,
     });
@@ -350,4 +349,104 @@ fn dismissing_a_local_failure_forgets_it_without_contacting_the_server() {
     core.management_command(json!({"op":"deleteJob","id":failures[0]["id"]}).to_string())
         .unwrap();
     assert_eq!(core.acquisition_failures().unwrap(), "[]");
+}
+
+const REMOTE: &str = "ytartist:UCfake";
+fn remote_server() -> Server {
+    Server::new(|r| match r.route().as_str() {
+        "GET /rest/getStarred2" => Some(rest(json!({"starred2":{
+            "song":[],"album":[],
+            "artist":[{"id":"ar1","name":"Saved Artist","starred":"2026-01-01T00:00:00Z"}]}}))),
+        "GET /rest/getPlaylists" => Some(rest(json!({"playlists":{"playlist":[]}}))),
+        "GET /api/fetch/search" => Some(fetch(json!({
+            "candidates":[
+                {"videoId":"v1","title":"Song","channel":"Remote Artist","album":"Album","durationSec":100},
+                {"videoId":"v2","title":"Other","channel":"Someone Else","durationSec":100}],
+            "albums":[]}))),
+        "POST /api/fetch/library/followed-artists" => Some(fetch(json!({"artists":[]}))),
+        "POST /api/fetch/library/followed-artists/unfollow" => Some(fetch(json!({"artists":[]}))),
+        _ => None,
+    })
+}
+fn seed_remote(core: &zay_core::NativeCore) {
+    core.setting(
+        "library.followedArtists".into(),
+        Some(json!([
+            {"id":REMOTE,"name":"Remote Artist","artworkUrl":"https://example.invalid/art.jpg"},
+            {"id":REMOTE,"name":"Duplicate"},
+            {"id":"ar1","name":"Not Remote"}
+        ]).to_string()),
+    )
+    .unwrap();
+}
+#[test]
+fn remote_follows_join_library_and_artists_without_extra_network() {
+    let server = remote_server();
+    let root = Root::new("remote-library");
+    let core = root.core(&server.url);
+    seed_remote(&core);
+    let library = parse(
+        &core.browse(
+            "Library".into(),
+            json!({"filter":"artists","sort":"name","text":""}).to_string(),
+        )
+        .unwrap(),
+    );
+    let library_ids = ids(&library["rows"]);
+    assert_eq!(library_ids, ["liked", REMOTE, "ar1"]);
+    let remote_row = &library["rows"][1];
+    assert_eq!(remote_row["browseKind"], "artists");
+    assert_eq!(remote_row["artworkUrl"], "https://example.invalid/art.jpg");
+    let artists = parse(&core.browse("Artists".into(), "".into()).unwrap());
+    assert_eq!(ids(&artists["rows"]), ["ar1", REMOTE]);
+    assert!(
+        server.routes().iter().all(|route| !route.contains("ytartist")),
+        "{:?}",
+        server.routes()
+    );
+}
+#[test]
+fn opening_remote_artist_plays_new_music_results_without_navidrome() {
+    let server = remote_server();
+    let root = Root::new("remote-open");
+    let core = root.core(&server.url);
+    seed_remote(&core);
+    let page = parse(&core.open_collection("artists".into(), REMOTE.into()).unwrap());
+    assert_eq!(page["kind"], "songs");
+    assert_eq!(page["context"]["id"], REMOTE);
+    assert_eq!(page["context"]["artworkUrl"], "https://example.invalid/art.jpg");
+    assert_eq!(ids(&page["rows"]), ["yt:v1"]);
+    let state = queue(&core, json!({"op":"set","songs":page["rows"],"index":0}));
+    assert_eq!(state["current"]["id"], "yt:v1");
+    assert_eq!(server.routes(), ["GET /api/fetch/search"]);
+}
+#[test]
+fn remote_follow_and_unfollow_persist_service_and_cache_never_navidrome() {
+    let server = remote_server();
+    let root = Root::new("remote-unfollow");
+    let core = root.core(&server.url);
+    seed_remote(&core);
+    core.library_command(
+        json!({"op":"unsave","kind":"artists","item":{"id":REMOTE,"name":"Remote Artist"}})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(core.setting("library.followedArtists".into(), None).unwrap(), "[]");
+    let requests = server.take();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].route(), "POST /api/fetch/library/followed-artists/unfollow");
+    assert_eq!(requests[0].json()["id"], REMOTE);
+    core.library_command(
+        json!({"op":"save","kind":"artists","item":{"id":REMOTE,"name":"Remote Artist","artworkUrl":"https://example.invalid/art.jpg"}})
+            .to_string(),
+    )
+    .unwrap();
+    let cached: Value = parse(&core.setting("library.followedArtists".into(), None).unwrap());
+    assert_eq!(cached[0]["id"], REMOTE);
+    assert_eq!(cached[0]["name"], "Remote Artist");
+    assert_eq!(cached[0]["artworkUrl"], "https://example.invalid/art.jpg");
+    let requests = server.take();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].route(), "POST /api/fetch/library/followed-artists");
+    assert_eq!(requests[0].json()["name"], "Remote Artist");
 }

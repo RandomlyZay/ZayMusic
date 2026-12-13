@@ -234,18 +234,6 @@ impl NativeCore {
                     .map_err(|_| err("Connection unavailable"))? = None;
                 self.fetch_management("youtube/oauth", "DELETE", json!({}))?
             }
-            "importPlaylist" => {
-                self.fetch_management("youtube/imports", "POST", json!({"playlistId":id}))?
-            }
-            "pullImport" | "syncImport" => self.fetch_management(
-                &format!(
-                    "youtube/imports/{}/{}",
-                    segment(id)?,
-                    if op == "pullImport" { "pull" } else { "sync" }
-                ),
-                "POST",
-                json!({}),
-            )?,
             "retryJob" if id.starts_with("queue:") => {
                 let text = self.setting(format!("acquisition:{id}"), None)?;
                 let saved: Value =

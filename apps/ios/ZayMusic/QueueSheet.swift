@@ -32,9 +32,6 @@ struct NativeQueueSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
-            .safeAreaInset(edge: .bottom) {
-                if !music.playbackError.isEmpty { PlaybackIssue().padding(.horizontal, 12) }
-            }
             .catalogLifecycle(catalog)
             .overlay { CatalogPlaceholder(catalog: catalog) }
         }
@@ -57,7 +54,7 @@ struct NativeQueueSheet: View {
         case .autoplayToggle:
             QueueAutoplayRow()
         case .autoplayFooter:
-            QueueAutoplayFooter(autoplay: music.autoplay, error: music.radioError)
+            QueueAutoplayFooter()
         case .empty:
             QueueEmptyRow()
         }
@@ -191,22 +188,12 @@ private struct QueueAutoplayRow: View {
 }
 
 private struct QueueAutoplayFooter: View {
-    let autoplay: Bool
-    let error: String
-
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Plays similar songs when the queue ends.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if autoplay && !error.isEmpty {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(.footnote)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("queue-radio-error")
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .listRowSeparator(.hidden)

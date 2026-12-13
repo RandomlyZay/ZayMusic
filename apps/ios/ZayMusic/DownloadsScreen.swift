@@ -14,13 +14,11 @@ struct DownloadsScreen: View {
     private var groups: DownloadGroups { model.groups }
 
     var body: some View {
-        // Play covers everything downloaded; the list below it follows the search.
+        // Individual songs play from their rows; there is no play-all row.
         let sorted = arrangeReadyDownloads(groups.ready, query: "", sort: sort)
         let shown = searchDownloadEntries(sorted, query: query)
         List {
             storageSection
-            noticeSection
-            playSection(sorted.map(\.song))
             readySection(shown)
             noMatchesSection(shown)
         }
@@ -40,34 +38,9 @@ struct DownloadsScreen: View {
         Section {
             SyncSummary(sync: music.librarySync)
                 .listRowSeparator(.hidden)
-            DownloadStorageRow(used: music.storageBytes, free: model.freeBytes, loaded: model.loaded && model.error == nil)
+            DownloadStorageRow(used: music.storageBytes, free: model.freeBytes, loaded: model.loaded)
                 .listRowSeparator(.hidden)
                 .accessibilityIdentifier("downloads-storage")
-        }
-    }
-
-    @ViewBuilder private var noticeSection: some View {
-        if let error = model.error, !groups.isEmpty {
-            Section {
-                Button { Task { await model.refresh() } } label: {
-                    Label(error, systemImage: "arrow.clockwise")
-                        .font(.subheadline)
-                        .foregroundStyle(.orange)
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("Retries reading downloads")
-                .listRowSeparator(.hidden)
-            }
-        }
-    }
-
-    @ViewBuilder private func playSection(_ songs: [[String: Any]]) -> some View {
-        if !songs.isEmpty {
-            Section {
-                DownloadsPlayRow(songs: songs)
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 10, trailing: 16))
-            }
         }
     }
 
@@ -114,24 +87,14 @@ struct DownloadsScreen: View {
     }
 
     @ViewBuilder private var placeholder: some View {
-        if groups.isEmpty {
-            if model.loading || !model.loaded {
-                ProgressView()
-            } else if let error = model.error {
-                ContentUnavailableView {
-                    Label("Couldn't read downloads", systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text(error)
-                } actions: {
-                    Button("Retry") { Task { await model.refresh() } }
-                }
-            }
+        // Read failures retry silently in the model; the screen shows no error.
+        if groups.isEmpty, model.loading || !model.loaded {
+            ProgressView()
         }
     }
 }
 
 private struct SyncSummary: View {
-    @EnvironmentObject private var music: Music
     @ObservedObject var sync: LibrarySync
 
     var body: some View {
@@ -145,26 +108,12 @@ private struct SyncSummary: View {
                     }
                 }
                 Spacer()
-                HStack(spacing: 8) {
-                    DownloadPauseButton(sync: sync)
-                    if !sync.paused {
-                        Button { music.syncLibrary() } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("Sync now")
-                        .accessibilityIdentifier("downloads-sync")
-                    }
-                }
+                // Pause is the only manual download control; syncing and
+                // retrying happen automatically in LibrarySync.
+                DownloadPauseButton(sync: sync)
             }
             if sync.total > 0 && sync.ready < sync.total {
                 ProgressView(value: Double(sync.ready), total: Double(sync.total))
-            }
-            if sync.needsRetry && !sync.paused {
-                Text("Free up space or check your connection, then tap Sync now.")
-                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
@@ -231,45 +180,6 @@ struct DownloadCapacityBar: View {
     }
 }
 
-struct DownloadsPlayRow: View {
-    @EnvironmentObject private var music: Music
-    let songs: [[String: Any]]
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Button {
-                music.playRows(songs, sections: [songs.indices], at: 0, context: downloadsPlayContext)
-            } label: {
-                Label("Play", systemImage: "play.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 18)
-                    .frame(minHeight: 44)
-                    .background(Theme.accent, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Play all downloads")
-            .accessibilityIdentifier("downloads-play")
-
-            Button {
-                music.shuffle("off", songs: songs, context: downloadsPlayContext)
-            } label: {
-                Label("Shuffle", systemImage: "shuffle")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 18)
-                    .frame(minHeight: 44)
-                    .background(Theme.elevated, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Shuffle all downloads")
-            .accessibilityIdentifier("downloads-shuffle")
-
-            Spacer(minLength: 0)
-        }
-    }
-}
-
 struct DownloadSectionHeader: View {
     let title: String
 
@@ -291,7 +201,11 @@ struct DownloadSectionHeader: View {
     private var observation: AnyCancellable?
     private var reading = false
     private var again = false
+    private var retryTask: Task<Void, Never>?
+    private var retryAttempt = 0
     private static var seededFixture = false
+
+    deinit { retryTask?.cancel() }
 
     func connect(to music: Music) {
         guard observation == nil else { return }
@@ -306,10 +220,28 @@ struct DownloadSectionHeader: View {
         await read()
     }
 
-    func refresh() async { await read() }
+    func refresh() async {
+        // A pull-to-refresh is an explicit retry, so it restarts the bound.
+        retryTask?.cancel()
+        retryTask = nil
+        retryAttempt = 0
+        await read()
+    }
 
     private func reloadSoon() {
         Task { await read() }
+    }
+
+    /// Silent bounded retry of a failed read; no error is shown to the user.
+    private func scheduleRetry() {
+        guard let delay = DownloadRetryPolicy.delay(afterAttempt: retryAttempt + 1) else { return }
+        retryAttempt += 1
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            await self.read()
+        }
     }
 
     private func read() async {
@@ -318,6 +250,7 @@ struct DownloadSectionHeader: View {
             error = "Cannot open local catalog."
             loading = false
             loaded = true
+            scheduleRetry()
             return
         }
         if reading { again = true; return }
@@ -330,6 +263,9 @@ struct DownloadSectionHeader: View {
         if let found {
             groups = found
             error = nil
+            retryAttempt = 0
+            retryTask?.cancel()
+            retryTask = nil
         } else {
             error = "Could not read downloads."
         }
@@ -338,6 +274,7 @@ struct DownloadSectionHeader: View {
         loading = false
         loaded = true
         if again { again = false; await read() }
+        else if found == nil { scheduleRetry() }
     }
 
     /// Space the system says apps may use for important data, such as offline playback.

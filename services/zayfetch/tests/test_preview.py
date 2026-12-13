@@ -135,7 +135,8 @@ def test_no_substitution_in_the_middle_of_a_stream(monkeypatch):
 def test_preview_and_save_share_two_authenticated_audio_sources(monkeypatch, tmp_path):
     monkeypatch.setattr(main.downloader, "cookies_file", lambda: "/fixture")
     opts = main.previews._ydl_options(True)
-    assert opts["extractor_args"]["youtube"]["player_client"] == ["tv_downgraded", "web_music"]
+    assert opts["extractor_args"]["youtube"]["player_client"] == ["web_music"]
+    assert opts["extractor_args"]["youtube"]["skip"] == ["dash", "hls", "translated_subs"]
     assert opts["format"] == "bestaudio[ext=m4a][protocol=https]"
     command = main.downloader.build_cmd("example1234", tmp_path)
     assert "--cookies" in command
@@ -190,3 +191,24 @@ def test_full_and_open_ended_audio_are_assembled_from_bounded_reads(monkeypatch)
         response = client.get(url, headers={"Range": raw})
         assert response.status_code == 206 and response.content == data[2:end + 1]
         assert response.headers["content-range"] == f"bytes 2-{end}/11"
+
+
+def test_warming_never_reserves_a_track_when_busy(monkeypatch):
+    import threading
+    preview = main.previews
+    monkeypatch.setattr(preview, "_warm_slots", threading.BoundedSemaphore(0))
+    assert preview.warm(["testbusy123"]) == 0
+    assert "testbusy123" not in preview._inflight
+
+
+def test_preview_falls_back_only_when_music_has_no_direct_audio(monkeypatch):
+    from types import SimpleNamespace
+    calls = []
+
+    def ydl(cookies, *, fallback):
+        calls.append(fallback)
+        return SimpleNamespace(extract_info=lambda *a, **kw: {"url": "https://audio.example"} if fallback else {})
+
+    monkeypatch.setattr(main.previews, "_ydl", ydl)
+    assert main.previews._extract_in_process("testbusy123", with_cookies=True) == "https://audio.example"
+    assert calls == [False, True]

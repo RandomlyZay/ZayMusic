@@ -340,3 +340,9 @@ def test_ytmusic_client_oauth_failure_falls_back(monkeypatch):
     monkeypatch.setattr(discovery, "_browser_auth", lambda: auth)
     discovery.ytmusic_client()
     assert created == [(auth, {})]
+
+
+def test_music_session_cannot_be_shadowed_by_unrelated_domains():
+    downloader.write_cookies(NETSCAPE + ".google.com\tTRUE\t/\tTRUE\t0\tSID\tdifferent\n"
+                             + ".notyoutube.com\tTRUE\t/\tTRUE\t0\tSID\tforeign\n")
+    assert downloader.read_cookies_dict()["SID"] == "example-session"

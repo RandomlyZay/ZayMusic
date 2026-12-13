@@ -150,11 +150,78 @@ impl NativeCore {
                 json!({"title":page,"kind":kind,"rows":rows,"offline":false,"extra":{}}),
             ));
         }
+        // One-time imported history: seed below existing local plays, in the
+        // snapshot's (newest-first) order. Removed or unknown songs never seed.
+        let removed: HashSet<String> = list(&snapshot["removed"])
+            .iter()
+            .filter_map(|id| id.as_str().map(str::to_owned))
+            .collect();
+        let mut seeds: Vec<(String, String)> = Vec::new();
+        if snapshot["listeningHistory"].is_array() {
+            let mut seen: HashSet<String> = HashSet::new();
+            for entry in list(&snapshot["listeningHistory"]) {
+                let id = entry
+                    .as_str()
+                    .or_else(|| entry["id"].as_str())
+                    .filter(|id| !id.is_empty());
+                let Some(id) = id.filter(|id| seen.insert((*id).to_owned())) else {
+                    continue;
+                };
+                if removed.contains(id) {
+                    continue;
+                }
+                if let Some(song) = tracks.get(id) {
+                    seeds.push((id.to_owned(), song.to_string()));
+                } else if let Some(video) = id.strip_prefix("yt:") {
+                    if video.len() == 11
+                        && video
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                        && entry["title"].as_str().is_some_and(|t| !t.is_empty())
+                    {
+                        let song = crate::catalog::preview(&json!({
+                            "videoId": video, "title": entry["title"], "channel": entry["artist"],
+                            "durationSec": entry["duration"], "album": entry["album"],
+                            "thumbnails": [{"url": format!("https://i.ytimg.com/vi/{video}/hqdefault.jpg")}]
+                        }));
+                        seeds.push((id.to_owned(), song.to_string()));
+                    }
+                }
+            }
+        }
+        // Remote artists have no corresponding Navidrome artist row.
+        let followed_artists = snapshot["artists"].is_array().then(|| {
+            let mut seen: HashSet<String> = HashSet::new();
+            json!(list(&snapshot["artists"])
+                .into_iter()
+                .filter(|item| {
+                    item["id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("ytartist:") && seen.insert(id.to_owned()))
+                })
+                .collect::<Vec<_>>())
+        });
         let entries = crate::search::search_entries(&snapshot);
         let mut db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
         let failure = |_| err("Could not store library");
         let tx = db.transaction().map_err(failure)?;
         crate::search::write_search_index(&tx, entries).map_err(failure)?;
+        // Only the embedded source URL proves an exact match. Legacy imports
+        // can associate a video with a different recording of the same title.
+        tx.execute("DELETE FROM kv WHERE key GLOB 'library.video.*'", [])
+            .map_err(failure)?;
+        for song in snapshot["songs"].as_array().unwrap() {
+            if let Some(video) = song["sourceVideoId"].as_str() {
+                if video.len() == 11 && !removed.contains(song["id"].as_str().unwrap_or("")) {
+                    pages.push((
+                        format!("library.video.{video}"),
+                        json!({
+                            "id": song["id"], "suffix": song["suffix"]
+                        }),
+                    ));
+                }
+            }
+        }
         for id in list(&snapshot["removed"]) {
             tx.execute(
                 "DELETE FROM recent_songs WHERE id=?1",
@@ -162,7 +229,34 @@ impl NativeCore {
             )
             .map_err(failure)?;
         }
+        if snapshot["listeningHistory"].is_array() && !seeds.is_empty() {
+            let minimum: Option<i64> = tx
+                .query_row("SELECT MIN(played_at) FROM recent_songs", [], |r| {
+                    r.get::<_, Option<i64>>(0)
+                })
+                .map_err(failure)?;
+            let sentinel = minimum.map(|m| m.saturating_sub(1)).unwrap_or(0);
+            // Reverse insertion: equal stamps order by rowid DESC in
+            // recent_songs(), so the first imported song stays first.
+            // INSERT OR IGNORE never overwrites an existing local play or a
+            // song seeded by an earlier sync.
+            for (id, song) in seeds.iter().rev() {
+                tx.execute(
+                    "INSERT OR IGNORE INTO recent_songs(id,played_at,song) VALUES(?1,?2,?3)",
+                    rusqlite::params![id, sentinel, song],
+                )
+                .map_err(failure)?;
+            }
+            tx.execute(
+                "DELETE FROM recent_songs WHERE id NOT IN (SELECT id FROM recent_songs ORDER BY played_at DESC, rowid DESC LIMIT 50)",
+                [],
+            )
+            .map_err(failure)?;
+        }
         pages.push(("library.removed".into(), snapshot["removed"].clone()));
+        if let Some(followed) = followed_artists {
+            pages.push(("library.followedArtists".into(), followed));
+        }
         for (key, value) in pages {
             tx.execute(
                 "INSERT OR REPLACE INTO kv VALUES(?1,?2)",

@@ -182,6 +182,15 @@ fn new_music_uses_valid_source_and_explicit_acquisition() {
 }
 
 #[test]
+fn account_youtube_playlist_pages_are_no_longer_browsable() {
+    let dir = directory();
+    let core = NativeCore::new("http://127.0.0.1:9".into(), dir.to_string_lossy().into()).unwrap();
+    assert!(core.browse("Imports".into(), "".into()).is_err());
+    assert!(core.browse("YouTube Playlists".into(), "".into()).is_err());
+    drop(core);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+#[test]
 fn empty_new_music_does_not_contact_server() {
     let dir = directory();
     let core = NativeCore::new("http://127.0.0.1:9".into(), dir.to_string_lossy().into()).unwrap();

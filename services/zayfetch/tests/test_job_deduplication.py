@@ -79,8 +79,12 @@ def test_worker_preserves_authenticated_failure_without_anonymous_retry(monkeypa
 
     result = store.get_job(job.id)
     assert result.status == "failed"
+    # A new failure schedules one bounded automatic retry instead of
+    # finishing terminally; it is not due yet, so nothing re-runs here.
+    assert result.stage == "retry_wait"
     assert result.error == error
     assert calls == [("video001", True)]
+    assert store.next_queued() is None
 
 
 def test_save_retries_only_a_verified_recording_inside_the_same_job(monkeypatch, tmp_path):

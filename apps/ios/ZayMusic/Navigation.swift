@@ -18,11 +18,7 @@ enum Route: Hashable {
     case collection(CollectionRef)
     case labelMix([CollectionRef])
     case settings
-    case jobs(filter: String)
-    case imports
-    case youtubePlaylists
     case connection
-    case connectionAdvanced
 }
 
 struct CollectionRef: Hashable {
@@ -105,11 +101,7 @@ struct CollectionRef: Hashable {
     case .collection(let ref): return AnyView(CollectionScreen(collection: ref))
     case .labelMix(let labels): return AnyView(LabelMixScreen(labels: labels))
     case .settings: return AnyView(SettingsScreen())
-    case .jobs(let filter): return AnyView(JobsScreen(page: "Jobs", filter: filter))
-    case .imports: return AnyView(JobsScreen(page: "Imports"))
-    case .youtubePlaylists: return AnyView(JobsScreen(page: "YouTube Playlists"))
     case .connection: return AnyView(ConnectionScreen())
-    case .connectionAdvanced: return AnyView(ConnectionAdvancedScreen())
     }
 }
 

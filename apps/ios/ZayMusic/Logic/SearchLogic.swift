@@ -187,3 +187,15 @@ func musicResults(_ input: [[String: Any]], query: String) -> (rows: [[String: A
     append("More songs", Array(matches.dropFirst(split)))
     return (rows, sections)
 }
+
+/// Feature the first ranked row once, retaining the original indices for every action.
+/// A resolved album or playlist keeps its track order and has its own header.
+func searchSections(_ sections: [[String: Any]], rowCount: Int, highlightFirst: Bool) -> [CatalogSection] {
+    let groups = CatalogSection.make(sections, rowCount: rowCount)
+    guard highlightFirst, rowCount > 0 else { return groups }
+    let top = CatalogSection(id: .init(title: "Top result", occurrence: 0), range: 0..<1)
+    return [top] + groups.compactMap { group in
+        let range = group.range.clamped(to: 1..<rowCount)
+        return range.isEmpty ? nil : CatalogSection(id: group.id, range: range)
+    }
+}

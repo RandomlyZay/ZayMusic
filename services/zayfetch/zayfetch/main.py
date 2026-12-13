@@ -22,7 +22,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from . import catalog, discovery, downloader, importer, loudness, mover, ranking, session, store, tagger
-from . import album_order, library, labels
+from . import album_order, followed_artists, library, labels
 from . import search_jobs
 from . import iphone_audio, preview as previews
 from .downloader import DownloadError, ytdlp_cmd
@@ -38,7 +38,6 @@ from .models import (
     MetadataLookupResponse,
     OkResponse,
     Overrides,
-    PlaylistImportsResponse,
     PreviewWarmRequest,
     AlbumSaveRequest,
     RadioResponse,
@@ -50,8 +49,6 @@ from .models import (
     AlbumResponse,
     AlbumResult,
     Thumbnail,
-    YouTubePlaylistsResponse,
-    YouTubePlaylistTracksResponse,
 )
 from .ranking import album_score, is_album_intent, parse_views, rank
 
@@ -286,13 +283,17 @@ def run_job(job: FetchJob) -> None:
         log.info("job %s done → %s", job_id, rel)
     except DownloadError as e:
         if str(e) == "cancelled":
+            # Cancelled is final: no automatic retry is ever scheduled.
             store.update_job(job_id, status="cancelled", error="cancelled", stage="cancelled")
+            log.warning("job %s cancelled", job_id)
         else:
-            store.update_job(job_id, status="failed", error=str(e), stage="failed")
-        log.warning("job %s failed: %s", job_id, e)
+            scheduled = store.schedule_retry(job_id, str(e))
+            suffix = " (retry scheduled)" if scheduled and scheduled.stage == "retry_wait" else ""
+            log.warning("job %s failed: %s%s", job_id, e, suffix)
     except Exception as e:
-        store.update_job(job_id, status="failed", error=str(e)[:500], stage="failed")
-        log.exception("job %s crashed", job_id)
+        scheduled = store.schedule_retry(job_id, str(e)[:500])
+        suffix = " (retry scheduled)" if scheduled and scheduled.stage == "retry_wait" else ""
+        log.exception("job %s crashed%s", job_id, suffix)
     finally:
         _clear_cancel(job_id)
         # clean staging job dir (keep on failure for debug? plan says transient)
@@ -458,6 +459,21 @@ def update_listen_later(body: dict):
     return labels.set_listen_later(body.get("song"), body.get("included"))
 
 
+@app.get("/library/followed-artists", dependencies=[Depends(require_token)])
+def list_followed_artists():
+    return {"artists": followed_artists.load()}
+
+
+@app.post("/library/followed-artists", dependencies=[Depends(require_token)])
+def follow_artist(body: dict):
+    return {"artists": followed_artists.follow(body.get("artist") or body)}
+
+
+@app.post("/library/followed-artists/unfollow", dependencies=[Depends(require_token)])
+def unfollow_artist(body: dict):
+    return {"artists": followed_artists.unfollow(body.get("id"))}
+
+
 @app.get("/library/trash", dependencies=[Depends(require_token)])
 def recently_deleted():
     return labels.recently_deleted()
@@ -572,7 +588,9 @@ def ensure_worker() -> None:
 
 
 # ---------------------------------------------------------------------------
-# YouTube Music import reconciler
+# Background reconciler: album saves, job playlist targets, label upkeep.
+# (Account playlist-import reconciliation was removed with its API routes;
+# stored import rows and their song/video mapping are left untouched.)
 # ---------------------------------------------------------------------------
 
 _reconciler_started = False
@@ -580,10 +598,9 @@ _reconciler_lock = threading.Lock()
 
 
 async def reconcile_loop() -> None:
-    """Fold finished downloads back into their imported playlists (§import)."""
+    """Advance album saves and playlist targets as downloads land."""
     while True:
         try:
-            await asyncio.to_thread(importer.reconcile_imports)
             await asyncio.to_thread(library.reconcile_album_saves)
             await asyncio.to_thread(importer.reconcile_job_targets)
             await asyncio.to_thread(labels.purge, labels.indexed_file, _start_navidrome_scan)
@@ -591,7 +608,7 @@ async def reconcile_loop() -> None:
         except asyncio.CancelledError:
             break
         except Exception:
-            log.exception("import reconcile loop error")
+            log.exception("reconcile loop error")
         await asyncio.sleep(8)
 
 
@@ -981,114 +998,6 @@ def youtube_oauth_delete() -> dict:
     with discovery.OAUTH_LOCK:
         removed = downloader.remove_oauth()
     return {"ok": True, "removed": removed}
-
-
-# ---------------------------------------------------------------------------
-# One-way YouTube Music playlist import
-# ---------------------------------------------------------------------------
-
-
-def _import_http_error(exc: Exception) -> HTTPException:
-    if isinstance(exc, importer.ImportError_):
-        status = 412 if not (downloader.cookies_file() or discovery.oauth_connected()) else 502
-        return HTTPException(status_code=status, detail=str(exc))
-    log.warning("import failed: %s", exc)
-    return HTTPException(status_code=502, detail="Import failed. Try again in a moment.")
-
-
-def _require_youtube() -> None:
-    """Playlist access and the browser used for audio have independent lifetimes."""
-    if discovery.oauth_connected():
-        return
-    if not downloader.cookies_file():
-        raise HTTPException(status_code=412, detail=downloader.COOKIES_REQUIRED_MESSAGE)
-    if not _youtube_status().get("verified") and not _reverify_youtube().get("verified"):
-        raise HTTPException(
-            status_code=412,
-            detail="YouTube Music sign-in needs attention. Reconnect your account in "
-                   "Settings → YouTube Music.",
-        )
-
-
-@app.get("/youtube/library/playlists", response_model=YouTubePlaylistsResponse,
-         dependencies=[Depends(require_token)])
-def youtube_library_playlists() -> YouTubePlaylistsResponse:
-    """The connected account's YT Music library playlists."""
-    _require_youtube()
-    try:
-        return YouTubePlaylistsResponse(playlists=importer.list_library_playlists())
-    except Exception as exc:  # noqa: BLE001
-        raise _import_http_error(exc) from exc
-
-
-@app.get("/youtube/library/playlists/{playlist_id}", response_model=YouTubePlaylistTracksResponse,
-         dependencies=[Depends(require_token)])
-def youtube_library_playlist_tracks(playlist_id: str) -> YouTubePlaylistTracksResponse:
-    """Ordered tracks for one YT Music playlist (preview before importing)."""
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", playlist_id):
-        raise HTTPException(status_code=400, detail="invalid playlist id")
-    _require_youtube()
-    try:
-        title, tracks = importer.get_playlist_tracks(playlist_id)
-    except Exception as exc:  # noqa: BLE001
-        raise _import_http_error(exc) from exc
-    return YouTubePlaylistTracksResponse(id=playlist_id, title=title, tracks=tracks)
-
-
-@app.post("/youtube/imports", dependencies=[Depends(require_token)])
-async def create_youtube_import(request: Request) -> dict:
-    """Mirror one YT Music playlist locally: link what exists, download the rest."""
-    body = await request.json()
-    playlist_id = body.get("playlistId") if isinstance(body, dict) else None
-    if not isinstance(playlist_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", playlist_id):
-        raise HTTPException(status_code=400, detail="playlistId required")
-    await run_in_threadpool(_require_youtube)
-    try:
-        result = await run_in_threadpool(importer.create_import, playlist_id)
-    except Exception as exc:  # noqa: BLE001
-        raise _import_http_error(exc) from exc
-    ensure_worker()
-    ensure_reconciler()
-    return {"import": result.model_dump()}
-
-
-@app.get("/youtube/imports", response_model=PlaylistImportsResponse,
-         dependencies=[Depends(require_token)])
-def list_youtube_imports() -> PlaylistImportsResponse:
-    return PlaylistImportsResponse(imports=importer.list_imports())
-
-
-@app.post("/youtube/imports/{import_id}/sync", dependencies=[Depends(require_token)])
-def sync_youtube_import(import_id: str) -> dict:
-    try:
-        result = importer.sync_import(import_id)
-    except Exception as exc:  # noqa: BLE001
-        raise _import_http_error(exc) from exc
-    ensure_worker()
-    return {"import": result.model_dump()}
-
-
-@app.post("/youtube/imports/{import_id}/pull", dependencies=[Depends(require_token)])
-async def pull_youtube_import(import_id: str) -> dict:
-    """Re-read the YTM playlist and add whatever the local playlist lacks."""
-    await run_in_threadpool(_require_youtube)
-    try:
-        result = await run_in_threadpool(importer.pull_import, import_id)
-    except Exception as exc:  # noqa: BLE001
-        raise _import_http_error(exc) from exc
-    ensure_worker()
-    ensure_reconciler()
-    return {"import": result.model_dump()}
-
-
-@app.delete("/youtube/imports/{import_id}", response_model=OkResponse,
-            dependencies=[Depends(require_token)])
-def delete_youtube_import(import_id: str) -> OkResponse:
-    try:
-        importer.remove_import(import_id)
-    except Exception as exc:  # noqa: BLE001
-        raise _import_http_error(exc) from exc
-    return OkResponse(ok=True)
 
 
 @app.get("/metadata/lookup", response_model=MetadataLookupResponse,

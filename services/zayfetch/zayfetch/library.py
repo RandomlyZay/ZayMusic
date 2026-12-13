@@ -9,6 +9,7 @@ soon as its first track is indexed.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import random
 import re
@@ -30,6 +31,10 @@ TOP_SONGS = 10
 REDISCOVER_SIZE = 8
 REDISCOVER_MIN = 4
 REDISCOVER_AFTER = timedelta(days=21)
+# One-time imported history seeded as DATA_DIR/listening-history.json: newest
+# first, {"id": <navidrome id>, "period": <rough grouping>} only, no exact dates.
+HISTORY_FILE = "listening-history.json"
+HISTORY_MAX = 200
 # An album save gives up when nothing matching was indexed in this window.
 ALBUM_SAVE_EXPIRY = timedelta(days=3)
 
@@ -91,9 +96,64 @@ def _parse_time(value: object) -> datetime | None:
         return None
 
 
-def top_songs(songs: list[dict], limit: int = TOP_SONGS) -> list[dict]:
-    played = [s for s in songs if (s.get("playCount") or 0) > 0]
-    played.sort(key=lambda s: (-(s.get("playCount") or 0), -(_parse_time(s.get("played")) or datetime.min.replace(tzinfo=timezone.utc)).timestamp()))
+def listening_history(songs: list[dict]) -> list[dict]:
+    """Keep recent listens in source order, including unsaved preview tracks."""
+    try:
+        raw = json.loads((store._data_dir() / HISTORY_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    active = {s.get("id") for s in songs or []
+              if isinstance(s, dict) and isinstance(s.get("id"), str) and s.get("id")}
+    seen: set[str] = set()
+    history: list[dict] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        song_id, period = entry.get("id"), entry.get("period")
+        if not isinstance(song_id, str) or not isinstance(period, str):
+            continue
+        song_id, period = song_id.strip(), period.strip()
+        if not song_id or not period or song_id in seen:
+            continue
+        item = {"id": song_id, "period": period}
+        if song_id not in active:
+            if not re.fullmatch(r"yt:[a-zA-Z0-9_-]{11}", song_id):
+                continue
+            title = entry.get("title")
+            if not isinstance(title, str) or not title.strip():
+                continue
+            item["title"] = title.strip()
+            for field in ("artist", "album"):
+                if isinstance(entry.get(field), str):
+                    item[field] = entry[field]
+            duration = entry.get("duration")
+            if isinstance(duration, (int, float)) and 0 < duration < 86400:
+                item["duration"] = duration
+        seen.add(song_id)
+        history.append(item)
+        if len(history) >= HISTORY_MAX:
+            break
+    return history
+
+
+def top_songs(songs: list[dict], limit: int = TOP_SONGS,
+              archive: list[dict] | None = None) -> list[dict]:
+    """Rank by real play counts plus one extra play per archived track.
+
+    The archive only boosts ranking: song dicts (and their real Navidrome
+    counts/dates) are never mutated, and no date is invented for a period."""
+    extra: dict[str, int] = {}
+    for entry in archive or []:
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+            extra[entry["id"]] = extra.get(entry["id"], 0) + 1
+
+    def effective(song: dict) -> int:
+        return (song.get("playCount") or 0) + extra.get(song.get("id"), 0)
+
+    played = [s for s in songs if effective(s) > 0]
+    played.sort(key=lambda s: (-effective(s), -(_parse_time(s.get("played")) or datetime.min.replace(tzinfo=timezone.utc)).timestamp()))
     return played[:limit]
 
 
@@ -132,7 +192,7 @@ def home(*, refresh: bool = False) -> dict[str, Any]:
         if not refresh and _home_cache and _home_cache[0] > time.monotonic():
             return _home_cache[1]
         songs = all_songs()
-        top = top_songs(songs)
+        top = top_songs(songs, archive=listening_history(songs))
         result = {
             "topSongs": top,
             "rediscover": rediscover(songs, exclude={str(s.get("id")) for s in top}),

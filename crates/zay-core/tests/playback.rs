@@ -264,3 +264,28 @@ fn disabling_autoplay_removes_prefetched_radio_but_keeps_explicit_requests_after
     assert_eq!(resumed["autoplay"], false);
     assert_eq!(ids(&resumed["upcoming"]), ["request"]);
 }
+
+#[test]
+fn preview_uses_exact_library_source_until_removed_or_forced_remote() {
+    let root = Root::new("preview-library-source");
+    let core = root.core("http://127.0.0.1:9");
+    let preview =
+        json!({"id":"yt:abcdefghijk","previewUrl":"/api/fetch/preview/abcdefghijk"}).to_string();
+    let mut snapshot = json!({"songs":[{"id":"saved","suffix":"m4a","sourceVideoId":"abcdefghijk"}],
+        "labels":[],"albums":[],"removed":[]});
+    core.cache_library(snapshot.to_string()).unwrap();
+    assert!(core
+        .media_url(preview.clone(), false)
+        .unwrap()
+        .contains("stream?id=saved"));
+    assert!(core
+        .media_url(preview.clone(), true)
+        .unwrap()
+        .contains("/preview/abcdefghijk"));
+    snapshot["songs"] = json!([]);
+    core.cache_library(snapshot.to_string()).unwrap();
+    assert!(core
+        .media_url(preview, false)
+        .unwrap()
+        .contains("/preview/abcdefghijk"));
+}

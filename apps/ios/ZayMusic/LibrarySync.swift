@@ -11,15 +11,15 @@ import UIKit
     var status: String { paused ? "Downloads paused" : syncStatus }
     @Published private(set) var total = 0
     @Published private(set) var ready = 0
-    @Published private(set) var needsRetry = false
-
     @Published private(set) var labels: [[String: Any]] = []
     private weak var music: Music?
     private var subscriptions: Set<AnyCancellable> = []
     private let network = NWPathMonitor()
     @Published private(set) var online = false
     private var catalog: OfflineLibrary?
-    private var attempted = Set<String>()
+    private var retries = DownloadRetryTracker()
+    private var syncFailures = 0
+    private var retryTask: Task<Void, Never>?
     private var running = false
     private var backgroundWake: UUID?
     private var pendingRefresh = false
@@ -79,17 +79,45 @@ import UIKit
         }
     }
 
+    func hasOtherHome(_ song: [String: Any], excluding label: String) -> Bool {
+        guard let catalog, let id = song["id"] as? String else { return false }
+        if let album = song["albumId"] as? String, catalog.albumIDs.contains(album) { return true }
+        return catalog.labelMembers.contains { $0.key != label && $0.value.contains(id) }
+    }
+
     func setPaused(_ value: Bool) {
         guard value != paused else { return }
         DownloadPause.save(value)
         paused = value
+        if value { retryTask?.cancel(); retryTask = nil }
         music?.downloads?.applyPausePreference()
         if !value { request(refresh: true, retry: true) }
     }
 
+    /// One bounded silent retry. Firing while paused drops the wake (resume
+    /// restarts retries); firing offline drops it too (reconnect restarts).
+    private func scheduleRetry(after delay: TimeInterval, refresh: Bool) {
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self, !Task.isCancelled, !self.paused, self.online else { return }
+            self.request(refresh: refresh)
+        }
+    }
+
+    private func scheduleRetry(refresh: Bool) {
+        guard !paused, let due = retries.nextDueDate(after: Date()) else { return }
+        scheduleRetry(after: max(0, due.timeIntervalSinceNow), refresh: refresh)
+    }
+
     func request(refresh: Bool, retry: Bool = false) {
         guard let music, !music.fixture else { return }
-        if retry { attempted.removeAll() }
+        if retry {
+            retries.reset()
+            syncFailures = 0
+            retryTask?.cancel()
+            retryTask = nil
+        }
         pendingRefresh = pendingRefresh || refresh
         pendingRefill = true
         guard !running else { return }
@@ -129,8 +157,8 @@ import UIKit
                             var later = library.listenLater
                             later.saving = music.listenLater.saving
                             music.listenLater = later
-                            attempted.subtract(library.removed)
-                            attempted.subtract(later.streamOnlyIDs)
+                            retries.forget(library.removed)
+                            retries.forget(later.streamOnlyIDs)
                             // Wake an open label or Liked Songs after an asynchronous save or restore.
                             updatingViews = true
                             music.changes.send(.tags)
@@ -138,17 +166,24 @@ import UIKit
                         }
                     }
                     guard let library = catalog else { continue }
-                    let attempted = self.attempted
+                    let retries = self.retries
                     let paused = self.paused
-                    let (batch, obsolete) = try await Task.detached(priority: .utility) {
+                    let (batch, obsolete, updatedRetries) = try await Task.detached(priority: .utility) {
                         let states = try core.downloadStates(songIdsJson: "[]")
                         let marks = downloadMarks(decodeJSON(states))
+                        var tracker = retries
+                        // Ready copies keep no retry debt (upgrades restart fresh);
+                        // failures without a sync attempt get a bounded schedule.
+                        tracker.forget(marks.filter { $0.value.ready }.map(\.key))
+                        tracker.observeFailed(marks.filter { $0.value.failed }.map(\.key), at: Date())
                         let obsolete = library.obsoleteDownloads(in: marks)
-                        let batch = library.batch(marks: marks, attempted: attempted, free: DownloadsModel.freeSpace(), paused: paused)
-                        return (batch, Array(obsolete))
+                        let batch = library.batch(marks: marks, attempted: tracker.blocked(at: Date()), free: DownloadsModel.freeSpace(), paused: paused)
+                        return (batch, Array(obsolete), tracker)
                     }.value
                     guard music.core === core, music.downloads === downloads, !pendingRefresh else { continue }
+                    self.retries = updatedRetries
                     if !obsolete.isEmpty {
+                        self.retries.forget(obsolete)
                         try await downloads.remove(obsolete)
                         // Recheck free space after cleanup before starting more transfers.
                         pendingRefill = true
@@ -159,16 +194,23 @@ import UIKit
                     // The user may have paused during either await above.
                     guard !self.paused else { continue }
                     if !batch.songs.isEmpty {
-                        self.attempted.formUnion(batch.songs.compactMap { $0["id"] as? String })
-                        let result = await downloads.enqueueMany(batch.songs)
+                        let now = Date()
+                        for song in batch.songs {
+                            if let id = song["id"] as? String { self.retries.recordAttempt(id, at: now) }
+                        }
+                        _ = await downloads.enqueueMany(batch.songs)
                         guard music.core === core, music.downloads === downloads else { continue }
-                        if result.failed > 0 { pendingRefill = true }
                     }
                     report(batch)
+                    // Storage-limited batches get no timer: free space is
+                    // rechecked on the next sync trigger, never spun on.
+                    if !batch.storageLimited { scheduleRetry(refresh: false) }
                 } catch {
                     guard music.core === core, music.downloads === downloads else { continue }
-                    syncStatus = "Couldn’t sync. Downloads are still available."
-                    needsRetry = true
+                    syncFailures += 1
+                    if let delay = DownloadRetryPolicy.delay(afterAttempt: syncFailures) {
+                        scheduleRetry(after: delay, refresh: true)
+                    }
                 }
             }
         }
@@ -197,11 +239,14 @@ import UIKit
     }
 
     private func report(_ batch: OfflineLibrary.Batch) {
-        needsRetry = batch.failed > 0 || batch.storageLimited
-        if batch.storageLimited { syncStatus = "Low storage • Liked Songs first" }
-        else if batch.active > 0 || !batch.songs.isEmpty { syncStatus = "Syncing your library" }
-        else if batch.failed > 0 { syncStatus = "Some songs couldn’t download" }
-        else { syncStatus = total > 0 ? "Available offline" : "Save music to listen offline" }
+        syncFailures = 0
+        if batch.storageLimited {
+            syncStatus = "Low storage • Liked Songs first"
+        } else if batch.active > 0 || !batch.songs.isEmpty || ready < total {
+            syncStatus = "Syncing your library"
+        } else {
+            syncStatus = total > 0 ? "Available offline" : "Save music to listen offline"
+        }
     }
 
     nonisolated private static func readLibrary(_ core: NativeCore, existing: OfflineLibrary?) throws -> OfflineLibrary {

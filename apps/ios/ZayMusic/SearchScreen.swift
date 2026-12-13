@@ -21,9 +21,6 @@ struct SearchScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             if showsChips { chips.padding(.vertical, 4) }
-            if !music.playbackError.isEmpty && (music.hasCurrentSong || music.failedSelection != nil) {
-                PlaybackIssue().padding(.horizontal, 16)
-            }
             if text.isEmpty { browse } else { results }
         }
         .navigationTitle("Search")
@@ -273,7 +270,7 @@ private struct SearchResults: View {
                             .tag(entry.id.item)
                     }
                 } else {
-                    SearchRows(catalog: catalog, rows: shown.rows, sections: shown.sections,
+                    SearchRows(catalog: catalog, rows: shown.rows, sections: shown.sections, highlightFirst: !resolved,
                                tapped: tapped)
                 }
             }
@@ -430,16 +427,37 @@ private struct SearchRows: View {
     @ObservedObject var catalog: Catalog
     let rows: [[String: Any]]
     let sections: [[String: Any]]
+    let highlightFirst: Bool
     let tapped: () -> Void
 
-    private var groups: [CatalogSection] { CatalogSection.make(sections, rowCount: rows.count) }
+    private var groups: [CatalogSection] { searchSections(sections, rowCount: rows.count, highlightFirst: highlightFirst) }
 
     var body: some View {
         ForEach(groups) { section in
             Section {
                 ForEach(CatalogRow.entries(Array(rows[section.range]), kind: catalog.kind,
                                            startingAt: section.range.lowerBound)) { entry in
-                    SearchResultRow(entry: entry, tapped: tapped)
+                    if highlightFirst && entry.index == 0 {
+                        SearchResultRow(entry: entry, featured: true, tapped: tapped)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("search-top-result")
+                            .task(id: entry.id) {
+                                guard !music.fixture, entry.id.kind == "songs",
+                                      let id = entry.value["id"] as? String, id.hasPrefix("yt:"),
+                                      let core = music.core else { return }
+                                try? await Task.sleep(for: .milliseconds(250))
+                                guard !Task.isCancelled else { return }
+                                let body = encodeJSON(["videoIds": [String(id.dropFirst(3))]])
+                                _ = await Task.detached(priority: .utility) {
+                                    let match = try? core.setting(key: "library.video." + id.dropFirst(3), value: nil)
+                                    guard match == "null" else { return }
+                                    _ = try? core.api(service: "fetch", endpoint: "preview/warm",
+                                                  method: "POST", parameters: body)
+                                }.value
+                            }
+                    } else {
+                        SearchResultRow(entry: entry, tapped: tapped)
+                    }
                 }
             } header: {
                 if !section.title.isEmpty {
@@ -453,16 +471,17 @@ private struct SearchRows: View {
 private struct SearchResultRow: View {
     @EnvironmentObject private var music: Music
     let entry: CatalogRow
+    var featured = false
     let tapped: () -> Void
 
     var body: some View {
         if entry.id.kind == "songs" {
-            SongRow(song: entry.value) {
+            SongRow(song: entry.value, featured: featured) {
                 tapped()
                 music.playSearchResult(entry.value)
             }
         } else {
-            CollectionRow(item: entry.value, kind: entry.id.kind, page: "Search")
+            CollectionRow(item: entry.value, kind: entry.id.kind, page: "Search", featured: featured)
                 .simultaneousGesture(TapGesture().onEnded { tapped() })
         }
     }

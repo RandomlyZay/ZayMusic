@@ -13,7 +13,6 @@ struct HomeScreen: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
-                HomeStatusBanner(catalog: catalog, hasContent: hasContent)
                 if hasContent { HomeShortcuts(recent: shortcuts, sync: music.librarySync) }
                 ForEach(shelves) { shelf in
                     HomeShelfSection(shelf: shelf)
@@ -32,59 +31,17 @@ struct HomeScreen: View {
 
 /// Opened from Home; Settings no longer takes a tab.
 private struct HomeSettingsButton: View {
-    @EnvironmentObject private var music: Music
     @EnvironmentObject private var router: Router
 
     var body: some View {
         Button { router.open(.settings) } label: {
             Image(systemName: "gearshape")
                 .foregroundStyle(.primary)
-                .overlay(alignment: .topTrailing) {
-                    if music.attentionCount > 0 { AttentionBadge(count: music.attentionCount).offset(x: 8, y: -6) }
-                }
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .accessibilityLabel("Settings")
-        .accessibilityValue(music.attentionCount > 0 ? "\(music.attentionCount) need attention" : "")
         .accessibilityIdentifier("open-settings")
-    }
-}
-
-private struct AttentionBadge: View {
-    let count: Int
-
-    var body: some View {
-        Text(count, format: .number)
-            .font(.caption2.bold().monospacedDigit())
-            .foregroundStyle(.white)
-            .padding(.horizontal, 4)
-            .background(.red, in: Capsule())
-            .accessibilityHidden(true)
-    }
-}
-
-/// Offline and retry notes sit above the shelves instead of replacing them.
-private struct HomeStatusBanner: View {
-    @ObservedObject var catalog: Catalog
-    let hasContent: Bool
-
-    var body: some View {
-        if catalog.offline, hasContent, catalog.error == nil {
-            Label("Offline · showing saved music", systemImage: "icloud.slash")
-                .font(.subheadline)
-                .foregroundStyle(.orange)
-                .padding(.horizontal, 16)
-        }
-        if let error = catalog.error, hasContent {
-            Button { Task { await catalog.refresh() } } label: {
-                Label(error, systemImage: "arrow.clockwise")
-                    .font(.subheadline)
-                    .foregroundStyle(.orange)
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 16)
-            .accessibilityHint("Retries loading Home")
-            .accessibilityIdentifier("catalog-error")
-        }
     }
 }
 
@@ -224,7 +181,7 @@ private struct HomeShelfHeader: View {
     }
 }
 
-/// First load, failure and the first-run empty state; cached shelves stay visible behind them.
+/// First load, silent offline retry and the first-run empty state; cached shelves stay visible behind them.
 private struct HomePlaceholder: View {
     @ObservedObject var catalog: Catalog
     let hasContent: Bool
@@ -233,27 +190,16 @@ private struct HomePlaceholder: View {
     var body: some View {
         if hasContent {
             EmptyView()
-        } else if let error = catalog.error {
+        } else if catalog.error != nil || catalog.offline {
             ContentUnavailableView {
-                Label("Could not load", systemImage: "exclamationmark.triangle")
-                    .accessibilityIdentifier("catalog-error")
+                Label("You're offline", systemImage: "icloud.slash")
             } description: {
-                Text(error)
-            } actions: {
-                Button("Retry") { Task { await catalog.refresh() } }
+                Text("Saved music will appear here when the connection returns.")
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(uiColor: .systemBackground))
         } else if catalog.loading || !catalog.loaded {
             ProgressView()
-        } else if catalog.offline {
-            ContentUnavailableView {
-                Label("You're offline", systemImage: "icloud.slash")
-            } description: {
-                Text("Connect to your server to load Home.")
-            } actions: {
-                Button("Retry") { Task { await catalog.refresh() } }
-            }
         } else {
             ContentUnavailableView {
                 Label("Find something to play", systemImage: "music.note")

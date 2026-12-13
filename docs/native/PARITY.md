@@ -46,7 +46,7 @@ impossible. Evidence levels used below:
 | Download progress, cancel, retry, delete, storage use | Lifecycle and stale-callback core tests | Code audit; screenshots | Simulator (failed download Retry/Remove); background completion on device pending |
 | Album/playlist bulk downloads | Ordered batch; core test | Code audit (collection and shown-list actions) | Code audit (background URLSession) |
 | Offline browse and airplane mode | Page caches, outage regression; core test | Code audit (offline banner) | Code audit; airplane mode on device pending |
-| ZayFetch jobs/imports, failures, retry, filters, badge | Management commands, retries, attention summary; core test | Linux driver (retry/cancel/dismiss, pull/sync, import); badge in its screenshot | Simulator (Jobs, Imports, YouTube Playlists, filters) |
+| Background acquisition | Bounded retries and persisted job targets | Paused client still references retired import actions | Check silent retries and absence of management screens |
 | Managed Google session, OAuth device flow, manual cookies | Whitelisted status, ephemeral codes, cookie privacy; core test | Linux driver (verify, cookies, OAuth start) | Simulator (settings, OAuth cancel) |
 | Settings persistence and full surface | Address validation, volume, autoplay, browser URL; core test | Linux driver | Simulator (rejected credential URL, settings) |
 | Go to album/artist; tag edits with metadata lookup | Lookup and `/music/{id}/tags`; core and 304 Python tests | Code audit (tags dialog) | Code audit (tags form); helper unit test |

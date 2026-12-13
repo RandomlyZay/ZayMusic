@@ -19,11 +19,11 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from . import importer, iphone_audio, library, store, listen_later as later
+from . import followed_artists, importer, iphone_audio, library, store, listen_later as later
 
 log = logging.getLogger(__name__)
 LOCK = threading.RLock()
-RETENTION = 30 * 86400
+RETENTION = 7 * 86400
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS trash (
     song TEXT PRIMARY KEY, title TEXT, artist TEXT, removed INTEGER, fingerprint TEXT,
@@ -119,14 +119,21 @@ def snapshot(*, listen_later=True):
         # Never send the server filesystem layout to the offline catalog.
         for song in songs:
             song.pop("path", None)
+            if video := importer._video_id_from_comment(song.get("comment")):
+                song["sourceVideoId"] = video
         for label in labels:
             label.pop("owner", None)
         data = dict(songs=songs, labels=labels, albums=albums, artists=artists,
                     removed=sorted(removed), singleIds=sorted(singles & active))
+        # Followed artists without Navidrome tracks join the saved artists
+        # before the revision hash, so a follow change re-syncs the snapshot.
+        data["artists"] = followed_artists.merge(data["artists"])
         if listen_later:
             inbox = later.Inbox(labels, songs, homes(regular, albums, songs), store.song_videos())
             with database() as db:
                 data["listenLater"] = inbox.snapshot(db)
+        if history := library.listening_history(songs):
+            data["listeningHistory"] = history
         data["revision"] = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
         return data
 

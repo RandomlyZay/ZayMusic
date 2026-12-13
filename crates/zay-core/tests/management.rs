@@ -153,36 +153,30 @@ fn save_and_unsave_use_song_album_and_artist_keys_and_clear_cached_pages() {
     assert_eq!(core.setting("browse:fake".into(), None).unwrap(), "null");
 }
 #[test]
-fn jobs_and_additive_import_actions_use_the_existing_contract() {
+fn jobs_use_the_existing_contract_and_account_import_actions_are_removed() {
     let root = Root::new();
     let (url, worker) = server(vec![
         ("POST /api/fetch/jobs/fake%2Fid/retry", json!({})),
         ("POST /api/fetch/jobs/fake%2Fid/cancel", json!({})),
         ("DELETE /api/fetch/jobs/fake%2Fid", json!({})),
-        ("POST /api/fetch/youtube/imports/fake%2Fid/pull", json!({})),
-        ("POST /api/fetch/youtube/imports/fake%2Fid/sync", json!({})),
-        ("POST /api/fetch/youtube/imports ", json!({})),
     ]);
     let core = root.core(&url);
-    for op in [
-        "retryJob",
-        "cancelJob",
-        "deleteJob",
-        "pullImport",
-        "syncImport",
-        "importPlaylist",
-    ] {
+    for op in ["retryJob", "cancelJob", "deleteJob"] {
         core.management_command(json!({"op":op,"id":"fake/id"}).to_string())
             .unwrap();
     }
+    // Removed account import actions must fail locally without any request:
+    // the fixture above has no further exchanges queued for them.
+    for op in ["pullImport", "syncImport", "importPlaylist", "deleteImport"] {
+        assert!(core
+            .management_command(json!({"op":op,"id":"fake/id"}).to_string())
+            .is_err());
+    }
     let requests = worker.join().unwrap();
+    assert_eq!(requests.len(), 3);
     assert!(requests
         .iter()
         .all(|r| r.to_lowercase().contains(&format!("origin: {url}"))));
-    assert!(requests[5].ends_with("{\"playlistId\":\"fake/id\"}"));
-    assert!(core
-        .management_command(json!({"op":"deleteImport","id":"fake"}).to_string())
-        .is_err());
 }
 #[test]
 fn manual_cookies_are_transmitted_without_client_persistence() {

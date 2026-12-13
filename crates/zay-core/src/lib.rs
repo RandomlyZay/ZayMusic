@@ -513,8 +513,18 @@ impl NativeCore {
         Ok(body.to_string())
     }
     pub fn media_url(&self, song_json: String, download: bool) -> Result<String> {
-        let s: Song = serde_json::from_str(&song_json).map_err(|_| err("Invalid song"))?;
+        let mut s: Song = serde_json::from_str(&song_json).map_err(|_| err("Invalid song"))?;
         if !download {
+            // A search or radio result may already be on this phone. Keep its
+            // queue identity and use the original preview URL on forced retry.
+            if let Some(video) = s.id.strip_prefix("yt:") {
+                let cached = self.setting(format!("library.video.{video}"), None)?;
+                if let Ok(saved) = serde_json::from_str::<Song>(&cached) {
+                    if !saved.id.is_empty() && !self.removed_ids()?.contains(&saved.id) {
+                        s = saved;
+                    }
+                }
+            }
             let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
             if let Ok(path) = db.query_row(
                 // During a quality upgrade the old copy is still playable until

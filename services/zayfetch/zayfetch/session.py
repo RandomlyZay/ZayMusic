@@ -271,8 +271,7 @@ def _drive_signin(context) -> str:
     """Run the Google sign-in in the managed browser.
 
     Returns ``reconnected`` / ``needs_human`` / ``failed``. Cookie
-    verification happens in the caller. Never raises; page text snippets are
-    logged (never the typed credentials)."""
+    verification happens in the caller. Never raises; challenge text stays private."""
     page = context.new_page()
     try:
         # Acodeless start: the continue parameter lands on YouTube Music on
@@ -336,6 +335,7 @@ def _drive_signin(context) -> str:
                 matched = True
             if not matched and _fill_first(page, [
                 ('input[type="email"]', GOOGLE_EMAIL),
+                ('input#identifierId', GOOGLE_EMAIL),
             ]):
                 kind = "email"
                 matched = True
@@ -344,13 +344,24 @@ def _drive_signin(context) -> str:
             ]):
                 kind = "password"
                 matched = True
+            if not matched and _click_first(page, [
+                'div[role="link"]:has-text("Enter your password")',
+                'button:has-text("Enter your password")',
+            ]):
+                kind = "passwordoption"
+                matched = True
             if not matched and _fill_first(page, [
                 # TOTP input has gone by both names over the years.
                 ('input[name="Pin"]', _totp_now()),
+                ('input#totpPin', _totp_now()),
+                ('input[name="totpPin"]', _totp_now()),
                 ('input[autocomplete="one-time-code"]', _totp_now()),
             ]):
                 kind = "totp"
                 matched = True
+            if not matched and "passkey" in _page_text(page).casefold():
+                # Dismiss the passkey chooser before selecting the configured sign-in method.
+                page.keyboard.press("Escape")
             if not matched and _click_first(page, _TRY_OTHER_SELECTORS):
                 # Google's challenge-selection page ("Choose how you want to
                 # sign in") has no inputs: open the alternatives list.
@@ -448,7 +459,8 @@ def _page_text(page) -> str:
 
 
 def _snippet(text: str, limit: int = 120) -> str:
-    return " ".join(text.split())[:limit]
+    # Challenge screens can contain personal identifiers, never log their contents.
+    return "[REDACTED]"
 
 
 def attempt_relogin() -> str:

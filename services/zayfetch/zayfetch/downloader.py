@@ -234,7 +234,7 @@ def _looks_like_netscape(text: str) -> bool:
 
 
 def read_cookies_dict() -> dict[str, str]:
-    """Name→value for the Google/YouTube cookies in the stored file."""
+    """Only cookies scoped to YouTube Music. Same-name Google cookies can shadow the session."""
     out: dict[str, str] = {}
     path = cookies_path()
     try:
@@ -251,7 +251,7 @@ def read_cookies_dict() -> dict[str, str]:
         if len(parts) < 7:
             continue
         domain = parts[0].casefold()
-        if "youtube" not in domain and "google" not in domain and "googlevideo" not in domain:
+        if domain.lstrip(".") not in {"youtube.com", "music.youtube.com"}:
             continue
         name, value = parts[5].strip(), parts[6].strip()
         if name:

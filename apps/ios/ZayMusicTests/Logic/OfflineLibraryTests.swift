@@ -186,3 +186,15 @@ extension OfflineLibraryTests {
         XCTAssertTrue(state.canAdd(["id":"yt:live", "artist":"artist", "title":"Track", "duration":280]))
     }
 }
+
+extension OfflineLibraryTests {
+    func testRemovalChecksSavedAlbumsAndRegularLabelsOnly() throws {
+        var response = snapshot
+        response["labels"] = [["name": "Listen (M)", "id": "inbox", "songIds": ["a"]],
+                              ["name": "Rock", "id": "rock", "songIds": ["a", "b"]]]
+        response["albums"] = [["id": "album"]]
+        let library = try XCTUnwrap(OfflineLibrary(response))
+        XCTAssertEqual(library.labelMembers, ["rock": Set(["a", "b"])])
+        XCTAssertEqual(library.albumIDs, Set(["album"]))
+    }
+}

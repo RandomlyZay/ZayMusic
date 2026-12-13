@@ -147,7 +147,6 @@ private struct PlayerTrack: View {
             ArtworkView(item: music.currentSong, kind: .song, size: artworkSize)
                 .shadow(color: .black.opacity(0.3), radius: 16, y: 8)
             PlayerDetails()
-            PlayerPlaybackMessage()
         }
         .frame(maxWidth: .infinity)
         .fixedSize(horizontal: false, vertical: true)
@@ -199,32 +198,6 @@ private struct PlayerTrackText: View {
     private var title: some View {
         PlayerMarquee(value: value, font: font)
             .foregroundStyle(kind == "albums" ? .white : .white.opacity(0.82))
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-private struct PlayerPlaybackMessage: View {
-    @EnvironmentObject private var music: Music
-
-    var body: some View {
-        if !music.playbackError.isEmpty {
-            PlaybackIssue()
-                .accessibilityIdentifier("playback-error")
-                .modifier(PlayerMessageStyle())
-        } else if music.autoplay && !music.radioError.isEmpty {
-            Label(music.radioError, systemImage: "dot.radiowaves.left.and.right")
-                .accessibilityIdentifier("radio-error")
-                .modifier(PlayerMessageStyle())
-        }
-    }
-}
-
-private struct PlayerMessageStyle: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .font(.footnote)
-            .foregroundStyle(.white.opacity(0.82))
-            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

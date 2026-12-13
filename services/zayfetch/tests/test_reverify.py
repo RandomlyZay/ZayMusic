@@ -1,7 +1,6 @@
 """A stale "rejected" verdict must not outlive a fresh sign-in."""
 
 import pytest
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from zayfetch import downloader, main, session
@@ -25,25 +24,17 @@ def probes(monkeypatch, result=(True, True, "YouTube Music Premium connected")):
     return calls
 
 
-def test_import_guard_reprobes_a_stale_rejection(monkeypatch):
+def test_reprobe_clears_a_stale_rejection(monkeypatch):
     calls = probes(monkeypatch)
-    main._require_youtube()
+    assert main._reverify_youtube()["verified"] is True
     assert calls == [1]
     assert downloader.read_cookies_status()["verified"] is True
-
-
-def test_import_guard_still_refuses_when_probe_fails(monkeypatch):
-    probes(monkeypatch, (False, False, "rejected"))
-    with pytest.raises(HTTPException) as err:
-        main._require_youtube()
-    assert err.value.status_code == 412
 
 
 def test_reprobe_is_throttled(monkeypatch):
     calls = probes(monkeypatch, (False, False, "rejected"))
     for _ in range(3):
-        with pytest.raises(HTTPException):
-            main._require_youtube()
+        assert main._reverify_youtube()["verified"] is False
     assert calls == [1]
 
 

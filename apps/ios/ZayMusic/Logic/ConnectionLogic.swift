@@ -16,7 +16,7 @@ struct ConnectionStatus: Equatable {
     var attention: Bool { level == .unreachable }
 }
 
-/// Playlist access can outlive the server browser session. Its cookie diagnostics stay in Advanced.
+/// The server can maintain either connection independently.
 func hasYouTubeAccess(_ youtube: [String: Any]) -> Bool {
     let oauth = youtube["oauth"] as? [String: Any]
     return oauth?["connected"] as? Bool == true || youtube["verified"] as? Bool == true

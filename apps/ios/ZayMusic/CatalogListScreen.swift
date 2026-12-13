@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Browse lists opened from Search ("All albums", "All artists", "Songs", "Genres"). Each one
-/// shows its saved copy first, refreshes behind it, and says plainly when it has nothing.
+/// shows its saved copy first, refreshes behind it, retries silently in the background
+/// when a read fails, and says plainly when it genuinely has nothing.
 struct CatalogListScreen: View {
     @StateObject private var catalog: Catalog
 
@@ -78,42 +79,24 @@ struct CatalogStatusRows: View {
     var hasContent = false
 
     var body: some View {
-        if catalog.offline {
-            Label("Offline · showing saved library", systemImage: "icloud.slash")
-                .font(.subheadline).foregroundStyle(.orange).listRowSeparator(.hidden)
-        }
-        if let error = catalog.error, hasContent || !catalog.rows.isEmpty {
-            Button { Task { await catalog.refresh() } } label: {
-                Label(error, systemImage: "arrow.clockwise")
-                    .font(.subheadline).foregroundStyle(.orange)
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint("Retries loading this screen")
-            .accessibilityIdentifier("catalog-error")
-            .listRowSeparator(.hidden)
-        }
+        // Failures retry silently in the background: no banner, no button.
+        // Saved rows (or the neutral offline placeholder) stay on screen.
+        EmptyView()
     }
 }
 
 struct CatalogPlaceholder: View {
     @ObservedObject var catalog: Catalog
     var hasContent = false
-    var connectionWarning: String?
 
     var body: some View {
         if catalog.rows.isEmpty {
-            if let error = catalog.error, !hasContent {
+            if catalog.error != nil, !hasContent {
                 ContentUnavailableView {
-                    Label("Could not load", systemImage: "exclamationmark.triangle")
-                        .accessibilityIdentifier("catalog-error")
+                    Label("You're offline", systemImage: "icloud.slash")
+                        .accessibilityIdentifier("catalog-offline")
                 } description: {
-                    Text(connectionWarning ?? error)
-                } actions: {
-                    Button("Retry") { Task { await catalog.refresh() } }
-                    if connectionWarning != nil {
-                        NavigationLink("Connection settings", value: Route.connection)
-                            .accessibilityIdentifier("connection-warning")
-                    }
+                    Text("Saved music will appear here when the connection returns.")
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(uiColor: .systemBackground))

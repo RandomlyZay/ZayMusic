@@ -48,6 +48,7 @@ type Track = tuple[str, str, str, float | None]
 _sources: OrderedDict[Track, tuple[float, str]] = OrderedDict()
 _SOURCE_TTL = 24 * 3600
 _lock = threading.Lock()
+_warm_slots = threading.BoundedSemaphore(WARM_WORKERS)
 _warm_pool = ThreadPoolExecutor(max_workers=WARM_WORKERS, thread_name_prefix="preview-warm")
 _local = threading.local()
 _plugin_lock = threading.Lock()
@@ -171,10 +172,24 @@ def warm(video_ids: list[str]) -> int:
     """Start background extraction for videos not already cached/in flight."""
     started = 0
     for vid in video_ids:
+        # Never let speculative work reserve a track behind a queue. A tap
+        # must be able to extract it immediately when both workers are busy.
+        if not _warm_slots.acquire(blocking=False):
+            break
         fut, owner = _claim(vid)
-        if owner:
-            _warm_pool.submit(_run, vid, fut)
-            started += 1
+        if not owner:
+            _warm_slots.release()
+            continue
+        try:
+            task = _warm_pool.submit(_run, vid, fut)
+        except RuntimeError as exc:
+            _warm_slots.release()
+            with _lock:
+                _inflight.pop(vid, None)
+            fut.set_exception(exc)
+            break
+        task.add_done_callback(lambda _: _warm_slots.release())
+        started += 1
     return started
 
 
@@ -202,7 +217,9 @@ class _NoAudio(Exception):
 
 def _ydl_options(with_cookies: bool) -> dict[str, Any]:
     """In-process equivalent of ``downloader.ytdlp_cmd`` for URL extraction."""
-    youtube = {"player_client": list(downloader.AUDIO_CLIENTS)}
+    # The Music client exposes directly seekable AAC. Avoid fetching
+    # manifests and a second player response on the first play.
+    youtube = {"player_client": ["web_music"], "skip": ["dash", "hls", "translated_subs"]}
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -229,7 +246,7 @@ def _ydl_options(with_cookies: bool) -> dict[str, Any]:
     return opts
 
 
-def _ydl(with_cookies: bool, *, search: bool = False):
+def _ydl(with_cookies: bool, *, search: bool = False, fallback: bool = False):
     """This thread's YoutubeDL, rebuilt whenever the cookies file changes."""
     import yt_dlp
 
@@ -241,11 +258,16 @@ def _ydl(with_cookies: bool, *, search: bool = False):
     key = (with_cookies, cookies, stamp)
     instances = getattr(_local, "instances", None) or {}
     _local.instances = instances
-    current = instances.get((with_cookies, search))
+    current = instances.get((with_cookies, search, fallback))
     if current and current[0] == key:
         return current[1]
     # First initialization registers process-global format providers.
     options = _ydl_options(with_cookies)
+    if search or fallback:
+        clients = list(downloader.AUDIO_CLIENTS)
+        options["extractor_args"]["youtube"] = {
+            "player_client": clients if search else [c for c in clients if c != "web_music"]
+        }
     if search:
         options.update(extract_flat=True, noplaylist=False, socket_timeout=4,
                        retries=0, extractor_retries=0)
@@ -255,7 +277,7 @@ def _ydl(with_cookies: bool, *, search: bool = False):
     # suppressing write-back to the session manager's file.
     _ = ydl.cookiejar
     ydl.params["cookiefile"] = None
-    instances[with_cookies, search] = (key, ydl)
+    instances[with_cookies, search, fallback] = (key, ydl)
     return ydl
 
 
@@ -269,15 +291,16 @@ def search_videos(query: str, limit: int) -> list[dict]:
 def _extract_in_process(video_id: str, *, with_cookies: bool) -> str:
     from yt_dlp.utils import DownloadError as YtdlpDownloadError
 
-    ydl = _ydl(with_cookies)
-    try:
-        info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
-    except YtdlpDownloadError as e:
-        raise _NoAudio(str(e)) from e
-    url = (info or {}).get("url") or ""
-    if not url.startswith("https://"):
-        raise _NoAudio("no direct audio URL")
-    return url
+    for fallback in (False, True):
+        ydl = _ydl(with_cookies, fallback=fallback)
+        try:
+            info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+        except YtdlpDownloadError:
+            continue
+        url = (info or {}).get("url") or ""
+        if url.startswith("https://"):
+            return url
+    raise _NoAudio("no direct audio URL")
 
 
 def _extract_cli(video_id: str, *, with_cookies: bool) -> str | None:

@@ -44,11 +44,8 @@ struct ContentView: View {
             if case .playlists(let id, true) = change { router.playlistDeleted(id) }
         }
         .task(id: scenePhase == .active) {
-            // Server jobs fail without telling the phone, so look on every return and now and then while open.
-            while scenePhase == .active && !Task.isCancelled {
-                await music.checkServerAttention()
-                do { try await Task.sleep(for: .seconds(300)) } catch { break }
-            }
+            guard scenePhase == .active else { return }
+            music.syncLibrary()
         }
     }
 }

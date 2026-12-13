@@ -11,6 +11,8 @@ struct OfflineLibrary {
     }
     let tracks: [Track]
     let labels: [[String: Any]]
+    let labelMembers: [String: Set<String>]
+    let albumIDs: Set<String>
     let savedSongs: SavedSongs
     let listenLater: ListenLaterState
     let removed: Set<String>
@@ -36,7 +38,14 @@ struct OfflineLibrary {
             tracks.append(Track(id: id, song: song, bytes: max(size, estimate),
                                 liked: present(song["starred"])))
         }
-        labels = (response["labels"] as? [[String: Any]] ?? []).map { item in
+        let fullLabels = response["labels"] as? [[String: Any]] ?? []
+        albumIDs = Set((response["albums"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String })
+        labelMembers = Dictionary(fullLabels.compactMap { label -> (String, Set<String>)? in
+            guard let id = label["id"] as? String, let songs = label["songIds"] as? [String],
+                  !isListenSource(label) else { return nil }
+            return (id, Set(songs))
+        }, uniquingKeysWith: { first, _ in first })
+        labels = fullLabels.map { item in
             var summary = item
             summary.removeValue(forKey: "songIds")
             return summary

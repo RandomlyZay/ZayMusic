@@ -12,6 +12,7 @@ struct SongRow: View {
     var selected: Bool?
     var trackNumber: Int?
     var trailingAction: TrailingAction?
+    var featured = false
     let play: () -> Void
 
     private var id: String { song["id"] as? String ?? "unknown" }
@@ -45,7 +46,7 @@ struct SongRow: View {
 
     private var playButton: some View {
         Button(action: play) {
-            SongRowContent(song: song, selected: selected, trackNumber: trackNumber, current: current)
+            SongRowContent(song: song, selected: selected, trackNumber: trackNumber, current: current, featured: featured)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
         }
@@ -76,6 +77,7 @@ private struct SongRowContent: View {
     let selected: Bool?
     let trackNumber: Int?
     let current: Bool
+    let featured: Bool
 
     var body: some View {
         HStack(spacing: 10) {
@@ -92,13 +94,14 @@ private struct SongRowContent: View {
                     .frame(minWidth: 24)
                     .accessibilityLabel("Track \(trackNumber)")
             } else {
-                ArtworkView(item: song, size: 48)
+                ArtworkView(item: song, size: featured ? (typeSize.isAccessibilitySize ? 56 : 84) : 48)
             }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
                     Text(rowTitle(song))
+                        .font(featured ? .title3.bold() : .body)
                         .foregroundStyle(current ? Theme.accent : Color.primary)
-                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                        .lineLimit(featured || typeSize.isAccessibilitySize ? 2 : 1)
                     if current { PlayingIndicator().font(.caption) }
                 }
                 subtitle
@@ -168,6 +171,7 @@ struct CollectionRow: View {
     let kind: String
     let page: String
     var libraryItem = false
+    var featured = false
 
     var body: some View {
         openButton
@@ -178,12 +182,12 @@ struct CollectionRow: View {
     private var openButton: some View {
         Button { router.openCollection(kind, row: item) } label: {
             HStack(spacing: 12) {
-                ArtworkView(item: item, kind: ArtKind(catalogKind: kind), size: libraryItem ? 52 : 48)
+                ArtworkView(item: item, kind: ArtKind(catalogKind: kind), size: featured ? (typeSize.isAccessibilitySize ? 56 : 84) : (libraryItem ? 52 : 48))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(rowTitle(item)).foregroundStyle(.primary)
+                    Text(rowTitle(item)).font(featured ? .title3.bold() : .body).foregroundStyle(.primary)
                     Text(rowSubtitle(item, kind: kind)).font(.subheadline).foregroundStyle(.secondary)
                 }
-                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                .lineLimit(featured || typeSize.isAccessibilitySize ? 2 : 1)
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())

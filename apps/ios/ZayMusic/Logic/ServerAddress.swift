@@ -20,14 +20,3 @@ func configuredServer(_ defaults: UserDefaults = .standard) -> String {
     defaults.removeObject(forKey: "server")
     return defaultServerAddress
 }
-
-/// Only a gateway-advertised browser on the production host may handle sign-in.
-func managedBrowserURL(_ config: [String: Any]) -> URL? {
-    guard let text = config["remoteBrowserUrl"] as? String,
-          let valid = validatedServerAddress(text),
-          let url = URL(string: valid),
-          url.scheme?.lowercased() == "https",
-          url.host?.lowercased() == URL(string: defaultServerAddress)?.host,
-          url.port == 8446 else { return nil }
-    return url
-}

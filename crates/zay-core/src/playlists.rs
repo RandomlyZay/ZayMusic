@@ -112,35 +112,11 @@ impl NativeCore {
                 if id.is_empty() {
                     return Err(err("Choose a playlist"));
                 }
-                let result = if cfg!(target_os = "ios") {
+                if cfg!(target_os = "ios") {
                     self.detach(json!({"op":"delete","id":id}))?
                 } else {
                     post("deletePlaylist", json!({"id":id}))?
-                };
-                if let Ok(text) = self.api(
-                    "fetch".into(),
-                    "youtube/imports".into(),
-                    "GET".into(),
-                    "{}".into(),
-                ) {
-                    if let Ok(imports) = serde_json::from_str::<Value>(&text) {
-                        for item in catalog::list(&imports["imports"]) {
-                            if item["playlistId"] == id {
-                                if let Some(key) = item["id"].as_str() {
-                                    let key = url::form_urlencoded::byte_serialize(key.as_bytes())
-                                        .collect::<String>();
-                                    let _ = self.api(
-                                        "fetch".into(),
-                                        format!("youtube/imports/{key}"),
-                                        "DELETE".into(),
-                                        "{}".into(),
-                                    );
-                                }
-                            }
-                        }
-                    }
                 }
-                result
             }
             "add" | "addMissing" => {
                 if id.is_empty() {

@@ -21,7 +21,6 @@ enum CatalogChange {
     @Published private(set) var loading = false
     @Published private(set) var loaded = false
     @Published private(set) var error: String?
-    @Published private(set) var accessDenied = false
     @Published private(set) var offline = false
     @Published private(set) var hasCollectionCopy = false
     @Published private(set) var savingPlaylist = false
@@ -38,6 +37,8 @@ enum CatalogChange {
     private var searchDelay: Task<Void, Never>?
     private var submittedTerm: String?
     private var playlistWrite: Task<Void, Never>?
+    private var readRetryTask: Task<Void, Never>?
+    private var readRetryAttempt = 0
     private static var seededFixturePages: Set<String> = []
 
     init(page: String) {
@@ -54,11 +55,10 @@ enum CatalogChange {
     }
 
     static let searchPages: Set<String> = ["Omnibar", "Search", "New music"]
-    static let managementPages: Set<String> = ["Jobs", "Imports", "YouTube Playlists"]
 
     /// Pages with a saved copy show it at once and refresh behind it. Local and live pages don't need one.
     static func showsSavedCopy(_ page: String) -> Bool {
-        !searchPages.contains(page) && !managementPages.contains(page) && !["Queue", "Downloads"].contains(page)
+        !searchPages.contains(page) && !["Queue", "Downloads"].contains(page)
     }
 
     var playable: [[String: Any]] { kind == "songs" ? playableRows(rows) : [] }
@@ -94,6 +94,7 @@ enum CatalogChange {
         self.page = page
         self.query = query
         searchDelay?.cancel()
+        cancelReadRetry()
         rows = []
         sections = []
         extra = [:]
@@ -106,6 +107,7 @@ enum CatalogChange {
         guard Self.searchPages.contains(page) else { return }
         generation += 1
         searchDelay?.cancel()
+        cancelReadRetry()
         submittedTerm = nil
         query = ""
         loading = false
@@ -163,7 +165,33 @@ enum CatalogChange {
 
     func refresh() async {
         guard !loading, !savingPlaylist else { return }
+        // A pull-to-refresh is an explicit retry, so it restarts the bound.
+        cancelReadRetry()
         await read()
+    }
+
+    private func cancelReadRetry() {
+        readRetryTask?.cancel()
+        readRetryTask = nil
+        readRetryAttempt = 0
+    }
+
+    /// Silent bounded retry of a failed read; saved rows stay on screen behind it.
+    /// The timer captures its generation, so a newer query, refresh or playlist
+    /// write (each bumps `generation`) can never be followed by a stale retry.
+    private func scheduleReadRetry(request: Int) {
+        guard !deleted, generation == request,
+              let delay = ReadRetryPolicy.delay(afterAttempt: readRetryAttempt + 1) else { return }
+        readRetryAttempt += 1
+        readRetryTask?.cancel()
+        readRetryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self,
+                  ReadRetryPolicy.isCurrent(request: request, generation: self.generation,
+                                            cancelled: Task.isCancelled),
+                  !self.deleted else { return }
+            await self.read()
+        }
     }
 
     private func read() async {
@@ -175,7 +203,6 @@ enum CatalogChange {
         let query = self.query
         let emptySearch = Self.searchPages.contains(page) && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         loading = true
-        accessDenied = false
         if rows.isEmpty { error = nil }
         defer {
             if generation == request {
@@ -187,7 +214,7 @@ enum CatalogChange {
                 }
             }
         }
-        guard let music else { error = "Cannot open local catalog."; return }
+        guard let music else { error = "Cannot open local catalog."; scheduleReadRetry(request: request); return }
         do {
             if page == "New music" && emptySearch {
                 apply(["title": page])
@@ -224,9 +251,10 @@ enum CatalogChange {
                 apply(["title": page, "rows": songs, "extra": extras], keepRecentContexts: recentRequest != contextsGeneration)
                 return
             }
-            guard let core = music.core else { error = "Cannot open local catalog."; return }
+            guard let core = music.core else { error = "Cannot open local catalog."; scheduleReadRetry(request: request); return }
             if page == "Omnibar" && !emptySearch && !isYouTubeLink(query) {
                 await search(core: core, query: query, request: request)
+                if generation == request, error != nil { scheduleReadRetry(request: request) }
                 return
             }
             let needsFixture = music.fixture && (page == "Downloads" || page == "Queue")
@@ -247,14 +275,11 @@ enum CatalogChange {
             }.value
             guard generation == request else { return }
             apply(value, keepRecentContexts: recentRequest != contextsGeneration)
-            if kind == "jobs" { music.refreshAttention() }
         } catch {
             guard generation == request else { return }
-            if case CoreError.Failure(let message) = error {
-                accessDenied = youtubeAccessDenied(page: page, message: message)
-            }
             // Recent listening is optional on an empty search.
             self.error = emptySearch ? nil : (collection == nil ? "Could not load \(title.lowercased()). Check your connection." : "Could not open this collection. Check your connection.")
+            if !emptySearch { scheduleReadRetry(request: request) }
         }
     }
 
@@ -289,6 +314,7 @@ enum CatalogChange {
         sections = extras["sections"] as? [[String: Any]] ?? []
         if !collectionKind.isEmpty { hasCollectionCopy = true }
         error = nil
+        cancelReadRetry()
     }
 
     func movePlaylistTrack(from: Int, destination: Int) {
@@ -311,7 +337,7 @@ enum CatalogChange {
             let core = music.core
             let removed = result["removedIds"] as? [String] ?? []
             if !removed.isEmpty { music.savedSongs.remove(removed) }
-            let message = removed.contains(songId) ? "Moved to Recently Deleted for 30 days" : "Removed from \(self.title)"
+            let message = removed.contains(songId) ? "Removed from your library" : "Removed from \(self.title)"
             music.toasts.show(message, style: .success) {
                 Task {
                     await self.playlistWrite?.value
@@ -343,6 +369,7 @@ enum CatalogChange {
         let envelope = encodeJSON(command.merging(["id": id]) { _, id in id })
         // An in-flight catalog response can predate this write. Read again once it finishes.
         generation += 1
+        cancelReadRetry()
         loading = false
         loaded = true
         refreshAfterLoad = false
@@ -373,6 +400,7 @@ enum CatalogChange {
         if case .playlists(let id, true) = change, collection?.kind == "playlists", collection?.id == id {
             deleted = true
             generation += 1
+            cancelReadRetry()
             return
         }
         if case .recentContexts = change, page == "Home" {
@@ -416,11 +444,10 @@ enum CatalogChange {
     private func concerns(_ change: CatalogChange) -> Bool {
         switch change {
         case .playlists(let id, _):
-            return ["Home", "Playlists", "Library", "Recent Collections", "Imports"].contains(page)
+            return ["Home", "Playlists", "Library", "Recent Collections"].contains(page)
                 || (collection?.kind == "playlists" && collection?.id == id)
                 || rows.contains { catalogRowKind($0, fallback: kind) == "playlists" && $0["id"] as? String == id }
         case .library(let id, let itemKind, _):
-            if Self.managementPages.contains(page) { return false }
             if id.isEmpty && itemKind == "songs" {
                 return collection != nil || ["Library", "Home", "Liked Songs", "Albums", "Playlists"].contains(page)
             }
@@ -429,7 +456,7 @@ enum CatalogChange {
             return page == "Library" || (collection?.kind == itemKind && collection?.id == id)
                 || rows.contains { catalogRowKind($0, fallback: kind) == itemKind && $0["id"] as? String == id }
         case .tags:
-            return !Self.managementPages.contains(page)
+            return true
         case .downloads:
             return page == "Downloads"
         case .queue:
@@ -437,7 +464,7 @@ enum CatalogChange {
         case .recentContexts:
             return page == "Recent Collections" || (page == "Library" && decodeJSON(query)["sort"] as? String == "recent")
         case .management:
-            return Self.managementPages.contains(page)
+            return false
         }
     }
 }

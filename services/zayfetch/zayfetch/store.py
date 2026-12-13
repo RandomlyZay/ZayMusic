@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import unicodedata
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +32,9 @@ CREATE TABLE IF NOT EXISTS jobs (
   started_at TEXT,
   finished_at TEXT,
   result_json TEXT,
-  heartbeat_at TEXT
+  heartbeat_at TEXT,
+  attempt_count INTEGER NOT NULL DEFAULT 0,
+  retry_available_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_jobs_requested ON jobs(requested_at DESC);
@@ -92,6 +94,25 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# Bounded automatic retries for *new* download failures: the initial try
+# plus MAX_ATTEMPTS - 1 retries, each waiting longer than the last. The
+# count and due time live on the job row, so a scheduled retry survives a
+# restart; a manual retry (retry_job) resets both. Cancelled jobs are
+# never scheduled, and rows that were already failed before the retry
+# columns existed carry retry_available_at=NULL and stay failed forever
+# unless the user retries them by hand.
+MAX_ATTEMPTS = 4
+RETRY_BASE_SECONDS = 30
+RETRY_MAX_SECONDS = 1800
+
+
+def retry_delay(attempts: int) -> float:
+    """Backoff after `attempts` failed tries: 30s, 2m, 8m, ... capped."""
+    if attempts < 1:
+        return float(RETRY_BASE_SECONDS)
+    return float(min(RETRY_MAX_SECONDS, RETRY_BASE_SECONDS * 4 ** (attempts - 1)))
+
+
 def _data_dir() -> Path:
     return Path(os.environ.get("DATA_DIR", "/data"))
 
@@ -117,6 +138,15 @@ def get_conn() -> sqlite3.Connection:
                 metadata = json.loads(row["overrides_json"] or row["result_json"] or "{}")
                 _CONN.execute("UPDATE jobs SET identity_key=? WHERE id=?",
                               (song_identity(metadata.get("title"), metadata.get("artist")), row["id"]))
+        # Automatic-retry columns. Pre-existing rows keep the defaults
+        # (attempt_count=0, retry_available_at=NULL), which is exactly what
+        # keeps legacy failures from ever being resurrected: only a failure
+        # scheduled through schedule_retry() carries a retry time.
+        if "attempt_count" not in columns:
+            _CONN.execute("ALTER TABLE jobs ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0")
+        if "retry_available_at" not in columns:
+            _CONN.execute("ALTER TABLE jobs ADD COLUMN retry_available_at TEXT")
+        _CONN.execute("CREATE INDEX IF NOT EXISTS idx_jobs_retry ON jobs(status, retry_available_at)")
         _CONN.execute("CREATE INDEX IF NOT EXISTS idx_jobs_video ON jobs(videoId, status)")
         _CONN.execute("CREATE INDEX IF NOT EXISTS idx_jobs_identity ON jobs(identity_key, status)")
         _CONN.commit()
@@ -163,15 +193,28 @@ def song_identity(title: str | None, artist: str | None) -> str | None:
 def _find_reusable_job(conn: sqlite3.Connection, video_id: str, overrides: Overrides | None,
                        *, exclude_id: str = "", completed_only: bool = False) -> FetchJob | None:
     identity = song_identity(overrides.title, overrides.artist) if overrides else None
-    statuses = "('done')" if completed_only else "('queued', 'running', 'done')"
+    if completed_only:
+        condition = "status IN ('done')"
+    else:
+        # A failed job with a scheduled retry is still the live attempt for
+        # this recording: reusing it (instead of inserting a second row)
+        # is what stops a re-save during the backoff from duplicating the
+        # download, and keeps its playlist targets attached. Terminal
+        # failures (retry_available_at IS NULL) are not reusable.
+        condition = ("(status IN ('queued', 'running', 'done') "
+                     "OR (status = 'failed' AND retry_available_at IS NOT NULL))")
     rows = conn.execute(
-        f"SELECT * FROM jobs WHERE (videoId=? OR identity_key=?) AND id!=? AND status IN {statuses} "
-        "ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, requested_at DESC",
+        f"SELECT * FROM jobs WHERE (videoId=? OR identity_key=?) AND id!=? AND {condition} "
+        "ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 "
+        "WHEN 'failed' THEN 2 ELSE 3 END, requested_at DESC",
         (video_id, identity, exclude_id),
     ).fetchall()
     for row in rows:
         job = _row_to_job(row)
         if job.status in ("queued", "running"):
+            return job
+        if job.status == "failed" and "retry_available_at" in row.keys() \
+                and row["retry_available_at"] is not None:
             return job
         if job.result and job.result.path:
             root = Path(os.environ.get("MUSIC_DIR", "/music")).resolve()
@@ -289,7 +332,8 @@ def find_active_job(video_id: str) -> FetchJob | None:
     with _LOCK:
         conn = get_conn()
         row = conn.execute(
-            "SELECT * FROM jobs WHERE videoId = ? AND status IN ('queued', 'running') "
+            "SELECT * FROM jobs WHERE videoId = ? AND (status IN ('queued', 'running') "
+            "OR (status = 'failed' AND retry_available_at IS NOT NULL)) "
             "ORDER BY requested_at DESC LIMIT 1",
             (video_id,),
         ).fetchone()
@@ -301,19 +345,99 @@ def resume_interrupted_jobs() -> int:
     with _LOCK, get_conn() as conn:
         return conn.execute(
             "UPDATE jobs SET status='queued', stage='queued', progress=0, error=NULL, "
-            "started_at=NULL, finished_at=NULL, heartbeat_at=NULL WHERE status='running'"
+            "started_at=NULL, finished_at=NULL, heartbeat_at=NULL, retry_available_at=NULL "
+            "WHERE status='running'"
         ).rowcount
+
+
+def schedule_retry(job_id: str, error: str, *, now: datetime | None = None) -> FetchJob | None:
+    """Record one failed attempt; schedule the next one or finish for good.
+
+    Only an in-progress job (queued/running) can be scheduled, so a
+    cancelled, done, already-failed or legacy job is returned untouched
+    and can never be resurrected here. The same row keeps its id, so
+    pending playlist targets stay attached across every retry.
+    """
+    with _LOCK:
+        conn = get_conn()
+        row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if row is None:
+            return None
+        if row["status"] not in ("queued", "running") or error == "cancelled":
+            return _row_to_job(row)
+        attempts = int(row["attempt_count"] or 0) + 1
+        moment = now or datetime.now(timezone.utc)
+        if attempts >= MAX_ATTEMPTS:
+            retry_at, stage = None, "failed"
+        else:
+            retry_at = (moment + timedelta(seconds=retry_delay(attempts))).isoformat()
+            stage = "retry_wait"
+        conn.execute(
+            "UPDATE jobs SET status='failed', error=?, stage=?, attempt_count=?, "
+            "retry_available_at=?, finished_at=? WHERE id=? AND status IN ('queued', 'running')",
+            (error, stage, attempts, retry_at, moment.isoformat(), job_id),
+        )
+        conn.commit()
+    return get_job(job_id)
+
+
+def _promote_due_retries(conn: sqlite3.Connection, now: str) -> int:
+    """Requeue failed jobs whose backoff has elapsed. Caller holds _LOCK.
+
+    A due retry is dropped (schedule cleared, targets handed over) when
+    another queued/running/finished job already covers the recording, so
+    promotion can never start a duplicate download.
+    """
+    rows = conn.execute(
+        "SELECT * FROM jobs WHERE status='failed' AND retry_available_at IS NOT NULL "
+        "AND retry_available_at <= ? ORDER BY retry_available_at ASC, requested_at ASC",
+        (now,),
+    ).fetchall()
+    promoted = 0
+    for row in rows:
+        reusable = _find_reusable_job(
+            conn, row["videoId"], _row_to_job(row).overrides, exclude_id=row["id"])
+        if reusable:
+            conn.execute(
+                "INSERT OR IGNORE INTO job_playlist_targets (job_id, playlist_id, created_at) "
+                "SELECT ?, playlist_id, created_at FROM job_playlist_targets WHERE job_id=?",
+                (reusable.id, row["id"]),
+            )
+            conn.execute("DELETE FROM job_playlist_targets WHERE job_id=?", (row["id"],))
+            conn.execute(
+                "UPDATE jobs SET retry_available_at=NULL WHERE id=? AND status='failed'",
+                (row["id"],),
+            )
+            continue
+        promoted += conn.execute(
+            "UPDATE jobs SET status='queued', stage='queued', progress=0, error=NULL, "
+            "started_at=NULL, finished_at=NULL, heartbeat_at=NULL, retry_available_at=NULL "
+            "WHERE id=? AND status='failed' AND retry_available_at IS NOT NULL "
+            "AND retry_available_at <= ?",
+            (row["id"], now),
+        ).rowcount
+    return promoted
+
+
+def promote_due_retries(*, now: datetime | None = None) -> int:
+    """Public wrapper (startup/tests); next_queued promotes inline too."""
+    moment = (now or datetime.now(timezone.utc)).isoformat()
+    with _LOCK, get_conn() as conn:
+        return _promote_due_retries(conn, moment)
 
 
 def next_queued() -> FetchJob | None:
     """Atomically claim one recording, preferring explicit label saves to bulk imports."""
     now = _now()
     with _LOCK, get_conn() as conn:
+        _promote_due_retries(conn, now)
         row = conn.execute("""
-            UPDATE jobs SET status='running', started_at=?, heartbeat_at=?
+            UPDATE jobs SET status='running', started_at=?, heartbeat_at=?, retry_available_at=NULL
             WHERE id=(
                 SELECT q.id FROM jobs q
-                WHERE q.status='queued' AND NOT EXISTS (
+                WHERE q.status='queued'
+                AND (q.retry_available_at IS NULL OR q.retry_available_at <= ?)
+                AND NOT EXISTS (
                     SELECT 1 FROM jobs r WHERE r.status='running'
                     AND (r.videoId=q.videoId OR r.identity_key=q.identity_key)
                 )
@@ -322,7 +446,7 @@ def next_queued() -> FetchJob | None:
                 LIMIT 1
             )
             RETURNING *
-        """, (now, now)).fetchone()
+        """, (now, now, now)).fetchone()
     return _row_to_job(row) if row else None
 
 
@@ -341,6 +465,10 @@ def update_job(
     if status is not None:
         sets.append("status = ?")
         vals.append(status)
+        # Any explicit transition is terminal/manual: never leave a stale
+        # retry schedule behind for it to resurrect from. Scheduled
+        # retries bypass update_job (see schedule_retry).
+        sets.append("retry_available_at = NULL")
         if status in ("done", "failed", "cancelled"):
             sets.append("finished_at = ?")
             vals.append(_now())
@@ -383,7 +511,8 @@ def retry_job(job_id: str) -> FetchJob | None:
             return reusable
         conn.execute(
             "UPDATE jobs SET status='queued', progress=0, stage='queued', error=NULL, "
-            "started_at=NULL, finished_at=NULL, heartbeat_at=NULL WHERE id=?",
+            "started_at=NULL, finished_at=NULL, heartbeat_at=NULL, "
+            "attempt_count=0, retry_available_at=NULL WHERE id=?",
             (job_id,),
         )
         conn.commit()
@@ -394,8 +523,16 @@ def cancel_job(job_id: str) -> FetchJob | None:
     job = get_job(job_id)
     if not job:
         return None
-    if job.status in ("queued", "running"):
-        update_job(job_id, status="cancelled", error="cancelled by user")
+    # A retry-pending job reads as "failed": cancelling it must also clear
+    # its schedule (update_job does), or the retry would resurrect it.
+    retry_pending = False
+    if job.status == "failed":
+        with _LOCK:
+            row = get_conn().execute(
+                "SELECT retry_available_at FROM jobs WHERE id=?", (job_id,)).fetchone()
+            retry_pending = bool(row and row["retry_available_at"] is not None)
+    if job.status in ("queued", "running") or retry_pending:
+        update_job(job_id, status="cancelled", error="cancelled by user", stage="cancelled")
     return get_job(job_id)
 
 
@@ -412,7 +549,8 @@ def requeue_stale_heartbeats(max_age_sec: int = 60) -> int:
     with _LOCK:
         conn = get_conn()
         cur = conn.execute(
-            "UPDATE jobs SET status='failed', error='heartbeat timeout', finished_at=? "
+            "UPDATE jobs SET status='failed', error='heartbeat timeout', finished_at=?, "
+            "retry_available_at=NULL "
             "WHERE status='running' AND (heartbeat_at IS NULL OR "
             "julianday('now') - julianday(heartbeat_at) > ?)",
             (_now(), max_age_sec / 86400.0),

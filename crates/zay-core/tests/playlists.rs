@@ -196,27 +196,15 @@ fn adding_previews_queues_acquisition_into_the_selected_playlist() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 #[test]
-fn deleting_a_playlist_also_forgets_a_linked_import() {
-    let (core, dir, server) = fixture(vec![
-        Call {
-            method: "POST",
-            path: "/rest/deletePlaylist",
-            body: json!({"id":["pl"]}),
-            response: json!({}),
-        },
-        Call {
-            method: "GET",
-            path: "/api/fetch/youtube/imports",
-            body: json!({}),
-            response: json!({"imports":[{"id":"link","playlistId":"pl"}]}),
-        },
-        Call {
-            method: "DELETE",
-            path: "/api/fetch/youtube/imports/link",
-            body: json!({}),
-            response: json!({"ok":true}),
-        },
-    ]);
+fn deleting_a_playlist_makes_no_import_cleanup_requests() {
+    // Only the delete itself is queued: any import lookup/delete the old
+    // cleanup made would have no fixture exchange to answer it.
+    let (core, dir, server) = fixture(vec![Call {
+        method: "POST",
+        path: "/rest/deletePlaylist",
+        body: json!({"id":["pl"]}),
+        response: json!({}),
+    }]);
     core.playlist_command(json!({"op":"delete","id":"pl"}).to_string())
         .unwrap();
     server.join().unwrap();

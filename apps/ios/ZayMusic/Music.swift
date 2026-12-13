@@ -3,6 +3,7 @@ import UIKit
 import Combine
 import AVFoundation
 import MediaPlayer
+import os
 
 /// MediaPlayer requests artwork off the main thread, so the handler must not be main-actor isolated.
 func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
@@ -17,9 +18,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     @Published var currentSong: [String: Any] = [:]
     @Published var shuffleOn = false
     @Published var repeatMode = "off"
-    @Published var playbackError = ""
     @Published var radioError = ""
-    @Published var attentionCount = 0
     /// The Settings connection row's one line. Read on appear and on pull to refresh, never polled.
     @Published var serverStatus = ConnectionStatus()
     /// The collection the queue was started from; empty for search results and shelves.
@@ -28,7 +27,6 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     let librarySync = LibrarySync()
     @Published var savedSongs = SavedSongs()
     @Published var listenLater = ListenLaterState()
-    @Published var failedSelection: [String: Any]?
     let changes = PassthroughSubject<CatalogChange, Never>()
     let toasts: Toasts
     let downloadStates = DownloadStates()
@@ -49,7 +47,11 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     var observer: NSObjectProtocol?
     var managedItems: Set<ObjectIdentifier> = []
     private var activeItemID: ObjectIdentifier?
-    private var retryOnline = false
+    /// Silent, bounded retry-then-skip bookkeeping for unavailable songs.
+    var recovery = PlaybackRecovery()
+    private let playbackLog = Logger(subsystem: "ZayMusic", category: "playback")
+    private var primeTask: Task<Void, Never>?
+    private var primedItemID: ObjectIdentifier?
     private var bufferingItem: ObjectIdentifier?
     private var bufferTimeout: Task<Void, Never>?
     var itemObservers: [ObjectIdentifier: NSKeyValueObservation] = [:]
@@ -78,7 +80,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         observePlaybackClock()
         if let core { Task { await resetSavedVolume(for: core) } }
         // The session is activated when playback starts, so opening the app never stops other audio.
-        do { try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default) } catch { self.playbackError = "Audio session unavailable" }
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         configureRemoteCommands()
         observeAudioSession()
         observer = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] notification in
@@ -90,6 +92,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         })
         observeCore()
         librarySync.attach(to: self)
+        if !fixture { PlaylistLabelOutboxRunner.shared.attach(music: self) }
         downloadsChanged()
     }
     private func observePlaybackClock() {
@@ -120,6 +123,11 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
                     self.itemFailed(item, error: URLError(.timedOut))
                 }
             }
+        }
+        // First audible playback wins: upcoming items are primed only once the
+        // current item is actually playing (or by the deferred fallback below).
+        if player.timeControlStatus == .playing, let item = player.currentItem {
+            primeUpcomingNow(item)
         }
         nowPlaying()
     }
@@ -281,24 +289,19 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     /// A search hit starts its own radio seed and leaves the listener's explicit queue intact.
     func playSearchResult(_ song: [String: Any]) {
         guard let core else { reportPlaybackFailure("Couldn’t open your music."); return }
+        recovery.beginExplicitPlayback()
         do {
             applyModes(decodeJSON(try core.playSearch(songJson: encodeJSON(song))))
             rebuild()
         } catch {
             if playing { pause() }
-            failedSelection = song
-            playbackError = "Couldn’t start this song."
         }
-    }
-
-    func retryPlayback() {
-        if let song = failedSelection { playSearchResult(song) }
-        else { rebuild(forceRemote: retryOnline) }
     }
 
     /// A row supplies its own section and collection so the queue never depends on the visible tab.
     func playRows(_ rows: [[String: Any]], sections: [Range<Int>], at index: Int, context: [String: Any]) {
         guard let selection = playbackContext(rows, sections: sections, selected: index), let core else { return }
+        recovery.beginExplicitPlayback()
         do {
             applyModes(decodeJSON(try core.playRows(songsJson: encodeJSON(selection.songs),
                                                   index: UInt32(selection.index), contextJson: encodeJSON(context))))
@@ -310,6 +313,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     func jumpToQueueRow(_ row: [String: Any]) {
         guard let lane = row["queueLane"] as? String, let index = row["queueIndex"] as? Int else { return }
         guard !command(["op": lane == "priority" ? "jumpSecondary" : "jump", "index": index]).isEmpty else { return }
+        recovery.beginExplicitPlayback()
         rebuild()
     }
 
@@ -321,6 +325,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         let songsJson = encodeJSON(songs)
         let contextJson = encodeJSON(context)
         wantsPlayback = true
+        recovery.beginExplicitPlayback()
         Task {
             do {
                 let snapshot = decodeJSON(try await Task.detached { try core.playCollection(songsJson: songsJson, contextJson: contextJson) }.value)
@@ -336,7 +341,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         guard let core else { return }
         let contextJson = encodeJSON(item)
         wantsPlayback = true
-        playbackError = ""
+        recovery.beginExplicitPlayback()
         Task {
             do {
                 let snapshot = decodeJSON(try await Task.detached { try core.playContext(contextJson: contextJson) }.value)
@@ -391,20 +396,47 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     }
 
     func topUpUpcoming() {
-        guard let core, player.currentItem != nil else { return }
+        guard let core, let current = player.currentItem else { return }
+        let started = ProcessInfo.processInfo.systemUptime
         let snapshot = decodeJSON((try? core.queueCommand(command: "{}")) ?? "{}")
         let existing = max(0, player.items().count - 1)
         for next in (snapshot["upcoming"] as? [[String: Any]] ?? []).prefix(2).dropFirst(existing) {
             guard let url = try? playbackURL(core, next) else { break }
             player.insert(makeItem(url), after: player.items().last)
         }
+        primedItemID = ObjectIdentifier(current)
+        let ms = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+        playbackLog.debug("prime upcoming \(ms)ms")
         Task.detached { try? core.warmUpcoming() }
+    }
+
+    /// Queue preparation must never delay the first audible note, especially for
+    /// streamed songs whose upcoming URLs cost core/network work. Priming waits
+    /// until the current item is playing, with this timer only as a fallback if
+    /// the playing transition is missed.
+    private func scheduleUpcomingPriming(_ item: AVPlayerItem) {
+        guard primedItemID != ObjectIdentifier(item), primeTask == nil else { return }
+        primeTask = Task { [weak self, weak item] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let self, let item, !Task.isCancelled else { return }
+            self.primeTask = nil
+            self.primeUpcomingNow(item)
+        }
+    }
+
+    private func primeUpcomingNow(_ item: AVPlayerItem) {
+        guard player.currentItem === item, primedItemID != ObjectIdentifier(item) else { return }
+        primeTask?.cancel()
+        primeTask = nil
+        topUpUpcoming()
+        requestRadio()
     }
     func shuffle(_ density: String, songs: [[String: Any]], context: [String: Any]) {
         guard let core, !songs.isEmpty else { return }
         let source = encodeJSON(songs)
         let contextJson = context.isEmpty ? nil : encodeJSON(context)
         wantsPlayback = true
+        recovery.beginExplicitPlayback()
         Task {
             do {
                 let result = decodeJSON(try await Task.detached { try core.startShuffleIn(songsJson: source, density: density, contextJson: contextJson) }.value)
@@ -426,6 +458,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             guard let url = try? playbackURL(core, next) else { break }
             player.insert(makeItem(url), after: player.items().last)
         }
+        primedItemID = ObjectIdentifier(currentItem)
         Task.detached { try? core.warmUpcoming() }
     }
     /// Every queued AVPlayerItem is tracked so stale end and failure events are ignored.
@@ -460,7 +493,9 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         return url.lastPathComponent == "original.mp4" && url.path.contains("/api/fetch/audio/")
     }
     /// A failed item never leaves the UI claiming to play. Broken preloads are dropped and
-    /// rebuilt when the queue reaches them.
+    /// rebuilt when the queue reaches them. A failed current song is retried once
+    /// automatically, then skipped; recovery stops silently after a bounded run
+    /// of skips, so stale callbacks and repeat generation cannot loop forever.
     func itemFailed(_ item: AVPlayerItem?, error: Error?) {
         guard let item, managedItems.contains(ObjectIdentifier(item)) else { return }
         // AVQueuePlayer may have advanced past a failed current item by the time
@@ -479,10 +514,10 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         }
         let failedURL = (item.asset as? AVURLAsset)?.url
         let local = failedURL?.isFileURL ?? false
+        var fallback: URL?
         if wantsPlayback, let core, let failedURL, needsPhoneMP4(currentSong),
            isLibraryStream(item) || (local && failedURL.pathExtension == "mp4") {
             let json = encodeJSON(currentSong)
-            var fallback: URL?
             if !local, let text = try? core.mediaUrl(songJson: json, download: false),
                let saved = URL(string: text), saved.isFileURL, saved.pathExtension == "m4a" {
                 fallback = saved
@@ -490,29 +525,62 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
                       let text = try? core.mediaUrl(songJson: json, download: true), let remote = URL(string: text) {
                 fallback = phoneAudioURL(remote, supportsOpus: false)
             }
-            if let fallback, fallback != failedURL {
-                if player.currentItem === item, elapsed > 0 { savePosition() }
-                rebuild(fallback: fallback)
-                return
-            }
+            if fallback == failedURL { fallback = nil }
         }
-        let preview = (currentSong["id"] as? String)?.hasPrefix("yt:") == true
+        handleUnavailablePlayback(songID: currentSong["id"] as? String, fallback: fallback)
+    }
+
+    /// Routes one unavailable song through the bounded recovery: retry it once
+    /// (with the alternate source when there is one), skip to the next queue
+    /// song, or stop silently. Paused playback just drops the dead item; pressing
+    /// Play starts a fresh recovery episode.
+    private func handleUnavailablePlayback(songID: String?, fallback: URL?) {
+        guard wantsPlayback, let songID, !songID.isEmpty else { stopAfterFailure(); return }
+        switch recovery.failure(songID: songID, currentSongID: currentSong["id"] as? String ?? "") {
+        case .ignoreStale:
+            return
+        case .retrySameSong:
+            if elapsed > 0 { savePosition() }
+            rebuild(start: true, forceRemote: true, fallback: fallback)
+        case .skipToNext:
+            skipAfterFailure()
+        case .stop:
+            stopAfterFailure()
+        }
+    }
+
+    private func skipAfterFailure() {
+        let wanted = wantsPlayback
+        guard command(["op": "next"])["continue"] as? Bool == true else {
+            stopAfterFailure()
+            // Radio may extend an exhausted queue, but only while the bounded
+            // skip run has not already stopped recovery.
+            if wanted, autoplay, recovery.consecutiveSkips < PlaybackRecovery.maxConsecutiveSkips {
+                wantsPlayback = true
+                resumeAfterRadio = true
+                requestRadio()
+            }
+            return
+        }
+        rebuild(start: wanted)
+    }
+
+    /// Silent end to a failed episode: the current song stays on screen, paused,
+    /// with the core queue untouched beyond any skips already taken.
+    private func stopAfterFailure() {
+        primeTask?.cancel(); primeTask = nil; primedItemID = nil
+        bufferTimeout?.cancel(); bufferTimeout = nil; bufferingItem = nil
         player.pause()
         playing = false; wantsPlayback = false; resumeAfterRadio = false
-        retryOnline = local
-        failedSelection = nil
         forgetItems()
         player.removeAllItems()
-        playbackError = playbackFailureMessage(error, preview: preview, local: local)
-        UIAccessibility.post(notification: .announcement, argument: playbackError)
         updatePlaybackStatus()
     }
     func rebuild(start: Bool = true, forceRemote: Bool = false, fallback: URL? = nil) {
-        failedSelection = nil
-        retryOnline = false
+        primeTask?.cancel(); primeTask = nil; primedItemID = nil
+        bufferTimeout?.cancel(); bufferTimeout = nil; bufferingItem = nil
         wantsPlayback = start
         resumeAfterRadio = false
-        playbackError = ""
         player.pause(); forgetItems(); player.removeAllItems()
         guard let core else {
             playing = false
@@ -521,6 +589,9 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             updatePlaybackStatus()
             return
         }
+        // Measure everything up to the play request: for streamed (not
+        // downloaded) songs this is the work that delays the first audible note.
+        let started = ProcessInfo.processInfo.systemUptime
         let snapshot = command([:])
         guard let song = snapshot["current"] as? [String: Any] else { playing = false; wantsPlayback = false; setCurrent(nil); updatePlaybackStatus(); return }
         do {
@@ -535,20 +606,16 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
                 pendingResume = (ObjectIdentifier(item), resumeAt)
                 player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600))
             }
-            // Prime the actual next queue item so AVFoundation can transition while suspended.
-            let upcoming = snapshot["upcoming"] as? [[String: Any]] ?? []
-            for next in upcoming.prefix(2) {
-                guard let nextURL = try? playbackURL(core, next) else { break }
-                player.insert(makeItem(nextURL), after: player.items().last)
-            }
             applyGain(snapshot)
-            Task.detached { try? core.warmUpcoming() }
+            // Play first. Upcoming items are primed afterwards (see
+            // scheduleUpcomingPriming), so their URL preparation and warming
+            // cannot compete with this song's first audio.
             if start { resume() } else { playing = false; updatePlaybackStatus() }
+            let ms = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+            playbackLog.debug("rebuild play requested after \(ms)ms \(url.isFileURL ? "local" : "stream")")
         } catch {
-            playing = false; wantsPlayback = false
             if player.currentItem == nil { setCurrent(song) }
-            playbackError = (song["id"] as? String)?.hasPrefix("yt:") == true ? "Couldn’t play this version." : "This song can't be played right now. Check the connection and retry."
-            updatePlaybackStatus()
+            handleUnavailablePlayback(songID: song["id"] as? String, fallback: nil)
         }
     }
     func didFinish(_ item: AVPlayerItem?) {
@@ -557,6 +624,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         let completedDuration = item.duration.seconds
         let end = completedDuration.isFinite && completedDuration > 0 ? completedDuration : (currentSong["duration"] as? Double ?? 0)
         reportProgress(position: end, duration: end, finished: true)
+        recovery.noteSongCompleted()
         let advanced = command(["op": "next"])
         if advanced["continue"] as? Bool != true {
             playing = false; resumeAfterRadio = wantsPlayback; updatePlaybackStatus(); requestRadio(); return
@@ -572,15 +640,21 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         requestRadio()
     }
     func resume() {
-        if player.currentItem == nil || player.currentItem?.status == .failed { retryPlayback(); return }
+        if player.currentItem == nil || player.currentItem?.status == .failed {
+            // Pressing Play after recovery stopped (or on a restored song with
+            // no item) is a new explicit start, so its retries begin fresh.
+            recovery.beginExplicitPlayback()
+            rebuild(start: true)
+            return
+        }
         try? AVAudioSession.sharedInstance().setActive(true)
-        failedSelection = nil
-        playbackError = ""
         playing = true
         wantsPlayback = true
-        player.play()
+        // Start on the first playable buffer. AVQueuePlayer still manages
+        // rebuffering after startup and the existing timeout bounds stalls.
+        player.playImmediately(atRate: 1)
         updatePlaybackStatus()
-        requestRadio()
+        if let item = player.currentItem { scheduleUpcomingPriming(item) }
     }
     func pause() {
         savePosition()
@@ -595,6 +669,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     func advance() {
         let snapshot = command(["op": "next"])
         guard !snapshot.isEmpty else { return }
+        recovery.beginExplicitPlayback()
         if snapshot["continue"] as? Bool == true {
             rebuild(start: playing)
         } else {
@@ -607,6 +682,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     }
     /// Past three seconds the core restarts the song instead of going back (it says `restart`).
     func previous() {
+        recovery.beginExplicitPlayback()
         let start = playing
         if command(["op": "previous", "position": elapsed])["restart"] as? Bool == true { seek(to: 0) } else { rebuild(start: start) }
     }
@@ -618,22 +694,6 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         currentSong = song
         current = song["title"] as? String ?? current
         nowPlaying()
-    }
-    func refreshAttention() {
-        guard let core else { attentionCount = 0; return }
-        Task {
-            let text = await Task.detached { try? core.attentionSummary(refresh: false) }.value
-            guard self.core === core else { return }
-            let total = (decodeJSON(text ?? "{}")["total"] as? NSNumber)?.intValue ?? 0
-            if total != attentionCount { attentionCount = total }
-        }
-    }
-    /// Re-reads failed server jobs, so the badge never waits for Jobs to open.
-    func checkServerAttention() async {
-        syncLibrary()
-        guard let core else { return }
-        _ = try? await Task.detached { try core.attentionSummary(refresh: true) }.value
-        refreshAttention()
     }
     func reportProgress(position: Double? = nil, duration: Double? = nil, finished: Bool = false) {
         guard let core, let id = currentSong["id"] as? String else { return }
@@ -674,7 +734,9 @@ extension Music {
             // notifies observers once authorization actually completes.
             if let op = command["op"] as? String, op == "oauthStart" || op == "oauthCancel" { return true }
             changes.send(.management)
-            Task { await checkServerAttention() }
+            // Authorization completes through this path; refresh the library
+            // signed in against, without any Jobs badge fetching.
+            syncLibrary()
             return true
         } catch { return false }
     }
@@ -716,8 +778,7 @@ extension Music {
                 if let playlistID = extra["playlistId"] as? String { changes.send(.playlists(id: playlistID, deleted: false)) }
             default: break
             }
-            let warning = op == "acquireAlbum" && (result["failed"] as? Int ?? 0) > 0
-            toasts.show(libraryNotice(op, kind: kind, result: result), style: warning ? .error : .success)
+            toasts.show(libraryNotice(op, kind: kind, result: result), style: .success)
             return true
         } catch {
             switch op {
@@ -737,10 +798,7 @@ extension Music {
         case ("unsave", "artists"): return "Unfollowed artist"
         case ("save", _): return "Saved to Your Library"
         case ("unsave", _): return "Removed from Your Library"
-        case ("acquireAlbum", _):
-            let queued = result["queued"] as? Int ?? 0
-            let failed = result["failed"] as? Int ?? 0
-            return failed > 0 ? "\(queued) songs queued, \(failed) failed. Open Jobs to retry." : "Saving this album…"
+        case ("acquireAlbum", _): return "Saving this album…"
         case ("deleteSong", _): return "Deleted from server"
         case ("editTags", _): return "Tags updated"
         default: return "Library updated"

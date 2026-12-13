@@ -22,7 +22,54 @@ impl NativeCore {
                     .as_str()
                     .filter(|s| !s.is_empty() && !s.starts_with("yt:"))
                     .ok_or_else(|| err("Choose a library item"))?;
-                let response = if cfg!(target_os = "ios") && kind == "albums" && op == "unsave" {
+                let response = if kind == "artists" && catalog::is_remote_artist(id) {
+                    // Remote follows live only in the service seed/cache; never Navidrome.
+                    let name = item["name"]
+                        .as_str()
+                        .or(item["title"].as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_owned();
+                    let (reply, mut follows): (String, Vec<Value>) = if op == "save" {
+                        let reply = self.api(
+                            "fetch".into(),
+                            "library/followed-artists".into(),
+                            "POST".into(),
+                            json!({"id":id,"name":name,"artworkUrl":item["artworkUrl"]}).to_string(),
+                        )?;
+                        let follows = self
+                            .followed_artists()
+                            .into_iter()
+                            .filter(|row| row["id"] != id)
+                            .collect();
+                        (reply, follows)
+                    } else {
+                        let reply = self.api(
+                            "fetch".into(),
+                            "library/followed-artists/unfollow".into(),
+                            "POST".into(),
+                            json!({"id":id}).to_string(),
+                        )?;
+                        let follows = self
+                            .followed_artists()
+                            .into_iter()
+                            .filter(|row| row["id"] != id)
+                            .collect();
+                        (reply, follows)
+                    };
+                    if op == "save" {
+                        if let Some(url) = item["artworkUrl"].as_str() {
+                            follows.push(json!({"id":id,"name":name,"artworkUrl":url}));
+                        } else {
+                            follows.push(json!({"id":id,"name":name}));
+                        }
+                    }
+                    self.setting(
+                        "library.followedArtists".into(),
+                        Some(json!(follows).to_string()),
+                    )?;
+                    reply
+                } else if cfg!(target_os = "ios") && kind == "albums" && op == "unsave" {
                     self.detach(json!({"op":"unsaveAlbum","id":id}))?
                         .to_string()
                 } else if cfg!(target_os = "ios") && kind == "albums" {
@@ -270,13 +317,14 @@ impl NativeCore {
         let mut rows = vec![
             json!({"id":"liked","name":"Liked Songs","browseKind":"liked","songCount":catalog::list(&starred["starred2"]["song"]).len(),"addedAt":i64::MAX,"playedAt":0}),
         ];
+        let followed = self.merge_followed_artists(catalog::list(&starred["starred2"]["artist"]));
         for (kind, items) in [
             (
                 "playlists",
                 catalog::list(&playlists["playlists"]["playlist"]),
             ),
             ("albums", catalog::list(&starred["starred2"]["album"])),
-            ("artists", catalog::list(&starred["starred2"]["artist"])),
+            ("artists", followed),
         ] {
             if filter != "all" && filter != kind {
                 continue;
@@ -390,8 +438,13 @@ impl NativeCore {
                 (value["title"].as_str().unwrap_or(""), kind),
                 ("Liked Songs", "songs") | ("Albums", "albums") | ("Artists", "artists")
             );
+            // An unfollowed remote artist also leaves the cached Library rows.
+            let remove_remote = unsave
+                && kind == "artists"
+                && catalog::is_remote_artist(id)
+                && value["title"] == "Library";
             if let Some(rows) = value["rows"].as_array_mut() {
-                update_rows(rows, deleting || (owned && unsave));
+                update_rows(rows, deleting || (owned && unsave) || remove_remote);
                 if owned && !unsave && !deleting && !rows.iter().any(|row| row["id"] == id) {
                     let mut row = item.clone();
                     patch(&mut row);

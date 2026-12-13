@@ -7,7 +7,6 @@ struct SettingsScreen: View {
     var body: some View {
         Form {
             DownloadsSettings()
-            ImportsSettings()
             ConnectionSettings()
             AboutSettings()
         }
@@ -41,30 +40,6 @@ private struct DownloadsSettings: View {
     }
 }
 
-private struct ImportsSettings: View {
-    @EnvironmentObject private var music: Music
-
-    var body: some View {
-        Section("Library") {
-            NavigationLink {
-                AnyView(RecentlyDeletedScreen())
-            } label: {
-                Label("Recently Deleted", systemImage: "trash").foregroundStyle(.primary)
-            }
-            NavigationLink(value: Route.jobs(filter: "all")) {
-                Label("Jobs", systemImage: "arrow.down.app.fill").foregroundStyle(.primary)
-            }
-            .badge(music.attentionCount)
-            NavigationLink(value: Route.imports) {
-                Label("Imports", systemImage: "square.and.arrow.down.fill").foregroundStyle(.primary)
-            }
-            NavigationLink(value: Route.youtubePlaylists) {
-                Label("YouTube Playlists", systemImage: "arrow.down.to.line").foregroundStyle(.primary)
-            }
-        }
-    }
-}
-
 private struct ConnectionSettings: View {
     @EnvironmentObject private var music: Music
 
@@ -91,17 +66,9 @@ private struct ConnectionSettings: View {
 private struct AboutSettings: View {
     var body: some View {
         Section("About") {
-            LabeledContent("Version", value: version)
             LabeledContent("Build", value: build)
                 .accessibilityIdentifier("build-commit")
         }
-    }
-
-    private var version: String {
-        let info = Bundle.main.infoDictionary ?? [:]
-        let short = info["CFBundleShortVersionString"] as? String ?? "1.0"
-        let number = info["CFBundleVersion"] as? String ?? "1"
-        return "\(short) (\(number))"
     }
 
     private var build: String {

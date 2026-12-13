@@ -96,7 +96,7 @@ private struct AppPresentations: ViewModifier {
                                 titleVisibility: .visible, presenting: playlistToDelete) { id in
                 Button("Delete label", role: .destructive) { Task { await music.mutatePlaylist(["op": "delete", "id": id]) } }
             } message: { _ in
-                Text("Songs without another label or saved album move to Recently Deleted for 30 days, even if liked.")
+                Text("Songs without another label or saved album will be removed from your library, even if liked.")
             }
     }
 

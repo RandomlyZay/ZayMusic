@@ -1,0 +1,92 @@
+import XCTest
+@testable import ZayMusic
+
+final class PlaylistLabelOutboxTests: XCTestCase {
+    @discardableResult
+    private func enqueue(_ outbox: inout LabelOutbox, _ kind: LabelOutboxOperation.Kind,
+                         _ playlist: String, key: [String] = ["s1"]) -> LabelOutboxOperation {
+        outbox.enqueue(kind: kind, playlistID: playlist, songIDs: ["s1"], selectionKey: key)
+    }
+
+    func testQueueKeepsTapOrderAndCoalescesIdenticalPendingEdits() {
+        var outbox = LabelOutbox()
+        let add = enqueue(&outbox, .add, "a")
+        XCTAssertEqual(enqueue(&outbox, .add, "a"), add)
+        let remove = enqueue(&outbox, .remove, "a")
+        XCTAssertEqual(outbox.operations.map(\.id), [add.id, remove.id])
+        XCTAssertEqual(outbox.head, add)
+        outbox.dequeue(id: add.id)
+        XCTAssertEqual(outbox.head, remove)
+        XCTAssertTrue(outbox.operation(id: remove.id) != nil)
+    }
+
+    func testRapidAddRemoveAddStaysOrderedForTheRunner() {
+        var outbox = LabelOutbox()
+        enqueue(&outbox, .add, "p")
+        enqueue(&outbox, .remove, "p")
+        enqueue(&outbox, .add, "p")
+        // The second add remains queued behind the remove: the last tap wins
+        // only after the earlier intents have run their course.
+        XCTAssertEqual(outbox.pendingEdits(selectionKey: ["s1"]).map(\.kind), [.add, .remove, .add])
+        XCTAssertTrue(outbox.pendingEdits(selectionKey: ["other"]).isEmpty)
+    }
+
+    func testMaterializeRewritesTemporaryLabelEverywhere() {
+        var outbox = LabelOutbox()
+        outbox.enqueue(kind: .create, playlistID: "new:1", playlistName: "Pop", selectionKey: ["s1"])
+        enqueue(&outbox, .add, "new:1")
+        outbox.materialize("new:1", as: "real")
+        XCTAssertEqual(outbox.operations.map(\.playlistID), ["real", "real"])
+        outbox.cancelPlaylist("real")
+        XCTAssertTrue(outbox.isEmpty)
+    }
+
+    func testFailureBacksOffAndResetDelaysLetsItRunNow() {
+        var outbox = LabelOutbox()
+        let op = enqueue(&outbox, .add, "a")
+        let now = Date(timeIntervalSinceReferenceDate: 1000)
+        outbox.recordFailure(id: op.id, now: now)
+        XCTAssertEqual(outbox.head?.attempts, 1)
+        XCTAssertEqual(outbox.head?.nextAttemptAt, 1001)
+        outbox.recordFailure(id: op.id, now: now)
+        XCTAssertEqual(outbox.head?.nextAttemptAt, 1002)
+        for _ in 0..<10 { outbox.recordFailure(id: op.id, now: now) }
+        XCTAssertEqual(outbox.head?.nextAttemptAt, 1060)
+        outbox.resetDelays()
+        XCTAssertNil(outbox.head?.nextAttemptAt)
+        XCTAssertEqual(LabelOutbox.backoffDelay(attempts: 0), 0)
+    }
+
+    func testStoreRoundTripsAcrossRestart() {
+        var store = LabelEditStore()
+        store.outbox.enqueue(kind: .create, playlistID: "new:1", playlistName: "Pop", songsJSON: "[{\"id\":\"s1\"}]", selectionKey: ["s1"])
+        store.recordPendingPreviews(selectionKey: ["s1"], playlistID: "p", previewIDs: ["yt:2", "yt:1"])
+        store.mergeResolvedPreviews(["yt:1": "lib1"])
+        var restored = store.encoded().flatMap(LabelEditStore.init(encoded:))
+        XCTAssertEqual(restored, store)
+        XCTAssertEqual(restored?.pendingPreviews(selectionKey: ["s1"]), ["p": ["yt:1", "yt:2"]])
+        XCTAssertEqual(restored?.resolvedPreviews, ["yt:1": "lib1"])
+        restored?.forgetPendingPreviews(selectionKey: ["s1"], playlistID: "p")
+        XCTAssertTrue(restored?.pendingPreviews.isEmpty == true)
+    }
+
+    func testBulkAndLikeAfterFilingAreAddOnly() {
+        XCTAssertTrue(LabelToggleRules.isBulk(collectionPresent: true, songCount: 1))
+        XCTAssertTrue(LabelToggleRules.isBulk(collectionPresent: false, songCount: 3))
+        XCTAssertFalse(LabelToggleRules.isBulk(collectionPresent: false, songCount: 1))
+        XCTAssertFalse(LabelToggleRules.canRemove(isBulk: true, likeAfterFiling: false))
+        XCTAssertFalse(LabelToggleRules.canRemove(isBulk: false, likeAfterFiling: true))
+        XCTAssertTrue(LabelToggleRules.canRemove(isBulk: false, likeAfterFiling: false))
+    }
+
+    func testLastLabelRemovalAsksUnlessAnotherHomeIsProven() {
+        // Proven other label or proven saved album: remove without asking.
+        XCTAssertFalse(LastLabelRemoval.needsConfirmation(otherLabelsContaining: 1, savedAlbum: false, homesReliable: true, savedAlbumReliable: false))
+        XCTAssertFalse(LastLabelRemoval.needsConfirmation(otherLabelsContaining: 0, savedAlbum: true, homesReliable: false, savedAlbumReliable: true))
+        // No other home and no saved album: always ask.
+        XCTAssertTrue(LastLabelRemoval.needsConfirmation(otherLabelsContaining: 0, savedAlbum: false, homesReliable: true, savedAlbumReliable: true))
+        // Unproven answers never skip the ask.
+        XCTAssertTrue(LastLabelRemoval.needsConfirmation(otherLabelsContaining: 1, savedAlbum: false, homesReliable: false, savedAlbumReliable: true))
+        XCTAssertTrue(LastLabelRemoval.needsConfirmation(otherLabelsContaining: 0, savedAlbum: true, homesReliable: true, savedAlbumReliable: false))
+    }
+}

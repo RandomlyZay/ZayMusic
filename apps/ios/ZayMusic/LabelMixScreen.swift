@@ -8,21 +8,21 @@ struct LabelMixScreen: View {
     @State private var groups: [[[String: Any]]] = []
     @State private var songs: [[String: Any]] = []
     @State private var entries: [CatalogRow] = []
-    @State private var failed = false
+    @State private var unavailable = false
     @State private var revision = 0
     @State private var readGeneration = 0
+    @State private var retryTask: Task<Void, Never>?
+    @State private var retryAttempt = 0
     let labels: [CollectionRef]
 
     var body: some View {
         List {
             LabelMixHeader(labels: labels, mode: $mode, songs: songs)
-            if failed {
+            if groups.isEmpty && unavailable {
                 ContentUnavailableView {
-                    Label("Couldn’t load all labels", systemImage: "wifi.exclamationmark")
+                    Label("You're offline", systemImage: "icloud.slash")
                 } description: {
-                    Text("Check your connection or try a different combination.")
-                } actions: {
-                    Button("Retry") { revision += 1 }.frame(minHeight: 44)
+                    Text("Saved songs will appear here when the connection returns.")
                 }
             } else if groups.isEmpty {
                 ProgressView("Finding songs…").frame(maxWidth: .infinity)
@@ -36,8 +36,8 @@ struct LabelMixScreen: View {
         .listStyle(.plain)
         .navigationTitle("Label mix")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: revision) { await load() }
-        .refreshable { await load() }
+        .task(id: revision) { await load(resetRetry: true) }
+        .refreshable { await load(resetRetry: true) }
         .onChange(of: mode) { _, _ in updateTracks() }
         .onReceive(music.changes) { change in
             switch change {
@@ -53,11 +53,20 @@ struct LabelMixScreen: View {
         entries = CatalogRow.entries(songs, kind: "songs")
     }
 
-    private func load() async {
+    private func load(resetRetry: Bool = true) async {
+        if resetRetry {
+            retryAttempt = 0
+            retryTask?.cancel()
+            retryTask = nil
+        }
         readGeneration += 1
         let generation = readGeneration
-        guard let core = music.core else { failed = true; return }
-        failed = false
+        guard let core = music.core else {
+            unavailable = true
+            scheduleRetry(generation: generation, core: nil)
+            return
+        }
+        unavailable = false
         if groups.isEmpty {
             let ids = labels.map(\.id)
             let cached = await Task.detached(priority: .userInitiated) {
@@ -81,11 +90,30 @@ struct LabelMixScreen: View {
             }
             groups = loaded
             updateTracks()
+            retryAttempt = 0
+            retryTask?.cancel()
+            retryTask = nil
         } catch {
             guard !Task.isCancelled, generation == readGeneration, music.core === core else { return }
-            groups = []
-            updateTracks()
-            failed = true
+            // Cached groups stay on screen; the read retries silently behind them.
+            unavailable = true
+            scheduleRetry(generation: generation, core: core)
+        }
+    }
+
+    /// Silent bounded retry of a failed read. The timer captures its generation
+    /// and core, so a newer load (new labels, refresh, reconnect) wins and the
+    /// stale timer never fires.
+    private func scheduleRetry(generation: Int, core: NativeCore?) {
+        guard let delay = ReadRetryPolicy.delay(afterAttempt: retryAttempt + 1) else { return }
+        retryAttempt += 1
+        retryTask?.cancel()
+        retryTask = Task {
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            let coreUnchanged = core.map { music.core === $0 } ?? (music.core == nil)
+            guard ReadRetryPolicy.isCurrent(request: generation, generation: readGeneration,
+                                            cancelled: Task.isCancelled), coreUnchanged else { return }
+            await load(resetRetry: false)
         }
     }
 }

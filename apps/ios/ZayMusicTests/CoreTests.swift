@@ -190,11 +190,11 @@ final class NativeCatalogTests: XCTestCase {
         let original = try XCTUnwrap(CollectionRef(kind: "playlists", row: ["id": "p", "name": "Original"]))
         let renamed = try XCTUnwrap(CollectionRef(kind: "playlists", row: ["id": "p", "name": "Renamed"]))
         XCTAssertEqual(original, renamed)
-        router.homePath = [.settings, .imports, .collection(original), .page("Albums")]
+        router.homePath = [.settings, .connection, .collection(original), .page("Albums")]
         router.libraryPath = [.page("Playlists"), .collection(renamed)]
         router.searchPath = [.page("Liked Songs"), .labelMix([original, renamed])]
         router.playlistDeleted("p")
-        XCTAssertEqual(router.homePath, [.settings, .imports])
+        XCTAssertEqual(router.homePath, [.settings, .connection])
         XCTAssertEqual(router.libraryPath, [.page("Playlists")])
         XCTAssertEqual(router.searchPath, [.page("Liked Songs")])
     }

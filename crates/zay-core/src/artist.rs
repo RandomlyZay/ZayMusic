@@ -55,6 +55,9 @@ impl NativeCore {
     }
 
     fn fetch_artist_catalog(&self, id: &str) -> Result<Value> {
+        if crate::catalog::is_remote_artist(id) {
+            return self.remote_artist_catalog(id);
+        }
         let artist = self.catalog_get("rest", "getArtist", json!({"id":id}))?["artist"].clone();
         let title = artist["name"]
             .as_str()

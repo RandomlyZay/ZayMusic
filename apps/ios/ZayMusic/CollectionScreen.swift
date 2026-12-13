@@ -155,6 +155,7 @@ private struct CollectionTrackRows: View {
     @ObservedObject var catalog: Catalog
     let entries: [CatalogRow]
     var editingOrder = false
+    @State private var pendingRemoval: [String: Any]?
 
     var body: some View {
         let songs = entries.map(\.value)
@@ -166,12 +167,29 @@ private struct CollectionTrackRows: View {
         }
         .onMove(perform: editing ? move : nil)
         .onDelete(perform: editing ? remove : nil)
+        .confirmationDialog("Remove this song from its last label?",
+                            isPresented: Binding(get: { pendingRemoval != nil },
+                                                 set: { if !$0 { pendingRemoval = nil } }),
+                            presenting: pendingRemoval) { song in
+            Button("Remove label", role: .destructive) { catalog.removePlaylistTrack(song) }
+            Button("Keep label", role: .cancel) {}
+        } message: { _ in
+            Text("Without another label or a saved album, this song will leave your library.")
+        }
+    }
+
+    private func requestRemoval(_ song: [String: Any]) {
+        if let id = catalog.collection?.id, music.librarySync.hasOtherHome(song, excluding: id) {
+            catalog.removePlaylistTrack(song)
+        } else {
+            pendingRemoval = song
+        }
     }
 
     private func row(_ entry: CatalogRow, songs: [[String: Any]]) -> AnyView {
         let album = ["albums", "newAlbums"].contains(catalog.collectionKind)
         let removal = catalog.ownsPlaylist && !catalog.offline && !editingOrder
-            ? SongRow.TrailingAction(title: "Remove from this label") { catalog.removePlaylistTrack(entry.value) } : nil
+            ? SongRow.TrailingAction(title: "Remove from this label") { requestRemoval(entry.value) } : nil
         return AnyView(SongRow(song: entry.value, context: SongMenu.Context(page: catalog.page, collection: catalog.collection),
                                trackNumber: album ? (entry.value["track"] as? Int).flatMap { $0 > 0 ? $0 : nil } ?? entry.index + 1 : nil, trailingAction: removal) {
             guard !editingOrder else { return }
@@ -187,7 +205,7 @@ private struct CollectionTrackRows: View {
     private func remove(_ offsets: IndexSet) {
         // Each stock delete control belongs to one playlist occurrence.
         guard offsets.count == 1, let index = offsets.first, entries.indices.contains(index) else { return }
-        catalog.removePlaylistTrack(entries[index].value)
+        requestRemoval(entries[index].value)
     }
 }
 
