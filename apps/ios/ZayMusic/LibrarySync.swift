@@ -199,6 +199,7 @@ import UIKit
                         guard music.core === core, music.downloads === downloads else { continue }
                         guard version == editVersion else { pendingRefresh = true; pendingRefill = true; continue }
                         catalog = library
+                        PlaylistLabelOutboxRunner.shared.reconcile(library, core: core)
                         if total != library.tracks.count { total = library.tracks.count }
                         if previous != library.revision {
                             labels = library.labels

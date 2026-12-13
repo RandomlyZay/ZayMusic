@@ -58,7 +58,14 @@ import Network
         store.pendingPreviews(selectionKey: selectionKey)
     }
 
-    var resolvedPreviews: [String: String] { store.resolvedPreviews }
+    func resolutions(for selection: [String]) -> [String: String] {
+        store.resolutions(for: selection, saved: music?.savedSongs)
+    }
+
+    func reconcile(_ library: OfflineLibrary, core: NativeCore) {
+        guard core === loadedCore else { return }
+        if store.reconcile(saved: library.savedSongs, members: library.labelMembers) { persist() }
+    }
 
     /// Loads the persisted queue for this server, watches for connectivity,
     /// and starts draining. Safe to call repeatedly (sheet, launch hook).
@@ -142,7 +149,8 @@ import Network
 
     /// Merges preview resolution learned during a membership read.
     func mergeResolvedPreviews(_ resolved: [String: String]) {
-        guard resolved.contains(where: { store.resolvedPreviews[$0.key] != $0.value }) else { return }
+        let current = resolutions(for: Array(resolved.keys))
+        guard resolved.contains(where: { current[$0.key] != $0.value }) else { return }
         store.mergeResolvedPreviews(resolved)
         persist()
     }
@@ -246,17 +254,17 @@ import Network
             touchRecent(realID)
             music.changes.send(.playlists(id: realID, deleted: false))
         case .added(_, let queued):
-            let rows = Self.rows(op.songsJSON)
-            let filed = rows.filter(isLibrarySong)
-            let ids = filed.compactMap { $0["id"] as? String }
+            let ids = op.songIDs.filter { !$0.hasPrefix("yt:") }
             music.savedSongs.restore(ids)
             if !ids.isEmpty {
                 music.librarySync.noteConfirmedLabelEdit(playlistID: op.playlistID, songIDs: ids, added: true)
             }
-            for song in filed where music.listenLater.contains(song) { music.listenLater.apply(song, included: false) }
+            for id in ids where music.listenLater.contains(["id": id]) {
+                music.listenLater.apply(["id": id], included: false)
+            }
             if queued > 0 {
                 store.recordPendingPreviews(selectionKey: op.selectionKey, playlistID: op.playlistID,
-                                            previewIDs: Self.previewIDs(rows))
+                                            previewIDs: Set(op.songIDs.filter { $0.hasPrefix("yt:") }))
             } else {
                 store.forgetPendingPreviews(selectionKey: op.selectionKey, playlistID: op.playlistID)
             }
@@ -301,13 +309,9 @@ import Network
 
     // MARK: - Execution (core calls off the main actor)
 
-    private static func rows(_ json: String?) -> [[String: Any]] {
+    nonisolated private static func rows(_ json: String?) -> [[String: Any]] {
         guard let json else { return [] }
         return decodeRows(json)
-    }
-
-    private static func previewIDs(_ rows: [[String: Any]]) -> Set<String> {
-        Set(rows.compactMap { $0["id"] as? String }.filter { $0.hasPrefix("yt:") })
     }
 
     private static func command(_ command: [String: Any], core: NativeCore) async throws -> [String: Any] {
@@ -327,7 +331,10 @@ import Network
             guard let id = createdPlaylistID(result) else { throw CocoaError(.fileReadCorruptFile) }
             return .created(id)
         case .add:
-            let result = try await command(["op": "labelAdd", "id": op.playlistID, "songs": rows(op.songsJSON)], core: core)
+            let result = try await Task.detached {
+                let json = encodeJSON(["op": "labelAdd", "id": op.playlistID, "songs": rows(op.songsJSON)])
+                return decodeJSON(try core.playlistCommand(command: json))
+            }.value
             guard let added = result["added"] as? Int, let queued = result["queued"] as? Int else {
                 throw CocoaError(.fileReadCorruptFile)
             }

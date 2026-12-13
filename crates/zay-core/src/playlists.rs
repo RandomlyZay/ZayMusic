@@ -288,20 +288,6 @@ impl NativeCore {
         songs: &[Value],
         attention: &mut AttentionChange<'_>,
     ) -> Result<Value> {
-        let (ids, queued) = self.queue_previews(id, songs, attention)?;
-        if !ids.is_empty() {
-            self.attach("updatePlaylist", json!({"playlistId":id,"songIdToAdd":ids}))?;
-        }
-        Ok(json!({"added":ids.len(),"queued":queued}))
-    }
-
-    /// Queue preview acquisitions, returning the library song ids in order.
-    fn queue_previews<'a>(
-        &self,
-        id: &str,
-        songs: &'a [Value],
-        attention: &mut AttentionChange<'_>,
-    ) -> Result<(Vec<&'a str>, usize)> {
         let mut ids = vec![];
         let mut queued = 0;
         for song in songs {
@@ -309,7 +295,7 @@ impl NativeCore {
                 .as_str()
                 .ok_or_else(|| err("Invalid playlist song"))?;
             if let Some(video) = key.strip_prefix("yt:") {
-                let mut request = json!({"videoId":video,"playlistIds":[id],"overrides":{"title":song["title"],"artist":song["artist"],"album":song["album"],"track":song["track"],"year":song["year"]}});
+                let mut request = preview_request(id, video, song);
                 if songs.len() == 1 {
                     request["singleSave"] = json!(true);
                 }
@@ -319,39 +305,77 @@ impl NativeCore {
                 ids.push(key);
             }
         }
-        Ok((ids, queued))
+        if !ids.is_empty() {
+            self.attach("updatePlaylist", json!({"playlistId":id,"songIdToAdd":ids}))?;
+        }
+        Ok(json!({"added":ids.len(),"queued":queued}))
     }
 
-    /// One-round-trip label add: dedupe/validate first, queue previews, then a
-    /// single `library/label` POST for the library songs (never a pre-read).
+    /// Send a whole selection in one request. A single preview retains the
+    /// normal individual-save job, including its singleSave semantics.
     fn add_label_missing(
         &self,
         id: &str,
         songs: &[Value],
         attention: &mut AttentionChange<'_>,
     ) -> Result<Value> {
-        let mut seen: HashSet<&str> = HashSet::new();
-        let mut deduped = vec![];
+        let mut seen = HashSet::new();
+        let mut ids = vec![];
+        let mut previews = vec![];
         for song in songs {
-            if seen.insert(song_id(song)?) {
-                deduped.push(song.clone());
+            let key = song_id(song)?;
+            if !seen.insert(key) {
+                continue;
+            }
+            if let Some(video) = key.strip_prefix("yt:") {
+                previews.push((song, preview_request(id, video, song)));
+            } else {
+                ids.push(key);
             }
         }
-        let (ids, queued) = self.queue_previews(id, &deduped, attention)?;
-        let mut added = 0;
-        if !ids.is_empty() {
-            let response: Value = serde_json::from_str(&self.api(
+        if seen.is_empty() {
+            return Ok(json!({"added":0, "queued":0}));
+        }
+        if seen.len() == 1 && !previews.is_empty() {
+            return self.add_playlist_songs(id, std::slice::from_ref(previews[0].0), attention);
+        }
+
+        let mut command = json!({"op":"addMissing","id":id,"songIds":ids});
+        let mut keys = Vec::with_capacity(previews.len());
+        if !previews.is_empty() {
+            for (song, request) in &mut previews {
+                keys.push(self.prepare_acquisition(song, request)?);
+            }
+            command["jobs"] = Value::Array(
+                previews
+                    .iter()
+                    .map(|(_, request)| request.clone())
+                    .collect(),
+            );
+        }
+        let result = self
+            .api(
                 "fetch".into(),
                 "library/label".into(),
                 "POST".into(),
-                json!({"op":"addMissing","id":id,"songIds":ids}).to_string(),
-            )?)
-            .map_err(|_| err("Invalid playlist response"))?;
-            added = response["added"]
-                .as_u64()
-                .ok_or_else(|| err("Invalid playlist response"))?;
+                command.to_string(),
+            )
+            .and_then(|text| {
+                let response: Value =
+                    serde_json::from_str(&text).map_err(|_| err("Invalid playlist response"))?;
+                if !previews.is_empty()
+                    && response["queued"].as_u64() != Some(previews.len() as u64)
+                {
+                    return Err(err("Incomplete playlist response"));
+                }
+                response["added"]
+                    .as_u64()
+                    .ok_or_else(|| err("Invalid playlist response"))
+            });
+        for (key, (song, request)) in keys.iter().zip(&previews) {
+            self.finish_acquisition(key, song, request, result.is_ok(), attention)?;
         }
-        Ok(json!({"added":added,"queued":queued}))
+        Ok(json!({"added":result?, "queued":previews.len()}))
     }
 
     /// One-round-trip label remove via `detach` (which persists removed ids),
@@ -384,6 +408,13 @@ impl NativeCore {
         }
         Ok(response)
     }
+}
+
+fn preview_request(id: &str, video: &str, song: &Value) -> Value {
+    json!({"videoId":video, "playlistIds":[id], "overrides":{
+        "title":song["title"], "artist":song["artist"], "album":song["album"],
+        "track":song["track"], "year":song["year"]
+    }})
 }
 
 fn song_id(song: &Value) -> Result<&str> {

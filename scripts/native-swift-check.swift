@@ -68,6 +68,16 @@ struct NativeSwiftCheck {
         precondition(rows[0]["playlistIndex"] as? Int == 0)
         precondition(collection["title"] as? String == "Renamed fixture")
         _ = try edit(["op": "remove", "id": id, "index": 1, "songId": "fixture-1"])
+        let add: [String: Any] = ["op": "labelAdd", "id": id, "songs": [["id": "fixture-4"]]]
+        let added = try edit(add)
+        let replay = try edit(add)
+        precondition(added["added"] as? Int == 1 && replay["added"] as? Int == 0)
+        let membership = decodeJSON(try playlists.api(service: "fetch", endpoint: "library/label-membership",
+                                                       method: "POST", parameters: encodeJSON(["songIds": ["fixture-4"]])))
+        let matches = (membership["playlists"] as? [[String: Any]])?.first { $0["id"] as? String == id }
+        precondition(matches?["matchedIds"] as? [String] == ["fixture-4"])
+        let removed = try edit(["op": "labelRemove", "id": id, "songIds": ["fixture-4"]])
+        precondition((removed["removed"] as? [[String: Any]])?.first?["index"] as? Int == 2)
         _ = try edit(["op": "delete", "id": id])
         let listing = decodeJSON(try playlists.browse(page: "Playlists", query: ""))["rows"] as! [[String: Any]]
         precondition(!listing.contains { $0["id"] as? String == id })

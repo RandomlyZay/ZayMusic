@@ -21,8 +21,8 @@ struct PlaylistSelection: Identifiable {
         kind = nil
     }
     init(album: [String: Any]) { self.init(collection: album, kind: "newAlbums") }
-    init(collection: [String: Any], kind: String) {
-        songs = []
+    init(collection: [String: Any], kind: String, loadedSongs: [[String: Any]] = []) {
+        songs = loadedSongs
         title = nil
         self.collection = collection
         self.kind = kind
@@ -67,9 +67,11 @@ struct PlaylistPickerSheet: View {
         }
         .task(id: model.hasPendingDownloads) {
             guard model.hasPendingDownloads else { return }
+            var delay = 300
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
                 await model.refreshDownloads(music: music)
+                delay = min(delay * 2, 3000)
             }
         }
         .onDisappear { model.detach(music: music) }
@@ -262,8 +264,6 @@ private struct PlaylistChoiceRow: View {
         case .all: return ("checkmark.circle.fill", Theme.accent, "With this label")
         }
     }
-    // Only reached for acknowledged, durable preview jobs still downloading;
-    // an in-flight save flips the checkmark without this note.
     private var pendingNote: String { "Download pending" }
 
     var body: some View {
@@ -334,10 +334,6 @@ private struct PlaylistChoice: Identifiable {
     private var songs: [[String: Any]] = []
     private var sourceWasOffline = false
     private weak var loadedCore: NativeCore?
-    /// Set when the server answered the legacy membership read fresh, which
-    /// proves the one-round-trip endpoint is absent; later reads skip it
-    /// instead of burdening a failing network on every retry.
-    private var legacyMembershipCoreID: ObjectIdentifier?
     private var activeSelection: PlaylistSelection?
     private var loading = false
     private var revision = 0
@@ -389,72 +385,51 @@ private struct PlaylistChoice: Identifiable {
         loading = true
         if choices.isEmpty { phase = .loading }
         defer { loading = false }
+        var before = revision
         do {
             let source = try await loadSongs(selection, music: music, core: core)
             guard !Task.isCancelled, music.core === core else { return }
             sourceSongs = Self.uniqueSongs(source.songs)
             songCount = sourceSongs.count
-            songs = Self.applying(runner.resolvedPreviews, to: sourceSongs)
+            songs = Self.applying(runner.resolutions(for: selectionKey), to: sourceSongs)
             if choices.isEmpty {
-                let songIDList = songs.compactMap { $0["id"] as? String }
-                let songIDs = Set(songIDList)
-                // Ready immediately from the synced in-memory catalog when one
-                // exists; the on-disk cache is only the no-catalog fallback.
-                // Reliability flags stay unset until the fresh read lands, so
-                // the ask-before-last-removal guard keeps asking meanwhile.
-                if let seed = music.librarySync.labelSeed(forSongIDs: songIDList) {
+                let ids = songs.compactMap { $0["id"] as? String }
+                let cached: [[String: Any]]
+                if let seed = music.librarySync.labelSeed(forSongIDs: ids) {
                     savedAlbumIDs = seed.albumIDs
-                    let pending = runner.pendingPreviews(selectionKey: selectionKey)
-                    choices = ordered(seed.rows).compactMap { row in
-                        PlaylistChoice(row: row, selectionCount: songIDs.count,
-                                       awaitingDownload: (row["id"] as? String).flatMap { pending[$0] } != nil)
-                    }
-                    phase = .ready
-                    replayPendingIntents()
+                    cached = seed.rows
                 } else {
-                    let cached = await Task.detached { Self.cachedChoices(core: core, songIDs: songIDs) }.value
+                    cached = await Task.detached { Self.cachedChoices(core: core, songIDs: Set(ids)) }.value
                     guard !Task.isCancelled, music.core === core else { return }
-                    if !cached.isEmpty {
-                        let pending = runner.pendingPreviews(selectionKey: selectionKey)
-                        choices = ordered(cached).compactMap { row in
-                            PlaylistChoice(row: row, selectionCount: songIDs.count,
-                                           awaitingDownload: (row["id"] as? String).flatMap { pending[$0] } != nil)
-                        }
-                        phase = .ready
-                        replayPendingIntents()
-                    }
                 }
+                // Cached choices are actionable, but never prove another home.
+                let pending = runner.pendingPreviews(selectionKey: selectionKey)
+                choices = ordered(cached).compactMap { row in
+                    PlaylistChoice(row: row, selectionCount: ids.count,
+                                   awaitingDownload: (row["id"] as? String).flatMap { pending[$0] } != nil)
+                }
+                replayPendingIntents()
+                if !choices.isEmpty { phase = .ready }
             }
-            let before = revision
-            let read = try await readMembership(core: core, pending: runner.pendingPreviews(selectionKey: selectionKey),
-                                                resolved: runner.resolvedPreviews, needsSavedAlbums: true,
-                                                preferLegacy: legacyMembershipCoreID == ObjectIdentifier(core))
-            // A tap (or runner event) during the read bumped the revision:
-            // the reply is stale for this sheet and must not clobber it.
+            before = revision
+            let read = try await readMembership(core: core)
             guard before == revision, !Task.isCancelled, music.core === core else { return }
-            if read.usedLegacy, !read.offline { legacyMembershipCoreID = ObjectIdentifier(core) }
-            runner.mergeResolvedPreviews(read.resolved)
             apply(read, core: core, music: music, sourceOffline: source.offline)
         } catch {
-            if !Task.isCancelled, music.core === core { phase = .offline }
+            guard before == revision, !Task.isCancelled, music.core === core else { return }
+            homesReliable = false
+            savedAlbumReliable = false
+            phase = .offline
         }
     }
 
     func refreshDownloads(music: Music) async {
         guard !loading, let core = music.core, core === loadedCore, hasPendingDownloads else { return }
         let before = revision
-        do {
-            let read = try await readMembership(core: core, pending: runner.pendingPreviews(selectionKey: selectionKey),
-                                                resolved: runner.resolvedPreviews, needsSavedAlbums: false,
-                                                preferLegacy: legacyMembershipCoreID == ObjectIdentifier(core))
-            guard before == revision, !loading, !Task.isCancelled, music.core === core else { return }
-            if read.usedLegacy, !read.offline { legacyMembershipCoreID = ObjectIdentifier(core) }
-            runner.mergeResolvedPreviews(read.resolved)
-            apply(read, core: core, music: music, sourceOffline: sourceWasOffline)
-        } catch {
-            guard before == revision, !loading, !Task.isCancelled, music.core === core else { return }
-            phase = .offline
-        }
+        // A missed poll leaves the durable pending intent in place.
+        guard let read = try? await readMembership(core: core),
+              before == revision, !loading, !Task.isCancelled, music.core === core else { return }
+        apply(read, core: core, music: music, sourceOffline: sourceWasOffline)
     }
 
     /// The sheet is gone: pending queue work continues in the runner, and a
@@ -644,7 +619,9 @@ private struct PlaylistChoice: Identifiable {
 
     private func loadSongs(_ selection: PlaylistSelection, music: Music, core: NativeCore)
         async throws -> (songs: [[String: Any]], offline: Bool) {
-        guard let collection = selection.collection, let kind = selection.kind else { return (selection.songs, false) }
+        guard selection.songs.isEmpty, let collection = selection.collection, let kind = selection.kind else {
+            return (selection.songs, false)
+        }
         let id = (kind == "newAlbums" ? collection["browseId"] as? String : nil)
             ?? collection["id"] as? String ?? collection["value"] as? String ?? ""
         guard !id.isEmpty || kind == "liked" else { throw CocoaError(.fileReadCorruptFile) }
@@ -657,135 +634,44 @@ private struct PlaylistChoice: Identifiable {
         return (page["rows"] as? [[String: Any]] ?? [], page["offline"] as? Bool == true)
     }
 
-    private struct MembershipRead {
-        let songs: [[String: Any]]
-        let playlists: [[String: Any]]
-        let offline: Bool
-        let resolved: [String: String]
-        let downloads: [String: PlaylistMembership.DownloadResult]
-        let savedAlbumIDs: Set<String>?
-        let savedAlbumReliable: Bool
-        let usedLegacy: Bool
-    }
-
-    /// One round-trip for regular selections: `library/label-membership`
-    /// returns the summaries, distinct `matchedIds` and saved albums in a
-    /// single POST. Previews still resolve through the jobs list first, and
-    /// the legacy per-playlist read remains only as a fallback for servers
-    /// without the endpoint. Arrival is confirmed via matched IDs, never
-    /// assumed from a finished job.
-    private func readMembership(core: NativeCore, pending: [String: Set<String>],
-                                resolved previous: [String: String], needsSavedAlbums: Bool,
-                                preferLegacy: Bool) async throws -> MembershipRead {
+    /// A single read resolves previews, their confirmed memberships and saved
+    /// albums without downloading whole playlists or the recent jobs list.
+    private func readMembership(core: NativeCore) async throws -> LabelMembershipRead {
         let originals = sourceSongs
+        let resolved = runner.resolutions(for: selectionKey)
         return try await Task.detached {
-            let previews = originals.filter { !isLibrarySong($0) }
-            var resolved = previous
-            var failed: Set<String> = []
-            if !previews.isEmpty,
-               let text = try? core.api(service: "fetch", endpoint: "jobs", method: "GET", parameters: "{\"limit\":200}"),
-               let jobs = decodeJSON(text)["jobs"] as? [[String: Any]] {
-                for song in previews {
-                    guard let key = song["id"] as? String, let job = Self.matchingJob(song, in: jobs) else { continue }
-                    let status = job["status"] as? String
-                    if status == "done" {
-                        if resolved[key] == nil { resolved[key] = Self.libraryID(for: song, job: job, core: core) }
-                    } else if (status == "failed" && job["stage"] as? String != "retry_wait") || status == "cancelled" {
-                        failed.insert(key)
-                    }
-                }
+            let rows = Self.applying(resolved, to: originals)
+            let text = try core.api(service: "fetch", endpoint: "library/label-membership", method: "POST",
+                                    parameters: encodeJSON(LabelMembershipRead.request(rows)))
+            guard let read = LabelMembershipRead(decodeJSON(text), previous: resolved) else {
+                throw CocoaError(.fileReadCorruptFile)
             }
-            let songs = Self.applying(resolved, to: originals)
-            let songIDs = OfflineLibrary.distinctIDs(songs.compactMap { $0["id"] as? String })
-            var playlists: [[String: Any]]?
-            var offline = false
-            var usedLegacy = false
-            var matchedByID: [String: Set<String>] = [:]
-            var saved: (ids: Set<String>, reliable: Bool)?
-            if !preferLegacy,
-               let text = try? core.api(service: "fetch", endpoint: "library/label-membership",
-                                        method: "POST", parameters: encodeJSON(["songIds": songIDs])) {
-                let value = decodeJSON(text)
-                if let rows = value["playlists"] as? [[String: Any]] {
-                    offline = value["offline"] as? Bool == true
-                    playlists = rows.map { row in
-                        guard let id = row["id"] as? String, !id.isEmpty,
-                              let matched = row["matchedIds"] as? [String] else { return row }
-                        let distinct = Set(OfflineLibrary.distinctIDs(matched))
-                        matchedByID[id] = distinct
-                        var copy = row
-                        copy["contains"] = distinct.count
-                        return copy
-                    }
-                    if let ids = value["savedAlbumIds"] as? [String] { saved = (Set(ids), true) }
-                }
-            }
-            if playlists == nil {
-                let value = decodeJSON(try core.playlistMembership(songsJson: encodeJSON(songs)))
-                guard let rows = value["playlists"] as? [[String: Any]] else {
-                    throw CocoaError(.fileReadCorruptFile)
-                }
-                playlists = rows
-                offline = value["offline"] as? Bool == true
-                usedLegacy = true
-            }
-            var downloads: [String: PlaylistMembership.DownloadResult] = [:]
-            if !offline {
-                for (id, previewIDs) in pending {
-                    let libraryIDs = previewIDs.compactMap { resolved[$0] }
-                    if libraryIDs.count == previewIDs.count {
-                        // The job being done only means the song is in the library. ZayFetch
-                        // attaches it to playlists separately, so confirm the actual
-                        // membership: matched IDs when the server sent them, else entries.
-                        if let matched = matchedByID[id] {
-                            if OfflineLibrary.downloadArrived(matchedIDs: Array(matched),
-                                                              requiredIDs: Set(libraryIDs)) {
-                                downloads[id] = .arrived
-                                continue
-                            }
-                        } else {
-                            let entries = Self.cachedPlaylistEntries(id, core: core)
-                            let entryIDs = Set(entries.compactMap { $0["id"] as? String })
-                            if Set(libraryIDs).isSubset(of: entryIDs) { downloads[id] = .arrived; continue }
-                        }
-                    }
-                    if !previewIDs.isDisjoint(with: failed) { downloads[id] = .failed }
-                }
-            }
-            if needsSavedAlbums, saved == nil { saved = Self.savedAlbums(core: core) }
-            return MembershipRead(songs: songs, playlists: playlists ?? [], offline: offline,
-                                  resolved: resolved, downloads: downloads,
-                                  savedAlbumIDs: saved?.ids, savedAlbumReliable: saved?.reliable ?? false,
-                                  usedLegacy: usedLegacy)
+            return read
         }.value
     }
 
-    private func apply(_ read: MembershipRead, core: NativeCore, music: Music, sourceOffline: Bool) {
+    private func apply(_ read: LabelMembershipRead, core: NativeCore, music: Music, sourceOffline: Bool) {
         sourceWasOffline = sourceOffline
-        homesReliable = !read.offline && !sourceOffline
-        if let ids = read.savedAlbumIDs {
-            savedAlbumIDs = ids
-            savedAlbumReliable = read.savedAlbumReliable
-        }
+        homesReliable = !sourceOffline
+        savedAlbumIDs = read.savedAlbumIDs
+        savedAlbumReliable = true
+        runner.mergeResolvedPreviews(read.resolved)
+        songs = Self.applying(read.resolved, to: sourceSongs)
         let previous = Dictionary(choices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let pending = runner.pendingPreviews(selectionKey: selectionKey)
         var byID: [String: PlaylistChoice] = [:]
         var newIDs: [String] = []
         for row in ordered(read.playlists) {
-            guard var choice = PlaylistChoice(row: row, selectionCount: read.songs.count),
+            guard var choice = PlaylistChoice(row: row, selectionCount: songs.count),
                   byID[choice.id] == nil else { continue }
-            if pending[choice.id] != nil {
-                choice.membership = PlaylistMembership(selectionCount: read.songs.count, songCount: choice.songCount,
-                                                       contains: choice.contains, awaitingDownload: true)
-                if read.offline {
-                    if let old = previous[choice.id]?.membership { choice.membership = old }
-                } else {
-                    let result = read.downloads[choice.id] ?? .waiting
-                    choice.membership.refresh(selectionCount: read.songs.count, songCount: choice.songCount,
-                                              contains: choice.contains, download: result)
-                    if !choice.membership.awaitingDownload {
-                        runner.forgetPendingPreviews(selectionKey: selectionKey, playlistID: choice.id)
-                        if result != .failed && music.core === core { music.changes.send(.playlists(id: choice.id, deleted: false)) }
+            if let previews = pending[choice.id] {
+                let result = read.downloadResult(for: previews, in: row)
+                choice.membership = PlaylistMembership(selectionCount: songs.count, songCount: choice.songCount,
+                                                       contains: choice.contains, awaitingDownload: result == .waiting)
+                if result != .waiting {
+                    runner.forgetPendingPreviews(selectionKey: selectionKey, playlistID: choice.id)
+                    if result == .arrived, music.core === core {
+                        music.changes.send(.playlists(id: choice.id, deleted: false))
                     }
                 }
             }
@@ -795,22 +681,8 @@ private struct PlaylistChoice: Identifiable {
         let pendingCreateIDs = Set(runner.pendingCreates(selectionKey: selectionKey).map(\.playlistID))
         for choice in choices where pendingCreateIDs.contains(choice.id) { byID[choice.id] = choice }
         choices = (choices.map(\.id) + newIDs).compactMap { byID.removeValue(forKey: $0) }
-        songs = read.songs
-        phase = read.offline || sourceOffline ? .offline : .ready
+        phase = sourceOffline ? .offline : .ready
         replayPendingIntents()
-    }
-
-    nonisolated private static func savedAlbums(core: NativeCore) -> (ids: Set<String>, reliable: Bool) {
-        func ids(_ text: String) -> Set<String> {
-            Set((decodeJSON(text)["rows"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String })
-        }
-        if let text = try? core.browse(page: "Albums", query: "") {
-            // `browse` answers fresh from the server, or flags its cached
-            // answer offline; only the fresh answer proves a saved album.
-            return (ids(text), decodeJSON(text)["offline"] as? Bool != true)
-        }
-        if let text = try? core.cachedPage(page: "Albums", query: "") { return (ids(text), false) }
-        return ([], false)
     }
 
     nonisolated private static func uniqueSongs(_ songs: [[String: Any]]) -> [[String: Any]] {
@@ -845,53 +717,5 @@ private struct PlaylistChoice: Identifiable {
     nonisolated private static func cachedPlaylistEntries(_ id: String, core: NativeCore) -> [[String: Any]] {
         let copy = decodeJSON((try? core.cachedCollection(kind: "playlists", id: id)) ?? "{}")
         return copy["rows"] as? [[String: Any]] ?? []
-    }
-
-    nonisolated private static func matchingJob(_ song: [String: Any], in jobs: [[String: Any]]) -> [String: Any]? {
-        let video = String((song["id"] as? String ?? "").dropFirst(3))
-        // ZayFetch can reuse a job with the same title and artist from another video.
-        let title = recordingText(song["title"])
-        let artist = recordingText(song["artist"])
-        let matches = jobs.filter { job in
-            if job["videoId"] as? String == video { return true }
-            guard !title.isEmpty, !artist.isEmpty else { return false }
-            let tags = job["overrides"] as? [String: Any] ?? [:]
-            return recordingText(tags["title"]) == title && recordingText(tags["artist"]) == artist
-        }
-        return matches.first { ["queued", "running"].contains($0["status"] as? String ?? "") }
-            ?? matches.first { $0["status"] as? String == "done" }
-            ?? matches.first { $0["videoId"] as? String == video }
-    }
-
-    nonisolated private static func libraryID(for song: [String: Any], job: [String: Any], core: NativeCore) -> String? {
-        let result = job["result"] as? [String: Any] ?? [:]
-        if let id = result["songId"] as? String, !id.isEmpty { return id }
-        // A finished job can precede the library scan. As on the server, look
-        // for the same recording, retaining only an unambiguous match.
-        let tags = job["overrides"] as? [String: Any] ?? [:]
-        let title = tags["title"] as? String ?? song["title"] as? String ?? ""
-        let artist = tags["artist"] as? String ?? song["artist"] as? String ?? ""
-        let duration = song["duration"] as? Double ?? 0
-        guard !title.isEmpty, !artist.isEmpty,
-              let text = try? core.api(service: "rest", endpoint: "search3", method: "GET",
-                                       parameters: encodeJSON(["query": "\(artist) \(title)", "songCount": 25,
-                                                                "artistCount": 0, "albumCount": 0])),
-              let search = decodeJSON(text)["searchResult3"] as? [String: Any] else { return nil }
-        let entries = search["song"] as? [[String: Any]] ?? (search["song"] as? [String: Any]).map { [$0] } ?? []
-        let expectedTitle = recordingText(title)
-        let expectedArtist = recordingText(artist)
-        let matches = entries.filter { row in
-            let runtime = row["duration"] as? Double ?? 0
-            return recordingText(row["title"]) == expectedTitle && recordingText(row["artist"]) == expectedArtist
-                && (duration == 0 || runtime == 0 || abs(duration - runtime) <= 25)
-        }
-        guard matches.count == 1, let id = matches.first?["id"] as? String, !id.isEmpty else { return nil }
-        return id
-    }
-
-    nonisolated private static func recordingText(_ value: Any?) -> String {
-        (value as? String ?? "").precomposedStringWithCompatibilityMapping
-            .folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
-            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 }

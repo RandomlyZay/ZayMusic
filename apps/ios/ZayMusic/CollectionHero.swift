@@ -64,7 +64,7 @@ private struct CollectionHeroActions: View {
 
     private var secondary: some View {
         HStack(spacing: 4) {
-            CollectionLibraryActions(kind: catalog.collectionKind, item: catalog.context)
+            CollectionLibraryActions(catalog: catalog)
             if catalog.showsCollectionActions {
                 CollectionPageMenu(catalog: catalog, editOrder: editOrder)
             }
@@ -81,8 +81,9 @@ private struct CollectionLibraryActions: View {
     @EnvironmentObject private var music: Music
     @EnvironmentObject private var presenter: Presenter
     @Environment(\.presentationHost) private var host
-    let kind: String
-    let item: [String: Any]
+    let catalog: Catalog
+    private var kind: String { catalog.collectionKind }
+    private var item: [String: Any] { catalog.context }
 
     @State private var saving = false
     private var saved: Bool { present(item["starred"]) }
@@ -106,7 +107,9 @@ private struct CollectionLibraryActions: View {
             .disabled(saving)
             .accessibilityIdentifier("album-save")
             Button {
-                presenter.present(.playlist(PlaylistSelection(collection: item, kind: kind)), from: host)
+                let tracks = catalog.offline ? [] : catalog.collectionTracks
+                let selection = PlaylistSelection(collection: item, kind: kind, loadedSongs: tracks)
+                presenter.present(.playlist(selection), from: host)
             } label: {
                 Image(systemName: saved ? "checkmark.circle.fill" : "plus.circle")
                     .font(.title2)
@@ -200,7 +203,7 @@ private struct CollectionPageMenu: View {
     var body: some View {
         Menu {
             CollectionMenu(item: catalog.collectionKind == "liked" ? catalog.playContext : catalog.context, kind: catalog.collectionKind,
-                           songs: catalog.collectionTracks)
+                           songs: catalog.collectionTracks, offline: catalog.offline)
             if catalog.ownsPlaylist && !catalog.offline && !catalog.rows.isEmpty {
                 Button(action: editOrder) { Label("Edit order", systemImage: "line.3.horizontal") }
             }

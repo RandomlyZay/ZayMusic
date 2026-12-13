@@ -97,3 +97,42 @@ struct PlaylistMembership: Equatable {
         }
     }
 }
+
+/// Only the selected recordings are exchanged. A finished job alone cannot
+/// confirm that its song has reached the requested label.
+struct LabelMembershipRead {
+    let playlists: [[String: Any]]
+    let savedAlbumIDs: Set<String>
+    let resolved: [String: String]
+    private let failed: Set<String>
+
+    static func request(_ songs: [[String: Any]]) -> [String: Any] {
+        var previews: [String: [String: String]] = [:]
+        for song in songs {
+            guard let id = song["id"] as? String, id.hasPrefix("yt:") else { continue }
+            previews[id] = ["title": song["title"] as? String ?? "", "artist": song["artist"] as? String ?? ""]
+        }
+        return ["songIds": songs.compactMap { $0["id"] as? String }, "previews": previews]
+    }
+
+    init?(_ value: [String: Any], previous: [String: String]) {
+        guard let rows = value["playlists"] as? [[String: Any]],
+              let albums = value["savedAlbumIds"] as? [String],
+              rows.allSatisfy({ $0["id"] is String && $0["matchedIds"] is [String] }) else { return nil }
+        playlists = rows.map { row in
+            var summary = row
+            summary["contains"] = Set(row["matchedIds"] as? [String] ?? []).count
+            return summary
+        }
+        savedAlbumIDs = Set(albums)
+        resolved = previous.merging(value["resolvedPreviews"] as? [String: String] ?? [:]) { _, new in new }
+        failed = Set(value["failedPreviews"] as? [String] ?? [])
+    }
+
+    func downloadResult(for previews: Set<String>, in row: [String: Any]) -> PlaylistMembership.DownloadResult {
+        let ids = previews.compactMap { resolved[$0] }
+        if ids.count == previews.count, let matched = row["matchedIds"] as? [String],
+           OfflineLibrary.downloadArrived(matchedIDs: matched, requiredIDs: Set(ids)) { return .arrived }
+        return previews.isDisjoint(with: failed) ? .waiting : .failed
+    }
+}

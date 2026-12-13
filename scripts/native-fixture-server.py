@@ -193,6 +193,31 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(image)
                 return
+            elif url.path == '/api/fetch/library/label-membership':
+                wanted = set(json.loads(body)['songIds'])
+                rows = []
+                for playlist in PLAYLISTS.values():
+                    ids = [entry['id'] for entry in playlist['entry']]
+                    matched = sorted(wanted.intersection(ids))
+                    summary = {k: v for k, v in playlist.items() if k != 'entry'}
+                    rows.append(dict(summary, songCount=len(ids), contains=len(matched), matchedIds=matched))
+                result = {'playlists': rows, 'savedAlbumIds': [album['id'] for album in ALBUMS]}
+            elif url.path in ('/api/fetch/library/label', '/api/fetch/library/detach'):
+                edit = json.loads(body)
+                entries = PLAYLISTS[edit['id']]['entry']
+                ids = list(dict.fromkeys(edit['songIds']))
+                if edit['op'] == 'addMissing':
+                    missing = [key for key in ids if not any(row['id'] == key for row in entries)]
+                    entries.extend(dict(next(s for s in SONGS if s['id'] == key)) for key in missing)
+                    result = {'added': len(missing)}
+                    if edit.get('jobs'):
+                        result['queued'] = len(edit['jobs'])
+                elif edit['op'] == 'removeSongs':
+                    removed = [{'index': i, 'songId': row['id']} for i, row in enumerate(entries) if row['id'] in ids]
+                    entries[:] = [row for row in entries if row['id'] not in ids]
+                    result = {'removed': removed, 'removedIds': []}
+                else:
+                    status = 400
             elif url.path == '/api/fetch/jobs':
                 result = {'jobs': []}
             elif url.path == '/api/fetch/healthz':

@@ -79,6 +79,24 @@ final class PlaylistLabelOutboxTests: XCTestCase {
         XCTAssertTrue(restored?.pendingPreviews.isEmpty == true)
     }
 
+    func testSyncOnlyRetiresDownloadsFiledInEveryRequestedLabel() {
+        var store = LabelEditStore()
+        let keys = ["yt:a", "yt:b"]
+        for label in ["first", "second"] {
+            store.recordPendingPreviews(selectionKey: keys, playlistID: label, previewIDs: Set(keys))
+        }
+        store.mergeResolvedPreviews(["yt:a": "a", "yt:alias": "other"])
+        let saved = SavedSongs(songs: [["id": "a"], ["id": "b"]], videos: ["yt:a": "a", "yt:b": "b"])
+        let members: [String: Set<String>] = ["first": ["a", "b"], "second": ["a"]]
+        XCTAssertTrue(store.reconcile(saved: saved, members: members))
+        XCTAssertEqual(store.pendingPreviews(selectionKey: keys), ["second": Set(keys)])
+        XCTAssertEqual(store.resolvedPreviews, ["yt:alias": "other"])
+        XCTAssertEqual(store.resolutions(for: keys, saved: saved), ["yt:a": "a", "yt:b": "b"])
+        XCTAssertFalse(store.reconcile(saved: saved, members: members))
+        XCTAssertTrue(store.reconcile(saved: saved, members: ["second": ["a", "b"]]))
+        XCTAssertTrue(store.pendingPreviews.isEmpty)
+    }
+
     func testBulkAndLikeAfterFilingAreAddOnly() {
         XCTAssertTrue(LabelToggleRules.isBulk(collectionPresent: true, songCount: 1))
         XCTAssertTrue(LabelToggleRules.isBulk(collectionPresent: false, songCount: 3))
@@ -97,5 +115,29 @@ final class PlaylistLabelOutboxTests: XCTestCase {
         // Unproven answers never skip the ask.
         XCTAssertTrue(LastLabelRemoval.needsConfirmation(otherLabelsContaining: 1, savedAlbum: false, homesReliable: false, savedAlbumReliable: true))
         XCTAssertTrue(LastLabelRemoval.needsConfirmation(otherLabelsContaining: 0, savedAlbum: true, homesReliable: true, savedAlbumReliable: false))
+    }
+}
+
+final class LabelMembershipReadTests: XCTestCase {
+    func testOnlyPreviewIdentityIsSentAndAJobAloneIsNotArrival() throws {
+        let query = LabelMembershipRead.request([
+            ["id": "lib", "title": "Library", "album": "album"],
+            ["id": "yt:a", "title": "Song", "artist": "Artist", "artwork": "unused"]
+        ])
+        XCTAssertEqual(query["songIds"] as? [String], ["lib", "yt:a"])
+        XCTAssertEqual(query["previews"] as? [String: [String: String]],
+                       ["yt:a": ["title": "Song", "artist": "Artist"]])
+        let read = try XCTUnwrap(LabelMembershipRead([
+            "playlists": [["id": "p", "matchedIds": ["b", "b"]]],
+            "savedAlbumIds": ["album"], "resolvedPreviews": ["yt:b": "b"], "failedPreviews": ["yt:c"]
+        ], previous: ["yt:a": "a"]))
+        let row = read.playlists[0]
+        XCTAssertEqual(row["contains"] as? Int, 1)
+        XCTAssertEqual(read.savedAlbumIDs, ["album"])
+        XCTAssertEqual(read.downloadResult(for: ["yt:a", "yt:b"], in: row), .waiting)
+        XCTAssertEqual(read.downloadResult(for: ["yt:b"], in: row), .arrived)
+        XCTAssertEqual(read.downloadResult(for: ["yt:c"], in: row), .failed)
+        XCTAssertEqual(read.downloadResult(for: ["yt:a", "yt:b"], in: ["matchedIds": ["a", "b"]]), .arrived)
+        XCTAssertNil(LabelMembershipRead(["playlists": [["id": "p"]], "savedAlbumIds": []], previous: [:]))
     }
 }

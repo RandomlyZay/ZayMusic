@@ -299,31 +299,26 @@ fn label_add_preview_only_queues_one_job_and_no_library_request() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 #[test]
-fn label_add_mixed_queues_preview_then_one_label_post() {
-    let (core, dir, server) = fixture(vec![
-        Call {
-            method: "POST",
-            path: "/api/fetch/jobs",
-            body: json!({"videoId":"video","playlistIds":["pl"],"overrides":{"title":"Preview","artist":"Artist"}}),
-            response: json!({"job":{"id":"fake-job"}}),
-        },
-        Call {
-            method: "POST",
-            path: "/api/fetch/library/label",
-            body: json!({"op":"addMissing","id":"pl","songIds":["a","b"]}),
-            response: json!({"added": 2}),
-        },
-    ]);
+fn label_add_mixed_sends_one_post_including_all_previews() {
+    let (core, dir, server) = fixture(vec![Call {
+        method: "POST",
+        path: "/api/fetch/library/label",
+        body: json!({"op":"addMissing","id":"pl","songIds":["a","b"],"jobs":[
+            {"videoId":"video001","playlistIds":["pl"],"overrides":{"title":"Preview","artist":"Artist"}},
+            {"videoId":"video002","playlistIds":["pl"],"overrides":{"album":"Record","track":2}}
+        ]}),
+        response: json!({"added": 2, "queued": 2}),
+    }]);
     let result: Value = serde_json::from_str(
         &core
             .playlist_command(
-                json!({"op":"labelAdd","id":"pl","songs":[{"id":"yt:video","title":"Preview","artist":"Artist"},{"id":"a"},{"id":"b"},{"id":"a"}]})
+                json!({"op":"labelAdd","id":"pl","songs":[{"id":"yt:video001","title":"Preview","artist":"Artist"},{"id":"a"},{"id":"b"},{"id":"a"},{"id":"yt:video002","album":"Record","track":2}]})
                     .to_string(),
             )
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(result, json!({"added": 2, "queued": 1}));
+    assert_eq!(result, json!({"added": 2, "queued": 2}));
     server.join().unwrap();
     drop(core);
     std::fs::remove_dir_all(dir).unwrap();
@@ -428,6 +423,46 @@ fn label_remove_rejects_a_response_without_removed_positions() {
     assert!(core
         .playlist_command(json!({"op":"labelRemove","id":"pl","songIds":["a"]}).to_string())
         .is_err());
+    server.join().unwrap();
+    drop(core);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn failed_label_batch_remembers_each_target_and_retry_clears_attention() {
+    let call = || Call {
+        method: "POST",
+        path: "/api/fetch/library/label",
+        body: json!({"op":"addMissing","id":"pl","songIds":[],"jobs":[
+            {"videoId":"video001","playlistIds":["earlier","pl"],"overrides":{"title":"First"}},
+            {"videoId":"video002","playlistIds":["pl"],"overrides":{}}
+        ]}),
+        response: json!({"added":0,"queued":2}),
+    };
+    let (core, dir, server) = fixture(vec![
+        Call {
+            response: json!({"added":0}),
+            ..call()
+        },
+        call(),
+    ]);
+    let first = "acquisition:queue:yt:video001".to_string();
+    let second = "acquisition:queue:yt:video002".to_string();
+    core.setting(
+        first.clone(),
+        Some(json!({"request":{"playlistIds":["earlier"]}}).to_string()),
+    )
+    .unwrap();
+    let command = json!({"op":"labelAdd","id":"pl","songs":[{"id":"yt:video001","title":"First"},{"id":"yt:video002"}]}).to_string();
+    assert!(core.playlist_command(command.clone()).is_err());
+    for key in [&first, &second] {
+        assert_ne!(core.setting(key.clone(), None).unwrap(), "null");
+    }
+    let result: Value = serde_json::from_str(&core.playlist_command(command).unwrap()).unwrap();
+    assert_eq!(result, json!({"added":0,"queued":2}));
+    for key in [first, second] {
+        assert_eq!(core.setting(key, None).unwrap(), "null");
+    }
     server.join().unwrap();
     drop(core);
     std::fs::remove_dir_all(dir).unwrap();

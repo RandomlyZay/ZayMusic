@@ -348,6 +348,18 @@ impl NativeCore {
         mut request: Value,
         attention: &mut crate::observer::AttentionChange<'_>,
     ) -> Result<String> {
+        let key = self.prepare_acquisition(&song, &mut request)?;
+        let result = self.api(
+            "fetch".into(),
+            "jobs".into(),
+            "POST".into(),
+            request.to_string(),
+        );
+        self.finish_acquisition(&key, &song, &request, result.is_ok(), attention)?;
+        result
+    }
+
+    pub(crate) fn prepare_acquisition(&self, song: &Value, request: &mut Value) -> Result<String> {
         if let Some(overrides) = request["overrides"].as_object_mut() {
             overrides.retain(|_, value| !value.is_null());
         }
@@ -366,30 +378,32 @@ impl NativeCore {
                 request["playlistIds"] = json!(targets);
             }
         }
-        let result = self.api(
-            "fetch".into(),
-            "jobs".into(),
-            "POST".into(),
-            request.to_string(),
-        );
-        match &result {
-            Ok(_) => {
-                attention.changed |= self
-                    .db
-                    .lock()
-                    .map_err(|_| err("Catalog unavailable"))?
-                    .execute("DELETE FROM kv WHERE key=?1", [key])
-                    .map_err(|_| err("Cannot clear failure"))?
-                    > 0;
-            }
-            Err(_) => {
-                self.setting(
-                    key,
-                    Some(json!({"song":song,"request":request}).to_string()),
-                )?;
-                attention.changed = true;
-            }
+        Ok(key)
+    }
+
+    pub(crate) fn finish_acquisition(
+        &self,
+        key: &str,
+        song: &Value,
+        request: &Value,
+        accepted: bool,
+        attention: &mut crate::observer::AttentionChange<'_>,
+    ) -> Result<()> {
+        if accepted {
+            attention.changed |= self
+                .db
+                .lock()
+                .map_err(|_| err("Catalog unavailable"))?
+                .execute("DELETE FROM kv WHERE key=?1", [key])
+                .map_err(|_| err("Cannot clear failure"))?
+                > 0;
+        } else {
+            self.setting(
+                key.to_owned(),
+                Some(json!({"song":song,"request":request}).to_string()),
+            )?;
+            attention.changed = true;
         }
-        result
+        Ok(())
     }
 }

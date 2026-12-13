@@ -165,6 +165,37 @@ struct LabelEditStore: Codable, Equatable {
         resolvedPreviews.merge(resolved) { _, new in new }
     }
 
+    /// Only exact video IDs can substitute for the server's confirmed mapping.
+    /// Supplying no title or duration disables recording-based matching.
+    func resolutions(for selection: [String], saved: SavedSongs?) -> [String: String] {
+        var result: [String: String] = [:]
+        for key in selection where key.hasPrefix("yt:") {
+            result[key] = saved?.match(["id": key])?["id"] as? String ?? resolvedPreviews[key]
+        }
+        return result
+    }
+
+    /// Most sheets close before a download finishes. Retire that bookkeeping
+    /// on full sync so each future tap only has to persist outstanding work.
+    mutating func reconcile(saved: SavedSongs, members: [String: Set<String>]) -> Bool {
+        var changed = false
+        for (selection, labels) in pendingPreviews {
+            for (label, videos) in labels {
+                guard let filed = members[label] else { continue }
+                let ids = resolutions(for: videos, saved: saved)
+                guard ids.count == videos.count, ids.values.allSatisfy(filed.contains) else { continue }
+                pendingPreviews[selection]?[label] = nil
+                changed = true
+            }
+            if pendingPreviews[selection]?.isEmpty == true { pendingPreviews[selection] = nil }
+        }
+        for (key, id) in resolvedPreviews where saved.match(["id": key])?["id"] as? String == id {
+            resolvedPreviews[key] = nil
+            changed = true
+        }
+        return changed
+    }
+
     func encoded() -> String? {
         guard let data = try? JSONEncoder().encode(self) else { return nil }
         return String(data: data, encoding: .utf8)

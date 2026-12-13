@@ -8,6 +8,7 @@ struct CollectionMenu: View {
     let kind: String
     var page = ""
     var songs: [[String: Any]]?
+    var offline = false
 
     private var id: String {
         if kind == "liked" { return "liked" }
@@ -62,7 +63,9 @@ struct CollectionMenu: View {
             }
             if (album && songs == nil) || kind == "playlists" {
                 Button {
-                    presenter.present(.playlist(PlaylistSelection(collection: collection, kind: kind)), from: host)
+                    let selection = PlaylistSelection(collection: collection, kind: kind,
+                                                      loadedSongs: offline ? [] : songs ?? [])
+                    presenter.present(.playlist(selection), from: host)
                 } label: { Label("Label all songs", systemImage: "tag") }
                 .disabled(songs?.isEmpty == true)
             }
