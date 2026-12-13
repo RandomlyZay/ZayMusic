@@ -188,6 +188,60 @@ extension OfflineLibraryTests {
 }
 
 extension OfflineLibraryTests {
+    private func labelledLibrary() throws -> OfflineLibrary {
+        var response = snapshot
+        response["labels"] = [
+            ["name": "Rock", "id": "rock", "songCount": 2, "songIds": ["a", "b", "a"]],
+            ["name": "Pop", "id": "pop", "songCount": 3, "songIds": ["b", "c"]],
+            ["name": "Listen (M)", "id": "inbox", "songCount": 1, "songIds": ["a"]],
+            ["name": "Rock again", "id": "rock", "songCount": 9, "songIds": ["c"]],
+            ["name": "No members", "id": "empty", "songCount": 4],
+            ["name": "Missing id", "songCount": 1, "songIds": ["a"]],
+        ]
+        return try XCTUnwrap(OfflineLibrary(response))
+    }
+
+    func testLabelChoicesCountDistinctMatchesDedupeAndFilterSources() throws {
+        let library = try labelledLibrary()
+        let rows = library.labelChoices(forSongIDs: ["a", "a", "b", "", "z", "b"])
+        XCTAssertEqual(rows.compactMap { $0["id"] as? String }, ["rock", "pop", "empty"])
+        XCTAssertEqual(rows.first?["contains"] as? Int, 2)
+        XCTAssertEqual(rows.first?["matchedIds"] as? [String], ["a", "b"])
+        XCTAssertEqual(rows.first?["songCount"] as? Int, 2)
+        XCTAssertNil(rows.first?["songIds"])
+        XCTAssertEqual(rows.dropFirst().first?["contains"] as? Int, 1)
+        XCTAssertEqual(rows.dropFirst().first?["matchedIds"] as? [String], ["b"])
+        XCTAssertEqual(rows.last?["contains"] as? Int, 0)
+        XCTAssertEqual(rows.last?["matchedIds"] as? [String], [])
+        XCTAssertTrue(library.labelChoices(forSongIDs: []).allSatisfy { $0["contains"] as? Int == 0 })
+    }
+
+    func testConfirmedLabelEditsFoldIntoLocalMembership() throws {
+        var library = try labelledLibrary()
+        library.applyLabelMembership(playlistID: "rock", songIDs: ["b", "b", "c"], added: true)
+        XCTAssertEqual(library.labelMembers["rock"], ["a", "b", "c"])
+        XCTAssertEqual(library.labels.first { $0["id"] as? String == "rock" }?["songCount"] as? Int, 3)
+        library.applyLabelMembership(playlistID: "rock", songIDs: ["a", "missing"], added: false)
+        XCTAssertEqual(library.labelMembers["rock"], ["b", "c"])
+        XCTAssertEqual(library.labels.first { $0["id"] as? String == "rock" }?["songCount"] as? Int, 2)
+        library.applyLabelMembership(playlistID: "unknown", songIDs: ["a"], added: true)
+        XCTAssertNil(library.labelMembers["unknown"])
+        library.registerCreatedLabel(id: "fresh", name: "Fresh")
+        XCTAssertEqual(library.labelMembers["fresh"], [])
+        library.registerCreatedLabel(id: "fresh", name: "Fresh again")
+        XCTAssertEqual(library.labels.filter { $0["id"] as? String == "fresh" }.count, 1)
+        XCTAssertEqual(library.labelChoices(forSongIDs: ["b"]).first?["id"] as? String, "fresh")
+    }
+
+    func testDownloadArrivalNeedsEveryResolvedIDInMatchedSubset() {
+        XCTAssertTrue(OfflineLibrary.downloadArrived(matchedIDs: ["a", "b", "b"], requiredIDs: ["a", "b"]))
+        XCTAssertFalse(OfflineLibrary.downloadArrived(matchedIDs: ["a"], requiredIDs: ["a", "b"]))
+        XCTAssertFalse(OfflineLibrary.downloadArrived(matchedIDs: ["a", "b"], requiredIDs: []))
+        XCTAssertFalse(OfflineLibrary.downloadArrived(matchedIDs: [], requiredIDs: ["a"]))
+    }
+}
+
+extension OfflineLibraryTests {
     func testRemovalChecksSavedAlbumsAndRegularLabelsOnly() throws {
         var response = snapshot
         response["labels"] = [["name": "Listen (M)", "id": "inbox", "songIds": ["a"]],

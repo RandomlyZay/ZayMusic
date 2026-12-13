@@ -45,6 +45,11 @@ import UIKit
             guard let self, !self.updatingViews else { return }
             switch change {
             case .playlists, .library, .management, .tags:
+                // A confirmed edit begins here, often before the label sheet
+                // hears about it. Bumping the version makes any sync read
+                // already in flight discard its stale snapshot on completion
+                // and re-read instead of overwriting newer local state.
+                self.editVersion += 1
                 self.afterMutation()
             default: break
             }
@@ -85,6 +90,42 @@ import UIKit
                 self?.request(refresh: true)
             }
         }
+    }
+
+    /// Instant label-sheet seed from the in-memory catalog, or nil when no
+    /// complete snapshot exists yet (the sheet then uses its on-disk cache).
+    struct LabelSeed {
+        let rows: [[String: Any]]
+        let albumIDs: Set<String>
+    }
+
+    func labelSeed(forSongIDs songIDs: [String]) -> LabelSeed? {
+        guard let catalog else { return nil }
+        return LabelSeed(rows: catalog.labelChoices(forSongIDs: songIDs), albumIDs: catalog.albumIDs)
+    }
+
+    /// A server-confirmed label edit folds into the local sets immediately,
+    /// so reopening the sheet cannot show the pre-edit checkmarks. Unknown
+    /// labels invalidate the snapshot and force the next sync to re-read.
+    /// Either way the version bump discards any read already in flight.
+    func noteConfirmedLabelEdit(playlistID: String, songIDs: [String], added: Bool) {
+        editVersion += 1
+        guard var current = catalog, !playlistID.isEmpty else { return }
+        guard current.labels.contains(where: { $0["id"] as? String == playlistID }) else {
+            catalog = nil
+            return
+        }
+        current.applyLabelMembership(playlistID: playlistID, songIDs: songIDs, added: added)
+        catalog = current
+        labels = current.labels
+    }
+
+    func noteCreatedLabel(id: String, name: String) {
+        editVersion += 1
+        guard var current = catalog else { return }
+        current.registerCreatedLabel(id: id, name: name)
+        catalog = current
+        labels = current.labels
     }
 
     func hasOtherHome(_ song: [String: Any], excluding label: String) -> Bool {

@@ -262,7 +262,9 @@ private struct PlaylistChoiceRow: View {
         case .all: return ("checkmark.circle.fill", Theme.accent, "With this label")
         }
     }
-    private var pendingNote: String { "Saving…" }
+    // Only reached for acknowledged, durable preview jobs still downloading;
+    // an in-flight save flips the checkmark without this note.
+    private var pendingNote: String { "Downloading…" }
 
     var body: some View {
         Button(action: action) {
@@ -332,6 +334,11 @@ private struct PlaylistChoice: Identifiable {
     private var songs: [[String: Any]] = []
     private var sourceWasOffline = false
     private weak var loadedCore: NativeCore?
+    private weak var loadedMusic: Music?
+    /// Set when the server answered the legacy membership read fresh, which
+    /// proves the one-round-trip endpoint is absent; later reads skip it
+    /// instead of burdening a failing network on every retry.
+    private var legacyMembershipCoreID: ObjectIdentifier?
     private var activeSelection: PlaylistSelection?
     private var loading = false
     private var revision = 0
@@ -377,6 +384,7 @@ private struct PlaylistChoice: Identifiable {
             return
         }
         loadedCore = core
+        loadedMusic = music
         activeSelection = selection
         runner.attach(music: music)
         runner.onEvent = { [weak self] event in self?.handle(event) ?? false }
@@ -390,23 +398,43 @@ private struct PlaylistChoice: Identifiable {
             songCount = sourceSongs.count
             songs = Self.applying(runner.resolvedPreviews, to: sourceSongs)
             if choices.isEmpty {
-                let songIDs = Set(songs.compactMap { $0["id"] as? String })
-                let cached = await Task.detached { Self.cachedChoices(core: core, songIDs: songIDs) }.value
-                guard !Task.isCancelled, music.core === core else { return }
-                if !cached.isEmpty {
+                let songIDList = songs.compactMap { $0["id"] as? String }
+                let songIDs = Set(songIDList)
+                // Ready immediately from the synced in-memory catalog when one
+                // exists; the on-disk cache is only the no-catalog fallback.
+                // Reliability flags stay unset until the fresh read lands, so
+                // the ask-before-last-removal guard keeps asking meanwhile.
+                if let seed = music.librarySync.labelSeed(forSongIDs: songIDList) {
+                    savedAlbumIDs = seed.albumIDs
                     let pending = runner.pendingPreviews(selectionKey: selectionKey)
-                    choices = ordered(cached).compactMap { row in
+                    choices = ordered(seed.rows).compactMap { row in
                         PlaylistChoice(row: row, selectionCount: songIDs.count,
                                        awaitingDownload: (row["id"] as? String).flatMap { pending[$0] } != nil)
                     }
                     phase = .ready
                     replayPendingIntents()
+                } else {
+                    let cached = await Task.detached { Self.cachedChoices(core: core, songIDs: songIDs) }.value
+                    guard !Task.isCancelled, music.core === core else { return }
+                    if !cached.isEmpty {
+                        let pending = runner.pendingPreviews(selectionKey: selectionKey)
+                        choices = ordered(cached).compactMap { row in
+                            PlaylistChoice(row: row, selectionCount: songIDs.count,
+                                           awaitingDownload: (row["id"] as? String).flatMap { pending[$0] } != nil)
+                        }
+                        phase = .ready
+                        replayPendingIntents()
+                    }
                 }
             }
             let before = revision
             let read = try await readMembership(core: core, pending: runner.pendingPreviews(selectionKey: selectionKey),
-                                                resolved: runner.resolvedPreviews, needsSavedAlbums: true)
+                                                resolved: runner.resolvedPreviews, needsSavedAlbums: true,
+                                                preferLegacy: legacyMembershipCoreID == ObjectIdentifier(core))
+            // A tap (or runner event) during the read bumped the revision:
+            // the reply is stale for this sheet and must not clobber it.
             guard before == revision, !Task.isCancelled, music.core === core else { return }
+            if read.usedLegacy, !read.offline { legacyMembershipCoreID = ObjectIdentifier(core) }
             runner.mergeResolvedPreviews(read.resolved)
             apply(read, core: core, music: music, sourceOffline: source.offline)
         } catch {
@@ -419,8 +447,10 @@ private struct PlaylistChoice: Identifiable {
         let before = revision
         do {
             let read = try await readMembership(core: core, pending: runner.pendingPreviews(selectionKey: selectionKey),
-                                                resolved: runner.resolvedPreviews, needsSavedAlbums: false)
+                                                resolved: runner.resolvedPreviews, needsSavedAlbums: false,
+                                                preferLegacy: legacyMembershipCoreID == ObjectIdentifier(core))
             guard before == revision, !loading, !Task.isCancelled, music.core === core else { return }
+            if read.usedLegacy, !read.offline { legacyMembershipCoreID = ObjectIdentifier(core) }
             runner.mergeResolvedPreviews(read.resolved)
             apply(read, core: core, music: music, sourceOffline: sourceWasOffline)
         } catch {
@@ -546,6 +576,7 @@ private struct PlaylistChoice: Identifiable {
         revision += 1
         switch event {
         case .created(let tempID, let realID, let name):
+            loadedMusic?.librarySync.noteCreatedLabel(id: realID, name: name)
             guard let index = choices.firstIndex(where: { $0.id == tempID }) else { return true }
             let old = choices[index]
             var row = old.artwork
@@ -558,11 +589,18 @@ private struct PlaylistChoice: Identifiable {
             }
             if createdID == tempID { createdID = realID }
         case .added(let op, let count, let queued):
+            // Confirmed library songs join the in-memory sets now; queued
+            // previews are not members until their arrival is confirmed.
+            loadedMusic?.librarySync.noteConfirmedLabelEdit(playlistID: op.playlistID,
+                                                            songIDs: op.songIDs.filter { !$0.hasPrefix("yt:") },
+                                                            added: true)
             guard let index = choices.firstIndex(where: { $0.id == op.playlistID }) else { return true }
             var copy = choices[index]
             _ = copy.membership.finish(.added(count: count, queued: queued))
             choices[index] = copy
-        case .removed(let op, let positions, _):
+        case .removed(let op, let positions, let removedIDs):
+            let gone = removedIDs.isEmpty ? positions.compactMap { $0["songId"] as? String } : removedIDs
+            loadedMusic?.librarySync.noteConfirmedLabelEdit(playlistID: op.playlistID, songIDs: gone, added: false)
             if let index = choices.firstIndex(where: { $0.id == op.playlistID }) {
                 var copy = choices[index]
                 _ = copy.membership.finish(.removed(count: positions.count))
@@ -570,6 +608,7 @@ private struct PlaylistChoice: Identifiable {
             }
             if !positions.isEmpty { accumulateUndo(playlistID: op.playlistID, positions: positions) }
         case .inserted(let op, let restored):
+            loadedMusic?.librarySync.noteConfirmedLabelEdit(playlistID: op.playlistID, songIDs: op.songIDs, added: true)
             guard let index = choices.firstIndex(where: { $0.id == op.playlistID }),
                   choices[index].membership.saving == .add else { return true }
             var copy = choices[index]
@@ -641,10 +680,18 @@ private struct PlaylistChoice: Identifiable {
         let downloads: [String: PlaylistMembership.DownloadResult]
         let savedAlbumIDs: Set<String>?
         let savedAlbumReliable: Bool
+        let usedLegacy: Bool
     }
 
+    /// One round-trip for regular selections: `library/label-membership`
+    /// returns the summaries, distinct `matchedIds` and saved albums in a
+    /// single POST. Previews still resolve through the jobs list first, and
+    /// the legacy per-playlist read remains only as a fallback for servers
+    /// without the endpoint. Arrival is confirmed via matched IDs, never
+    /// assumed from a finished job.
     private func readMembership(core: NativeCore, pending: [String: Set<String>],
-                                resolved previous: [String: String], needsSavedAlbums: Bool) async throws -> MembershipRead {
+                                resolved previous: [String: String], needsSavedAlbums: Bool,
+                                preferLegacy: Bool) async throws -> MembershipRead {
         let originals = sourceSongs
         return try await Task.detached {
             let previews = originals.filter { !isLibrarySong($0) }
@@ -664,29 +711,67 @@ private struct PlaylistChoice: Identifiable {
                 }
             }
             let songs = Self.applying(resolved, to: originals)
-            let value = decodeJSON(try core.playlistMembership(songsJson: encodeJSON(songs)))
-            guard let playlists = value["playlists"] as? [[String: Any]] else {
-                throw CocoaError(.fileReadCorruptFile)
+            let songIDs = OfflineLibrary.distinctIDs(songs.compactMap { $0["id"] as? String })
+            var playlists: [[String: Any]]?
+            var offline = false
+            var usedLegacy = false
+            var matchedByID: [String: Set<String>] = [:]
+            var saved: (ids: Set<String>, reliable: Bool)?
+            if !preferLegacy,
+               let text = try? core.api(service: "fetch", endpoint: "library/label-membership",
+                                        method: "POST", parameters: encodeJSON(["songIds": songIDs])) {
+                let value = decodeJSON(text)
+                if let rows = value["playlists"] as? [[String: Any]] {
+                    offline = value["offline"] as? Bool == true
+                    playlists = rows.map { row in
+                        guard let id = row["id"] as? String, !id.isEmpty,
+                              let matched = row["matchedIds"] as? [String] else { return row }
+                        let distinct = Set(OfflineLibrary.distinctIDs(matched))
+                        matchedByID[id] = distinct
+                        var copy = row
+                        copy["contains"] = distinct.count
+                        return copy
+                    }
+                    if let ids = value["savedAlbumIds"] as? [String] { saved = (Set(ids), true) }
+                }
             }
-            let offline = value["offline"] as? Bool == true
+            if playlists == nil {
+                let value = decodeJSON(try core.playlistMembership(songsJson: encodeJSON(songs)))
+                guard let rows = value["playlists"] as? [[String: Any]] else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                playlists = rows
+                offline = value["offline"] as? Bool == true
+                usedLegacy = true
+            }
             var downloads: [String: PlaylistMembership.DownloadResult] = [:]
             if !offline {
                 for (id, previewIDs) in pending {
                     let libraryIDs = previewIDs.compactMap { resolved[$0] }
                     if libraryIDs.count == previewIDs.count {
                         // The job being done only means the song is in the library. ZayFetch
-                        // attaches it to playlists separately, so confirm the actual entries.
-                        let entries = Self.cachedPlaylistEntries(id, core: core)
-                        let entryIDs = Set(entries.compactMap { $0["id"] as? String })
-                        if Set(libraryIDs).isSubset(of: entryIDs) { downloads[id] = .arrived; continue }
+                        // attaches it to playlists separately, so confirm the actual
+                        // membership: matched IDs when the server sent them, else entries.
+                        if let matched = matchedByID[id] {
+                            if OfflineLibrary.downloadArrived(matchedIDs: Array(matched),
+                                                              requiredIDs: Set(libraryIDs)) {
+                                downloads[id] = .arrived
+                                continue
+                            }
+                        } else {
+                            let entries = Self.cachedPlaylistEntries(id, core: core)
+                            let entryIDs = Set(entries.compactMap { $0["id"] as? String })
+                            if Set(libraryIDs).isSubset(of: entryIDs) { downloads[id] = .arrived; continue }
+                        }
                     }
                     if !previewIDs.isDisjoint(with: failed) { downloads[id] = .failed }
                 }
             }
-            let saved: (ids: Set<String>, reliable: Bool)? = needsSavedAlbums ? Self.savedAlbums(core: core) : nil
-            return MembershipRead(songs: songs, playlists: playlists, offline: offline,
+            if needsSavedAlbums, saved == nil { saved = Self.savedAlbums(core: core) }
+            return MembershipRead(songs: songs, playlists: playlists ?? [], offline: offline,
                                   resolved: resolved, downloads: downloads,
-                                  savedAlbumIDs: saved?.ids, savedAlbumReliable: saved?.reliable ?? false)
+                                  savedAlbumIDs: saved?.ids, savedAlbumReliable: saved?.reliable ?? false,
+                                  usedLegacy: usedLegacy)
         }.value
     }
 
