@@ -83,6 +83,7 @@ private struct CollectionSortMenu: View {
 }
 
 private struct CollectionPageList: View {
+    @EnvironmentObject private var music: Music
     @ObservedObject var catalog: Catalog
     let entries: [CatalogRow]
     let editingOrder: Bool
@@ -100,6 +101,9 @@ private struct CollectionPageList: View {
                 contentRows
             }
             .listStyle(.plain)
+            .task(id: entries.first?.id) {
+                await music.preparePreview(entries.first?.id.item)
+            }
         }
     }
 

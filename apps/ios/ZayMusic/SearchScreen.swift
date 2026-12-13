@@ -433,6 +433,7 @@ private struct SearchRows: View {
     private var groups: [CatalogSection] { searchSections(sections, rowCount: rows.count, highlightFirst: highlightFirst) }
 
     var body: some View {
+        let firstPreview = firstPreviewID(rows)
         ForEach(groups) { section in
             Section {
                 ForEach(CatalogRow.entries(Array(rows[section.range]), kind: catalog.kind,
@@ -442,21 +443,14 @@ private struct SearchRows: View {
                             .accessibilityElement(children: .contain)
                             .accessibilityIdentifier("search-top-result")
                             .task(id: entry.id) {
-                                guard !music.fixture, entry.id.kind == "songs",
-                                      let id = entry.value["id"] as? String, id.hasPrefix("yt:"),
-                                      let core = music.core else { return }
-                                try? await Task.sleep(for: .milliseconds(250))
-                                guard !Task.isCancelled else { return }
-                                let body = encodeJSON(["videoIds": [String(id.dropFirst(3))]])
-                                _ = await Task.detached(priority: .utility) {
-                                    let match = try? core.setting(key: "library.video." + id.dropFirst(3), value: nil)
-                                    guard match == "null" else { return }
-                                    _ = try? core.api(service: "fetch", endpoint: "preview/warm",
-                                                  method: "POST", parameters: body)
-                                }.value
+                                if entry.id.item == firstPreview { await music.preparePreview(firstPreview) }
                             }
+
                     } else {
                         SearchResultRow(entry: entry, tapped: tapped)
+                            .task(id: entry.id) {
+                                if entry.id.item == firstPreview { await music.preparePreview(firstPreview) }
+                            }
                     }
                 }
             } header: {

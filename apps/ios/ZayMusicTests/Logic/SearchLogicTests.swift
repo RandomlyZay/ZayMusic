@@ -3,6 +3,11 @@ import XCTest
 @testable import ZayMusic
 
 final class SearchLogicTests: XCTestCase {
+    func testOnlyFirstPreviewNeedsPreparation() {
+        XCTAssertNil(firstPreviewID([["id": "saved"]]))
+        XCTAssertEqual(firstPreviewID([["id": "saved"], ["id": "yt:first"], ["id": "yt:next"]]), "yt:first")
+    }
+
     func testRecentSearchesKeepTheNewestTen() {
         var searches = RecentSearches()
         for index in 1...12 { searches.record("query \(index)") }

@@ -82,7 +82,7 @@ struct PlaylistPickerSheet: View {
                             isPresented: Binding(get: { model.confirmationChoiceID != nil },
                                                  set: { if !$0 { model.cancelRemoval() } }),
                             presenting: model.confirmationChoice) { choice in
-            Button("Remove label", role: .destructive) { model.confirmRemoval() }
+            Button("Remove label", role: .destructive) { model.confirmRemoval(choice.id) }
                 .frame(minHeight: 44)
             Button("Keep label", role: .cancel) { model.cancelRemoval() }
                 .frame(minHeight: 44)
@@ -453,8 +453,7 @@ private struct PlaylistChoice: Identifiable {
         applyToggle(id: choice.id, edit: edit)
     }
 
-    func confirmRemoval() {
-        guard let id = confirmationChoiceID else { return }
+    func confirmRemoval(_ id: String) {
         confirmationChoiceID = nil
         guard let current = choices.first(where: { $0.id == id }), current.membership.mark == .all else { return }
         applyToggle(id: id, edit: .remove)

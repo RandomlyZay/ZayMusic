@@ -199,3 +199,9 @@ func searchSections(_ sections: [[String: Any]], rowCount: Int, highlightFirst: 
         return range.isEmpty ? nil : CatalogSection(id: group.id, range: range)
     }
 }
+
+
+/// A saved top result can start locally. Warm the first stream in view instead.
+func firstPreviewID(_ rows: [[String: Any]]) -> String? {
+    rows.lazy.compactMap { $0["id"] as? String }.first { $0.hasPrefix("yt:") }
+}

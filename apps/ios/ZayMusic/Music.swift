@@ -395,6 +395,20 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         return phoneAudioURL(url, supportsOpus: phoneSupportsOpus)
     }
 
+    /// Prepare one likely stream while its row is visible. Playback never
+    /// waits for this task, and exact library matches use the stored copy.
+    func preparePreview(_ id: String?) async {
+        guard !fixture, let id, id.hasPrefix("yt:"), let core else { return }
+        do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+        guard !Task.isCancelled, self.core === core else { return }
+        let video = String(id.dropFirst(3))
+        await Task.detached(priority: .utility) {
+            guard (try? core.setting(key: "library.video." + video, value: nil)) == "null" else { return }
+            _ = try? core.api(service: "fetch", endpoint: "preview/warm", method: "POST",
+                              parameters: encodeJSON(["videoIds": [video]]))
+        }.value
+    }
+
     func topUpUpcoming() {
         guard let core, let current = player.currentItem else { return }
         let started = ProcessInfo.processInfo.systemUptime
