@@ -24,6 +24,9 @@ from fastapi.responses import FileResponse, Response
 _CACHE = Path(tempfile.gettempdir()) / "zay-iphone-aac"
 _MAX_BYTES = 2 * 1024**3
 _MAX_AGE = 24 * 3600
+# Encodes time out at 240s and keep refreshing a partial's mtime while they
+# write, so an hour-old partial cannot be in flight.
+_PARTIAL_MAX_AGE = 3600
 _LOCKS = tuple(threading.Lock() for _ in range(64))
 _ENCODERS = threading.BoundedSemaphore(2)
 _RANGE_ENCODERS = threading.BoundedSemaphore(2)
@@ -58,6 +61,8 @@ def forget(source: Path) -> None:
 
 
 def _trim(now: float) -> None:
+    # Scan without _CACHE_LOCK so a big cache cannot stall reader
+    # registration or release; re-check _READERS under the lock per eviction.
     entries = []
     size = 0
     for pattern in ("*.m4a", "*.mp4"):
@@ -67,12 +72,21 @@ def _trim(now: float) -> None:
             except OSError:
                 continue
             size += stat.st_size
-            if path not in _READERS:
-                entries.append((stat.st_mtime, stat.st_size, path))
+            entries.append((stat.st_mtime, stat.st_size, path))
+    for path in _CACHE.glob("*.partial"):
+        try:
+            stale = path.stat().st_mtime < now - _PARTIAL_MAX_AGE
+        except OSError:
+            continue
+        if stale:
+            path.unlink(missing_ok=True)
     for accessed, count, path in sorted(entries):
         if size <= _MAX_BYTES and accessed >= now - _MAX_AGE:
             break
-        path.unlink(missing_ok=True)
+        with _CACHE_LOCK:
+            if path in _READERS:
+                continue
+            path.unlink(missing_ok=True)
         size -= count
 
 
@@ -123,8 +137,7 @@ def _serve(source: Path, suffix: str, *, interactive: bool) -> FileResponse:
                 with slots, _LOCKS[int(key[:2], 16) % len(_LOCKS)]:
                     if not target.exists():
                         _encode(source, target)
-                        with _CACHE_LOCK:
-                            _trim(time.time())
+                        _trim(time.time())
             return _AudioFile(target, media_type="audio/mp4", headers={"Cache-Control": "private, no-store"})
         except BaseException:
             _release(target)

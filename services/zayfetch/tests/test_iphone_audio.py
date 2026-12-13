@@ -1,7 +1,9 @@
 """Interactive audio and complete offline renditions of the same library track."""
 
 import json
+import os
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -110,6 +112,21 @@ def test_bounded_cache_evicts_old_copies_but_keeps_active_reader(library, monkey
     monkeypatch.setattr(iphone_audio, "_READERS", {active: 1})
     iphone_audio._trim(0)
     assert active.exists() and not old.exists()
+
+
+def test_trim_removes_stale_partials_but_keeps_fresh(library):
+    # A killed encode leaves its .partial behind; encodes refresh mtime
+    # while writing and time out at 240s, so only hour-old ones are stale.
+    cache = iphone_audio._CACHE
+    cache.mkdir()
+    fresh = cache / "fresh.partial"
+    fresh.write_bytes(b"in flight")
+    stale = cache / "stale.partial"
+    stale.write_bytes(b"abandoned")
+    old = time.time() - 7200
+    os.utime(stale, (old, old))
+    iphone_audio._trim(time.time())
+    assert fresh.exists() and not stale.exists()
 
 
 def test_cold_play_and_seeking_bypass_full_download_queue(library, monkeypatch, tmp_path):
