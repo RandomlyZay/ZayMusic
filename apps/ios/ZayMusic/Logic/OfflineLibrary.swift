@@ -10,8 +10,8 @@ struct OfflineLibrary {
         let liked: Bool
     }
     let tracks: [Track]
-    let labels: [[String: Any]]
-    let labelMembers: [String: Set<String>]
+    private(set) var labels: [[String: Any]]
+    private(set) var labelMembers: [String: Set<String>]
     let albumIDs: Set<String>
     let savedSongs: SavedSongs
     let listenLater: ListenLaterState
@@ -61,6 +61,66 @@ struct OfflineLibrary {
             listenLater = state
         } else { listenLater = ListenLaterState() }
         self.tracks = tracks.filter(\.liked) + tracks.filter { !$0.liked }
+    }
+
+    /// Label-sheet rows from the synced summaries and membership sets, ready
+    /// without touching disk or network. Distinct matches only: the first
+    /// summary for an ID wins, source playlists are filtered out, and each
+    /// row carries `contains` plus the matched subset as `matchedIds`.
+    func labelChoices(forSongIDs songIDs: [String]) -> [[String: Any]] {
+        let distinct = Self.distinctIDs(songIDs)
+        var seen = Set<String>()
+        var rows: [[String: Any]] = []
+        for label in labels {
+            guard let id = label["id"] as? String, !id.isEmpty, seen.insert(id).inserted,
+                  !isListenSource(label) else { continue }
+            let members = labelMembers[id] ?? []
+            let matched = distinct.filter { members.contains($0) }
+            var choice = label
+            choice["contains"] = matched.count
+            choice["matchedIds"] = matched
+            if choice["songCount"] as? Int == nil, labelMembers[id] != nil {
+                choice["songCount"] = members.count
+            }
+            rows.append(choice)
+        }
+        return rows
+    }
+
+    /// Fold a server-confirmed membership edit into the in-memory sets so an
+    /// immediate reopen never reads stale checkmarks. Unknown labels are
+    /// left for the caller to invalidate instead.
+    mutating func applyLabelMembership(playlistID: String, songIDs: [String], added: Bool) {
+        guard let index = labels.firstIndex(where: { $0["id"] as? String == playlistID }) else { return }
+        let ids = Set(Self.distinctIDs(songIDs))
+        var members = labelMembers[playlistID] ?? []
+        let before = members.count
+        if added { members.formUnion(ids) } else { members.subtract(ids) }
+        labelMembers[playlistID] = members
+        if let count = labels[index]["songCount"] as? Int {
+            labels[index]["songCount"] = max(0, count + members.count - before)
+        }
+    }
+
+    /// A just-created label joins the summaries empty; its queued add
+    /// follows as a confirmed membership edit.
+    mutating func registerCreatedLabel(id: String, name: String) {
+        guard !id.isEmpty, !isListenSource(["name": name]),
+              !labels.contains(where: { $0["id"] as? String == id }) else { return }
+        labels.insert(["id": id, "name": name, "songCount": 0], at: 0)
+        labelMembers[id] = []
+    }
+
+    static func distinctIDs(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        return ids.filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    /// A queued preview has actually arrived only when every resolved
+    /// library ID appears in the label's confirmed matches. A finished
+    /// download job alone never proves membership.
+    static func downloadArrived(matchedIDs: [String], requiredIDs: Set<String>) -> Bool {
+        !requiredIDs.isEmpty && requiredIDs.isSubset(of: Set(distinctIDs(matchedIDs)))
     }
 
     /// Only explicit server removals and stream-only IDs can retire local files.
