@@ -126,3 +126,48 @@ def test_library_timeout_never_discards_finished_job_target(monkeypatch):
     importer.reconcile_job_targets()
     assert posts == [("updatePlaylist", {"playlistId": "label", "songIdToAdd": ["song"]})]
     assert not store.list_job_targets()
+
+
+def _finished(video: str, song: str, playlists: list[str]) -> None:
+    job = store.create_job(video, overrides=Overrides(title="Song", artist="Artist"))
+    store.add_job_targets(job.id, playlists)
+    store.update_job(job.id, status="done",
+                     result=JobResult(path=f"{song}.opus", songId=song))
+
+
+def test_completed_targets_group_into_one_write_per_label(monkeypatch):
+    _finished("video001", "song-1", ["pl-a"])
+    _finished("video002", "song-2", ["pl-a", "pl-b"])
+    _finished("video003", "song-1", ["pl-a"])
+    posts = _posts(monkeypatch, {"pl-a": [], "pl-b": []})
+    importer.reconcile_job_targets()
+    # One read and one append per label; the shared song appears once.
+    assert sorted(posts, key=lambda post: post[1]["playlistId"]) == [
+        ("updatePlaylist", {"playlistId": "pl-a", "songIdToAdd": ["song-1", "song-2"]}),
+        ("updatePlaylist", {"playlistId": "pl-b", "songIdToAdd": ["song-2"]}),
+    ]
+    assert len(posts) == 2
+    assert store.list_job_targets() == []
+
+
+def test_one_failing_label_keeps_its_targets_and_does_not_block_others(monkeypatch):
+    _finished("video001", "song-1", ["pl-broken"])
+    _finished("video002", "song-2", ["pl-good"])
+    playlists = {"pl-good": [], "pl-broken": []}
+    posts = _posts(monkeypatch, playlists)
+    healthy = importer._navidrome_post
+
+    def post(endpoint, data=None, **kwargs):
+        if data and data.get("playlistId") == "pl-broken":
+            raise importer.ImportError_("Unavailable")
+        return healthy(endpoint, data=data, **kwargs)
+
+    monkeypatch.setattr(importer, "_navidrome_post", post)
+    importer.reconcile_job_targets()
+    assert posts == [("updatePlaylist", {"playlistId": "pl-good", "songIdToAdd": ["song-2"]})]
+    assert [t["playlistId"] for t in store.list_job_targets()] == ["pl-broken"]
+    # The failed label retries cleanly on the next pass.
+    monkeypatch.setattr(importer, "_navidrome_post", healthy)
+    importer.reconcile_job_targets()
+    assert posts[-1] == ("updatePlaylist", {"playlistId": "pl-broken", "songIdToAdd": ["song-1"]})
+    assert store.list_job_targets() == []
