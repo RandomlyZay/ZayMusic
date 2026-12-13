@@ -93,30 +93,52 @@ def _song_ids(command):
 def membership(command):
     """Return just the selected memberships. A slow picker never holds the write lock."""
     wanted = set(_song_ids(command))
+    previews = command.get("previews", {})
+    if not isinstance(previews, dict):
+        raise HTTPException(400, "Invalid previews.")
+    resolved, failed = {}, []
+    for key, song in previews.items():
+        if (key not in wanted or not key.startswith("yt:") or not isinstance(song, dict)
+                or not all(isinstance(song.get(tag, ""), str) for tag in ("artist", "title"))):
+            raise HTTPException(400, "Invalid preview.")
+        job = store.label_job(key[3:], song.get("title", ""), song.get("artist", ""))
+        if job is None:
+            continue
+        if job.status == "done":
+            if linked := importer._job_song_id(job):
+                resolved[key] = linked
+                wanted.add(linked)
+        elif job.status in ("failed", "cancelled") and job.stage != "retry_wait":
+            failed.append(key)
     labels, albums, _ = inventory(indexed=True)
     result = []
     for label in _regular(labels):
         hits = wanted.intersection(label["songIds"])
         summary = {k: v for k, v in label.items() if k not in ("owner", "songIds")}
         result.append(dict(summary, contains=len(hits), matchedIds=sorted(hits)))
-    return {"playlists": result, "savedAlbumIds": [a["id"] for a in albums]}
+    answer = {"playlists": result, "savedAlbumIds": [a["id"] for a in albums]}
+    if previews:
+        answer.update(resolvedPreviews=resolved, failedPreviews=failed)
+    return answer
 
 
-def add_missing(command):
+def add_missing(command, jobs=()):
     """Check and append under the same lock, including a replay after a lost reply."""
     key = command.get("id")
     if command.get("op") != "addMissing" or not isinstance(key, str) or not key:
         raise HTTPException(400, "Choose a label.")
-    ids = _song_ids(command)
+    ids = [] if jobs and command.get("songIds") == [] else _song_ids(command)
     with LOCK:
         rows = _regular(_playlists(indexed=True, target=key))
         if len(rows) != 1 or rows[0].get("readonly"):
             raise HTTPException(409, "Label is no longer editable.")
+        if jobs:
+            store.add_label_jobs(jobs)
         current = set(rows[0]["songIds"])
         missing = [song for song in ids if song not in current]
         if missing:
             attach({"endpoint": "updatePlaylist", "data": {"playlistId": key, "songIdToAdd": missing}})
-        return {"added": len(missing)}
+        return {"added": len(missing), "queued": len(jobs)} if jobs else {"added": len(missing)}
 
 
 def homes(labels, albums, songs):
@@ -190,10 +212,11 @@ def snapshot(*, listen_later=True):
             inbox = later.Inbox(sources, songs, saved, store.song_videos())
             with database() as db:
                 data["listenLater"] = inbox.snapshot(db)
-        if history := library.listening_history(songs):
-            data["listeningHistory"] = history
-        data["revision"] = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
-        return data
+    # These only consume the completed snapshot. Let a waiting edit proceed.
+    if history := library.listening_history(songs):
+        data["listeningHistory"] = history
+    data["revision"] = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    return data
 
 
 def excluded(label):
@@ -265,8 +288,13 @@ def detach(command, resolve):
         key = command["id"]
         op = command["op"]
         selected = set(_song_ids(command)) if op == "removeSongs" else None
-        labels, albums, _ = inventory(indexed=True) if selected else inventory()
-        songs = [] if selected else library.all_songs()
+        if selected:
+            # Another label or Listen Later already proves the song is safe.
+            # Fetch the saved albums only for a possible last-home removal.
+            labels, albums, songs = _playlists(indexed=True), [], []
+        else:
+            labels, albums, _ = inventory()
+            songs = library.all_songs()
         if op == "unsaveAlbum":
             if not any(a["id"] == key for a in albums):
                 raise HTTPException(409, "Album is no longer saved.")
@@ -304,6 +332,7 @@ def detach(command, resolve):
         # A tap removes one song. Fetch metadata only for candidates that
         # have no remaining playlist or inbox membership to protect them.
         if selected and orphaned:
+            albums = _rows(importer._navidrome_get("getStarred2")["starred2"], "album")
             for song_id in orphaned:
                 track = importer._navidrome_get("getSong", id=song_id)["song"]
                 if track.get("id") != song_id:

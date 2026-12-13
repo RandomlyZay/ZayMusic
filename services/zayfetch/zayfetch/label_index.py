@@ -50,7 +50,7 @@ def _connect() -> sqlite3.Connection:
     if not path:
         raise LookupError("NAVIDROME_INDEX is not set")
     return sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True,
-                           timeout=3, isolation_level=None)
+                           timeout=0.05, isolation_level=None)
 
 
 def _snapshot(db: sqlite3.Connection, expected: dict[str, int]) -> dict[str, list[str]] | None:

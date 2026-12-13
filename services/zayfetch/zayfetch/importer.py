@@ -649,11 +649,9 @@ def reconcile_job_targets() -> None:
                 continue
             if job.status != "done":
                 continue  # failed/cancelled: a retry can still complete this
-            song_id = songs.get(job_id) if job_id in songs else None
-            if song_id is None and job_id not in songs:
-                song_id = _job_song_id(job)
-                songs[job_id] = song_id
-            if not song_id:
+            if job_id not in songs:
+                songs[job_id] = _job_song_id(job)
+            if not (song_id := songs[job_id]):
                 continue
             ready.setdefault(row["playlistId"], []).append((row, song_id))
         except (ImportError_, httpx.HTTPError) as exc:

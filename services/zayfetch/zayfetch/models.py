@@ -50,6 +50,19 @@ class Overrides(BaseModel):
     year: int | None = None
 
 
+class LabelJob(BaseModel):
+    videoId: str = Field(pattern=r"^[A-Za-z0-9_-]{6,64}$")
+    overrides: Overrides
+    playlistIds: list[str] = Field(min_length=1)
+
+    @field_validator("playlistIds")
+    @classmethod
+    def valid_targets(cls, targets):
+        if not all(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key) for key in targets):
+            raise ValueError("Invalid label")
+        return targets
+
+
 class JobResult(BaseModel):
     path: str = ""
     songId: str | None = None

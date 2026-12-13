@@ -24,7 +24,7 @@ from starlette.concurrency import run_in_threadpool
 from . import catalog, discovery, downloader, importer, loudness, mover, ranking, session, store, tagger
 from . import album_order, followed_artists, library, labels
 from . import search_jobs
-from . import iphone_audio, preview as previews
+from . import iphone_audio, preview as previews, preview_audio
 from .downloader import DownloadError, ytdlp_cmd
 from .models import (
     Candidate,
@@ -33,6 +33,7 @@ from .models import (
     HealthResponse,
     JobResponse,
     JobResult,
+    LabelJob,
     JobsResponse,
     MetadataCandidate,
     MetadataLookupResponse,
@@ -54,6 +55,8 @@ from .ranking import album_score, is_album_intent, parse_views, rank
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("zayfetch")
+# HTTP request lines can contain signed media URLs.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 app = FastAPI(title="ZayFetch", version="0.1.0")
 
@@ -82,6 +85,7 @@ def require_token(x_zay_token: str | None = Header(default=None)) -> None:
 
 _cancel_flags: set[str] = set()
 _worker_started = False
+_jobs_ready = asyncio.Event()
 _worker_lock = threading.Lock()
 
 
@@ -495,8 +499,30 @@ def label_membership(body: dict):
 
 
 @app.post("/library/label", dependencies=[Depends(require_token)])
-def save_label(body: dict):
-    return labels.add_missing(body)
+async def save_label(body: dict):
+    raw = body.get("jobs", [])
+    if not isinstance(raw, list):
+        raise HTTPException(400, "Invalid label jobs.")
+    try:
+        jobs = [LabelJob.model_validate(item) for item in raw]
+    except ValidationError as exc:
+        raise HTTPException(400, "Invalid label jobs.") from exc
+    if jobs:
+        if any(body.get("id") not in job.playlistIds for job in jobs):
+            raise HTTPException(400, "Invalid label target.")
+        if not downloader.cookies_file() and not discovery.oauth_connected():
+            # A disconnected account may still file recordings it already has.
+            # Only this case needs a library lookup before accepting the batch.
+            for job in jobs:
+                if (not store.find_reusable_job(job.videoId, job.overrides)
+                        and not await run_in_threadpool(_existing_download_result, job.videoId, job.overrides)):
+                    raise HTTPException(412, downloader.COOKIES_REQUIRED_MESSAGE)
+    result = await run_in_threadpool(labels.add_missing, body, jobs)
+    if jobs:
+        ensure_worker()
+        _jobs_ready.set()
+        _targets_ready.set()  # includes already-finished jobs reused by the batch
+    return result
 
 
 @app.post("/library/detach", dependencies=[Depends(require_token)])
@@ -571,12 +597,17 @@ async def worker_loop() -> None:
     """Claim one job per lane. The store excludes recordings already in progress."""
     while True:
         try:
+            # Clear before claiming so a save racing an empty read wakes us.
+            _jobs_ready.clear()
             job = await asyncio.to_thread(store.next_queued)
             if job:
                 await asyncio.to_thread(run_job, job)
                 _targets_ready.set()
             else:
-                await asyncio.sleep(0.75)
+                try:
+                    await asyncio.wait_for(_jobs_ready.wait(), timeout=0.75)
+                except TimeoutError:
+                    pass  # scheduled retries also need a periodic check
         except asyncio.CancelledError:
             break
         except Exception:
@@ -611,22 +642,26 @@ _targets_ready = asyncio.Event()
 
 
 async def reconcile_loop() -> None:
-    """Advance album saves and playlist targets as downloads land."""
+    """Wake for completed label targets, keeping other work on its regular cadence."""
+    next_pass = 0
     while True:
         _targets_ready.clear()
+        periodic = time.monotonic() >= next_pass
         try:
+            if periodic:
+                await asyncio.to_thread(library.reconcile_album_saves)
             await asyncio.to_thread(importer.reconcile_job_targets)
-            await asyncio.to_thread(library.reconcile_album_saves)
-            await asyncio.to_thread(labels.purge, labels.indexed_file, _start_navidrome_scan)
-            await asyncio.to_thread(labels.resolve_pending)
+            if periodic:
+                await asyncio.to_thread(labels.purge, labels.indexed_file, _start_navidrome_scan)
+                await asyncio.to_thread(labels.resolve_pending)
         except asyncio.CancelledError:
             break
         except Exception:
             log.exception("reconcile loop error")
-        # A newly indexed download or an already completed job can be filed
-        # immediately. Keep periodic retries for scans and transient failures.
+        if periodic:
+            next_pass = time.monotonic() + 8
         try:
-            await asyncio.wait_for(_targets_ready.wait(), timeout=8)
+            await asyncio.wait_for(_targets_ready.wait(), timeout=max(0, next_pass - time.monotonic()))
         except TimeoutError:
             pass
 
@@ -766,6 +801,8 @@ async def session_keeper_loop() -> None:
                 state = await asyncio.to_thread(
                     lambda: str(downloader.read_cookies_status().get("browser") or state)
                 )
+            if state == "connected":
+                await asyncio.to_thread(previews.prepare_session)
             if state == "disconnected":
                 failures += 1
             else:
@@ -804,10 +841,21 @@ async def _startup() -> None:
     # This is a single-process service. Only a new process may reclaim a
     # running job. A long metadata lookup never starts a second download.
     store.resume_interrupted_jobs()
+    global _audio_starts
+    _audio_starts = preview_audio.AudioStarts(_audio_client())
+    previews.prepare_session(timeout=0)
     ensure_worker()
     ensure_reconciler()
     _reprobe_youtube_status()
     ensure_session_keeper()
+
+
+@app.on_event("shutdown")
+async def _shutdown_audio():
+    global _audio_starts
+    if _audio_starts:
+        starts, _audio_starts = _audio_starts, None
+        await starts.close()
 
 
 def _reprobe_youtube_status() -> None:
@@ -828,6 +876,8 @@ def _reprobe_youtube_status() -> None:
                 "message": message,
                 "checkedAt": time.time(),
             })
+            if verified:
+                previews.prepare_session()
             log.info("youtube status refreshed: verified=%s premium=%s", verified, premium)
         except Exception as e:
             log.info("youtube status refresh failed: %s", e)
@@ -1108,7 +1158,7 @@ def search(q: str = Query(..., min_length=1), limit: int = Query(10, ge=1, le=50
         terms = (first.title, f"{first.title} {first.channel}", f"{first.channel} {first.title}")
         if (len(q.strip()) >= 3 and re.fullmatch(r"[A-Za-z0-9_-]{11}", first.videoId)
                 and any(ranking._normalize(q) == ranking._normalize(t) for t in terms)):
-            previews.warm([first.videoId])
+            _warm_previews([first.videoId])
     suggestions = search_jobs.result(suggest_f, 0, [])
     fixed = search_jobs.result(corr_f, 0, None) if corr_f else None
     correction = Correction(**fixed) if fixed else None
@@ -1330,6 +1380,29 @@ def iphone_segment(song_id: str, number: int) -> Response:
     return iphone_audio.stream(_iphone_source(song_id), number)
 
 
+_audio_starts: preview_audio.AudioStarts | None = None
+
+
+def _warm_previews(ids):
+    if _audio_starts:
+        return previews.warm(ids, on_ready=_audio_starts.warm)
+    return previews.warm(ids)
+
+
+def _audio_client():
+    return httpx.AsyncClient(timeout=httpx.Timeout(20, connect=6), follow_redirects=True,
+                             headers={"User-Agent": _BROWSER_UA})
+
+
+async def _preview_client():
+    if _audio_starts:
+        yield _audio_starts.client
+    else:
+        # Allow embedding the router without the service lifespan.
+        async with _audio_client() as client:
+            yield client
+
+
 def _extract_preview_url(video_id: str) -> str:
     try:
         return previews.audio_url(video_id)
@@ -1393,12 +1466,14 @@ async def _open_audio(client: httpx.AsyncClient, video_id: str, artist: str,
         url = None
         try:
             url = await run_in_threadpool(_resolve_playable_url, source, artist, title, duration)
-            response = await client.send(client.build_request("GET", url, headers=headers), stream=True)
+            response = await _audio_starts.opening(url, headers) if _audio_starts else None
+            if response is None:
+                response = await client.send(client.build_request("GET", url, headers=headers), stream=True)
             if response.status_code == 416:
                 await response.aclose()
                 raise HTTPException(416, "Requested range unavailable")
             mime = response.headers.get("Content-Type", "").partition(";")[0].lower()
-            if response.status_code in (200, 206) and mime in {"audio/mp4", "audio/x-m4a", "video/mp4"}:
+            if response.status_code in (200, 206) and mime in preview_audio.AUDIO_TYPES:
                 if attempt == 2:
                     previews.pin_source(track, source)
                 return response
@@ -1432,6 +1507,7 @@ def _audio_request(raw: str) -> tuple[dict, int | None, int | None]:
 async def preview(
     video_id: str,
     request: Request,
+    client: httpx.AsyncClient = Depends(_preview_client),
     artist: str = Query(default="", max_length=512),
     title: str = Query(default="", max_length=512),
     duration: float | None = Query(default=None),
@@ -1439,19 +1515,13 @@ async def preview(
     """Stream AAC, preserving byte ranges. HEAD probes need no audio body."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
         raise HTTPException(status_code=400, detail="invalid video id")
-    client = httpx.AsyncClient(timeout=httpx.Timeout(20, connect=6), follow_redirects=True,
-                               headers={"User-Agent": _BROWSER_UA})
     raw = request.headers.get("range", "")
     headers, start, requested_end = _audio_request(raw)
     try:
         async with asyncio.timeout(45):
             upstream = await _open_audio(client, video_id, artist, title, duration, headers)
     except TimeoutError as exc:
-        await client.aclose()
         raise HTTPException(504, "Timed out loading audio. Try again.") from exc
-    except BaseException:
-        await client.aclose()
-        raise
 
     passthrough = {k.lower(): v for k, v in upstream.headers.items()
                    if k.lower() in ("content-type", "content-length", "content-range", "accept-ranges")}
@@ -1464,7 +1534,6 @@ async def preview(
         end = min(size - 1, requested_end if requested_end is not None else size - 1)
         if first != start or last < first or last > end:
             await upstream.aclose()
-            await client.aclose()
             raise HTTPException(502, "Unexpected audio range")
         passthrough["content-length"] = str(end - start + 1)
         passthrough["accept-ranges"] = "bytes"
@@ -1494,7 +1563,6 @@ async def preview(
                 cursor = stop + 1
         finally:
             await part.aclose()
-            await client.aclose()
 
     return StreamingResponse(chunks(), status_code=status, headers=passthrough)
 
@@ -1503,7 +1571,7 @@ async def preview(
 def preview_warm(body: PreviewWarmRequest) -> dict[str, int]:
     """Start extracting upcoming tracks so pressing next is instant."""
     ids = [v for v in body.videoIds if re.fullmatch(r"[A-Za-z0-9_-]{11}", v)]
-    return {"started": previews.warm(ids)}
+    return {"started": _warm_previews(ids)}
 
 
 @app.get("/home", dependencies=[Depends(require_token)])
@@ -1600,17 +1668,21 @@ async def create_job(request: Request) -> JobResponse:
         if targets and reusable.status == "done":
             _targets_ready.set()
         return JobResponse(job=reusable)
-    existing = await run_in_threadpool(_existing_download_result, video_id, overrides)
-    # Premium-first: YouTube jobs exist only for a connected account.
-    if not existing and not downloader.cookies_file() and not discovery.oauth_connected():
+    # A connected label save can acknowledge as soon as its job is durable.
+    # run_job always checks the library before acquiring a new recording.
+    connected = downloader.cookies_file() or discovery.oauth_connected()
+    existing = None
+    if not (targets and body.get("singleSave") and connected):
+        existing = await run_in_threadpool(_existing_download_result, video_id, overrides)
+    if not existing and not connected:
         raise HTTPException(status_code=412, detail=downloader.COOKIES_REQUIRED_MESSAGE)
-    job = store.create_job(videoId=video_id, url=url, overrides=overrides, existing_result=existing)
-    if targets:
-        store.add_job_targets(job.id, targets)
+    job = store.create_job(videoId=video_id, url=url, overrides=overrides, existing_result=existing,
+                           targets=targets)
     labels.remember(job.id, single=bool(targets and body.get("singleSave")), liked=bool(body.get("likeOnSave")))
     if targets and job.status == "done":
         _targets_ready.set()
     ensure_worker()
+    _jobs_ready.set()
     return JobResponse(job=job)
 
 
@@ -1865,6 +1937,12 @@ def _run_yt_probe(video_id: str) -> tuple[bool, str]:
     """(ok, stderr) for a quiet extraction of one video with current cookies."""
     import subprocess
 
+    # Let the existing boot probe also initialize the interactive player.
+    # A miss falls through to the full probe and its diagnostic messages.
+    if video_id == _PREMIUM_PROBE_VIDEO:
+        previews.prepare_session()
+        if previews.prepared_url(video_id):
+            return True, ""
     try:
         r = subprocess.run(
             ytdlp_cmd("--no-playlist", "-f", "bestaudio", "--simulate", "-q",

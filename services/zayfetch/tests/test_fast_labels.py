@@ -193,6 +193,8 @@ def test_remove_songs_is_protected_by_any_remaining_home(music, home):
         navidrome.playlists.append(label("live", ["a"], name="Listen (M)"))
     assert labels.detach({"op": "removeSongs", "id": "p", "songIds": ["a"]},
                          resolve)["removedIds"] == []
+    if home != "album":
+        assert not any(endpoint in ("getStarred2", "getSong") for endpoint, _ in navidrome.gets)
     # The song still leaves this label, it just keeps its file.
     assert navidrome.posts == [("updatePlaylist", {"playlistId": "p", "songIndexToRemove": [0]})]
     assert labels.recently_deleted() == {"songs": []}

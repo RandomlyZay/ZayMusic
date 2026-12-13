@@ -25,7 +25,7 @@ from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
-from . import downloader
+from . import downloader, preview_session
 
 log = logging.getLogger("zayfetch.preview")
 
@@ -42,6 +42,8 @@ FORMAT = "bestaudio[ext=m4a][protocol=https]"
 
 _cache: OrderedDict[str, tuple[float, str]] = OrderedDict()
 _inflight: dict[str, Future[str]] = {}
+# If the CDN refused an extracted URL, use ordinary full extraction once.
+_rejected: OrderedDict[str, None] = OrderedDict()
 # Keep the upload identity independent of the CDN URL, which can expire or
 # be revoked midway through a play. Scope it to the exact requested track.
 type Track = tuple[str, str, str, float | None]
@@ -122,6 +124,9 @@ def discard_url(url: str) -> None:
         for key, (_, cached_url) in list(_cache.items()):
             if cached_url == url:
                 del _cache[key]
+                _rejected[key] = None
+                while len(_rejected) > CACHE_MAX:
+                    _rejected.popitem(last=False)
 
 
 def _claim(video_id: str) -> tuple[Future[str], bool]:
@@ -146,7 +151,7 @@ def _run(video_id: str, fut: Future[str]) -> None:
         url = _extract(video_id)
         _store(video_id, url)
         fut.set_result(url)
-        log.info("preview: extracted %s extract_ms=%d", video_id, (time.monotonic() - started) * 1000)
+        log.info("preview: extract_ms=%d", (time.monotonic() - started) * 1000)
     except BaseException as e:  # noqa: BLE001 — waiters must always be released
         log.info("preview extraction failed after %d ms (%s)",
                  (time.monotonic() - started) * 1000, type(e).__name__)
@@ -168,8 +173,12 @@ def audio_url(video_id: str) -> str:
     return fut.result()
 
 
-def warm(video_ids: list[str]) -> int:
+def warm(video_ids: list[str], *, on_ready=None) -> int:
     """Start background extraction for videos not already cached/in flight."""
+    def ready(done):
+        if not done.cancelled() and done.exception() is None:
+            on_ready(done.result())
+
     started = 0
     for vid in video_ids:
         # Never let speculative work reserve a track behind a queue. A tap
@@ -177,6 +186,8 @@ def warm(video_ids: list[str]) -> int:
         if not _warm_slots.acquire(blocking=False):
             break
         fut, owner = _claim(vid)
+        if on_ready:
+            fut.add_done_callback(ready)
         if not owner:
             _warm_slots.release()
             continue
@@ -248,17 +259,16 @@ def _ydl_options(with_cookies: bool) -> dict[str, Any]:
 
 def _ydl(with_cookies: bool, *, search: bool = False, fallback: bool = False):
     """This thread's YoutubeDL, rebuilt whenever the cookies file changes."""
-    import yt_dlp
-
     cookies = downloader.cookies_file() if with_cookies else ""
     try:
         stamp = os.stat(cookies).st_mtime_ns if cookies else 0
     except OSError:
         stamp = 0
     key = (with_cookies, cookies, stamp)
+    slot = (with_cookies, search, fallback)
     instances = getattr(_local, "instances", None) or {}
     _local.instances = instances
-    current = instances.get((with_cookies, search, fallback))
+    current = instances.get(slot)
     if current and current[0] == key:
         return current[1]
     # First initialization registers process-global format providers.
@@ -271,13 +281,20 @@ def _ydl(with_cookies: bool, *, search: bool = False, fallback: bool = False):
     if search:
         options.update(extract_flat=True, noplaylist=False, socket_timeout=4,
                        retries=0, extractor_retries=0)
+    ydl = _new_ydl(options)
+    instances[slot] = (key, ydl)
+    return ydl
+
+
+def _new_ydl(options):
+    import yt_dlp
+
     with _plugin_lock:
         ydl = yt_dlp.YoutubeDL(options)
     # yt-dlp initializes its cookie jar lazily. Materialize it before
     # suppressing write-back to the session manager's file.
     _ = ydl.cookiejar
     ydl.params["cookiefile"] = None
-    instances[with_cookies, search, fallback] = (key, ydl)
     return ydl
 
 
@@ -288,9 +305,45 @@ def search_videos(query: str, limit: int) -> list[dict]:
     return (data or {}).get("entries") or []
 
 
+def _player():
+    options = _ydl_options(True)
+    if not options.get("cookiefile"):
+        raise Unavailable("Music session changed")
+    return _new_ydl(options)
+
+
+def prepare_session(*, timeout=None):
+    preview_session.prepare(_player, timeout=timeout)
+
+
+def prepared_url(video_id: str) -> str | None:
+    try:
+        for _ in range(2):
+            setup = preview_session.current()
+            if not setup:
+                # Join a concurrent boot or session refresh. A fresh process
+                # needs a few seconds to initialize the player. Falling back
+                # too early would start a second, full extraction in parallel.
+                preview_session.prepare(_player, timeout=5)
+                setup = preview_session.current()
+                if not setup:
+                    return None
+            url = setup.resolve(video_id, _player)
+            if preview_session.current() is setup:
+                return url
+    except Exception as exc:
+        log.info("Retrying with regular preview extractor (%s)", type(exc).__name__)
+    return None
+
+
 def _extract_in_process(video_id: str, *, with_cookies: bool) -> str:
     from yt_dlp.utils import DownloadError as YtdlpDownloadError
 
+    with _lock:
+        retry = video_id in _rejected
+        _rejected.pop(video_id, None)
+    if with_cookies and not retry and (url := prepared_url(video_id)):
+        return url
     for fallback in (False, True):
         ydl = _ydl(with_cookies, fallback=fallback)
         try:

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from .models import FetchJob, ImportTrack, JobResult, Overrides
+from .models import FetchJob, ImportTrack, JobResult, LabelJob, Overrides
 
 _LOCK = threading.Lock()
 _CONN: sqlite3.Connection | None = None
@@ -232,9 +232,12 @@ def find_reusable_job(video_id: str, overrides: Overrides | None = None, *,
 
 
 def create_job(videoId: str, url: str | None = None,
-               overrides: Overrides | None = None, *, existing_result: JobResult | None = None) -> FetchJob:
+               overrides: Overrides | None = None, *, existing_result: JobResult | None = None,
+               targets: list[str] | None = None) -> FetchJob:
     with _LOCK, get_conn() as conn:
         job_id = _ensure_job(conn, videoId, url, overrides, existing_result)
+        if targets:
+            _add_targets(conn, job_id, targets)
         return _row_to_job(conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
 
 
@@ -275,19 +278,28 @@ def get_job(job_id: str) -> FetchJob | None:
     return _row_to_job(row) if row else None
 
 
+def _add_targets(conn, job_id, playlist_ids):
+    now = _now()
+    conn.executemany(
+        "INSERT OR IGNORE INTO job_playlist_targets (job_id, playlist_id, created_at) VALUES (?, ?, ?)",
+        [(job_id, playlist_id, now) for playlist_id in playlist_ids],
+    )
+
+
 def add_job_targets(job_id: str, playlist_ids: list[str]) -> None:
     """Record that this job's song should end up in these playlists."""
-    if not playlist_ids:
-        return
-    with _LOCK:
-        conn = get_conn()
-        now = _now()
-        conn.executemany(
-            "INSERT OR IGNORE INTO job_playlist_targets (job_id, playlist_id, created_at) "
-            "VALUES (?, ?, ?)",
-            [(job_id, playlist_id, now) for playlist_id in playlist_ids],
-        )
-        conn.commit()
+    if playlist_ids:
+        with _LOCK, get_conn() as conn:
+            _add_targets(conn, job_id, playlist_ids)
+
+
+def add_label_jobs(jobs: list[LabelJob]) -> None:
+    """Persist every job and its targets together. The worker checks the
+    library before downloading, including for a queued album of new songs."""
+    with _LOCK, get_conn() as conn:
+        for job in jobs:
+            job_id = _ensure_job(conn, job.videoId, None, job.overrides)
+            _add_targets(conn, job_id, job.playlistIds)
 
 
 def list_job_targets() -> list[dict]:
@@ -325,6 +337,23 @@ def list_jobs(limit: int = 50) -> list[FetchJob]:
             "WHEN 'failed' THEN 2 ELSE 3 END, requested_at DESC LIMIT ?", (limit,)
         ).fetchall()
     return [_row_to_job(r) for r in rows]
+
+
+def label_job(video_id: str, title: str, artist: str) -> FetchJob | None:
+    """Resolve the selected preview with the same identity used by job reuse.
+
+    A failed download of a different upload cannot fail this selection.
+    A scheduled retry still owns its targets until it succeeds or gives up.
+    """
+    with _LOCK:
+        row = get_conn().execute(
+            """SELECT * FROM jobs WHERE videoId=? OR
+               (identity_key=? AND (status IN ('running','queued','done') OR retry_available_at IS NOT NULL))
+               ORDER BY CASE WHEN status IN ('running','queued') OR retry_available_at IS NOT NULL THEN 0
+                             WHEN status='done' THEN 1 ELSE 2 END, requested_at DESC LIMIT 1""",
+            (video_id, song_identity(title, artist)),
+        ).fetchone()
+    return _row_to_job(row) if row else None
 
 
 def find_active_job(video_id: str) -> FetchJob | None:

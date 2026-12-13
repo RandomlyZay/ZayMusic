@@ -44,6 +44,55 @@ def test_create_job_records_playlist_targets():
     assert job_id == targets[0]["jobId"]
 
 
+def test_single_label_save_wakes_worker_and_defers_lookup_to_download(monkeypatch):
+    import asyncio
+
+    ready = asyncio.Event()
+    monkeypatch.setattr(main, "_jobs_ready", ready)
+    monkeypatch.setattr(main, "_existing_download_result", lambda *_: pytest.fail("preflight on tap"))
+    body = {"videoId": "video001", "playlistIds": ["pl-a"], "singleSave": True,
+            "overrides": {"title": "Song", "artist": "Artist"}}
+    reply = TestClient(main.app).post("/jobs", json=body)
+    assert reply.status_code == 200 and ready.is_set()
+    job = store.get_job(reply.json()["job"]["id"])
+    assert job.status == "queued"
+    assert store.list_job_targets()[0]["jobId"] == job.id
+    with main.labels.database() as db:
+        assert db.execute("SELECT single_save FROM pending WHERE job=?", (job.id,)).fetchone()[0] == 1
+    monkeypatch.setattr(main, "_existing_download_result", lambda *a, **kw: JobResult(songId="song"))
+    monkeypatch.setattr(main.downloader, "download", lambda *a, **kw: pytest.fail("duplicate download"))
+    main.run_job(job)
+    assert store.get_job(job.id).stage == "existing"
+
+
+def test_single_label_target_and_job_are_atomic(monkeypatch):
+    def unavailable(*args):
+        raise RuntimeError("unavailable")
+
+    monkeypatch.setattr(store, "_add_targets", unavailable)
+    with pytest.raises(RuntimeError):
+        store.create_job("video001", targets=["label"])
+    assert not store.list_jobs() and not store.list_job_targets()
+
+
+def test_disconnected_batch_reuses_jobs_but_refuses_new_downloads(monkeypatch):
+    monkeypatch.setattr(main.downloader, "cookies_file", lambda: "")
+    monkeypatch.setattr(main.discovery, "oauth_connected", lambda: False)
+    monkeypatch.setattr(main.labels, "_playlists", lambda **kw: [{"id": "pl", "songIds": []}])
+    monkeypatch.setattr(main, "_existing_download_result", lambda *_: None)
+    job = store.create_job("video001")
+    client = TestClient(main.app)
+    body = {"op": "addMissing", "id": "pl", "songIds": [], "jobs": [
+        {"videoId": "video001", "playlistIds": ["pl"], "overrides": {}},
+        {"videoId": "video002", "playlistIds": ["pl"], "overrides": {}},
+    ]}
+    assert client.post("/library/label", json=body).status_code == 412
+    assert not store.list_job_targets()
+    body["jobs"].pop()
+    assert client.post("/library/label", json=body).json() == {"added": 0, "queued": 1}
+    assert [target["jobId"] for target in store.list_job_targets()] == [job.id]
+
+
 def test_reusable_job_gains_new_targets():
     client = TestClient(main.app)
     body = {"videoId": "video001", "overrides": {"title": "Song", "artist": "Artist"}}
@@ -171,3 +220,109 @@ def test_one_failing_label_keeps_its_targets_and_does_not_block_others(monkeypat
     importer.reconcile_job_targets()
     assert posts[-1] == ("updatePlaylist", {"playlistId": "pl-broken", "songIdToAdd": ["song-1"]})
     assert store.list_job_targets() == []
+
+
+async def test_finished_target_wakes_only_the_playlist_pass(monkeypatch):
+    import asyncio
+    from zayfetch import main
+
+    calls = []
+    loop = asyncio.get_running_loop()
+    finished = asyncio.Event()
+    monkeypatch.setattr(main, "_targets_ready", asyncio.Event())
+
+    def reconcile():
+        calls.append("targets")
+        if calls.count("targets") == 2:
+            loop.call_soon_threadsafe(finished.set)
+
+    def resolve():
+        calls.append("resolve")
+        # A target arrived while a periodic pass was in progress.
+        loop.call_soon_threadsafe(main._targets_ready.set)
+
+    monkeypatch.setattr(main.library, "reconcile_album_saves", lambda: calls.append("albums"))
+    monkeypatch.setattr(main.importer, "reconcile_job_targets", reconcile)
+    monkeypatch.setattr(main.labels, "purge", lambda *_: calls.append("purge"))
+    monkeypatch.setattr(main.labels, "resolve_pending", resolve)
+    task = asyncio.create_task(main.reconcile_loop())
+    try:
+        await asyncio.wait_for(finished.wait(), timeout=2)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert calls == ["albums", "targets", "purge", "resolve", "targets"]
+
+
+def test_single_membership_post_resolves_previews_and_confirms_actual_label(monkeypatch):
+    labels = [{"id": "p", "name": "Regular", "songIds": ["a"]}]
+    monkeypatch.setattr(main.labels, "inventory", lambda **kw: (labels, [], []))
+    job = store.create_job("other001", overrides=Overrides(title="Song", artist="Artist"))
+    store.update_job(job.id, status="done", result=JobResult(path="x.opus", songId="b"))
+    failed = store.create_job("video002")
+    store.update_job(failed.id, status="failed", stage="failed")
+    retry = store.create_job("video003")
+    store.schedule_retry(retry.id, "recoverable")
+    client = TestClient(main.app)
+    params = {"songIds": ["a", "yt:video001", "yt:video002", "yt:video003"], "previews": {
+        "yt:video001": {"title": " SONG ", "artist": "Artist"}, "yt:video002": {}, "yt:video003": {},
+    }}
+    read = lambda: client.post("/library/label-membership", json=params).json()
+    reply = read()
+    assert reply["resolvedPreviews"] == {"yt:video001": "b"}
+    assert reply["failedPreviews"] == ["yt:video002"]
+    assert reply["playlists"][0]["matchedIds"] == ["a"]
+    labels[0]["songIds"].append("b")
+    assert read()["playlists"][0]["matchedIds"] == ["a", "b"]
+
+
+def test_bulk_save_persists_jobs_and_targets_in_one_request(monkeypatch):
+    label = {"id": "pl", "songIds": ["existing"]}
+    monkeypatch.setattr(main.labels, "_playlists", lambda **kw: [label])
+    monkeypatch.setattr(main, "_existing_download_result", lambda *_: pytest.fail("library preflight on tap"))
+    writes = []
+
+    def attach(command):
+        ids = command["data"]["songIdToAdd"]
+        writes.append(ids)
+        label["songIds"].extend(ids)
+
+    monkeypatch.setattr(main.labels, "attach", attach)
+    client = TestClient(main.app)
+    body = {"op": "addMissing", "id": "pl", "songIds": ["existing", "new"], "jobs": [
+        {"videoId": "video001", "playlistIds": ["pl", "previous"], "overrides": {"title": "First", "track": 1}},
+        {"videoId": "video002", "playlistIds": ["pl"], "overrides": {"title": "Second", "track": 2}},
+    ]}
+    assert client.post("/library/label", json=body).json() == {"added": 1, "queued": 2}
+    assert client.post("/library/label", json=body).json() == {"added": 0, "queued": 2}
+    assert writes == [["new"]]
+    jobs = store.list_jobs()
+    assert sorted((job.videoId, job.overrides.track) for job in jobs) == [("video001", 1), ("video002", 2)]
+    assert sorted(t["playlistId"] for t in store.list_job_targets()) == ["pl", "pl", "previous"]
+    assert client.post("/library/label", json={**body, "songIds": []}).json() == {"added": 0, "queued": 2}
+
+
+def test_bulk_save_rejects_invalid_member_before_queuing_anyone(monkeypatch):
+    monkeypatch.setattr(main.labels, "_playlists", lambda **kw: pytest.fail("invalid request read library"))
+    body = {"op": "addMissing", "id": "pl", "songIds": [], "jobs": [
+        {"videoId": "video001", "playlistIds": ["pl"], "overrides": {}},
+        {"videoId": "bad id", "playlistIds": ["pl"], "overrides": {}},
+    ]}
+    assert TestClient(main.app).post("/library/label", json=body).status_code == 400
+    assert not store.list_jobs() and not store.list_job_targets()
+
+
+def test_bulk_save_rolls_back_targets_if_any_job_fails(monkeypatch):
+    ensure = store._ensure_job
+
+    def fail_second(conn, video, *args):
+        if video == "video002":
+            raise RuntimeError("stop")
+        return ensure(conn, video, *args)
+
+    monkeypatch.setattr(store, "_ensure_job", fail_second)
+    jobs = [main.LabelJob(videoId=key, playlistIds=["pl"], overrides=Overrides())
+            for key in ("video001", "video002")]
+    with pytest.raises(RuntimeError):
+        store.add_label_jobs(jobs)
+    assert not store.list_jobs() and not store.list_job_targets()

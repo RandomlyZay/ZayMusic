@@ -68,6 +68,9 @@ belong in native settings or test command lines.
    large/concurrently edited playlists and downloads while suspended.
 8. Tap a label and swipe down. Check persistence after relaunch, add-only bulk
    edits, final-home confirmation, Undo and automatic recovery of the phone copy.
+   Toggle the same label twice during a refresh and reopen it to verify the last
+   choice stuck. Save a new song to two labels. Check that both show the pending
+   download until the song actually appears in each label, once each.
 9. Add a playlist from a pasted link on cellular. Confirm initial sync and audio upgrades
    keep transferring across a switch to Wi-Fi. Check that low storage preserves existing downloads.
    Check Settings has no YouTube Music row. With songs downloaded, verify Downloads
@@ -80,6 +83,11 @@ belong in native settings or test command lines.
     the explicit queue, Autoplay and a failed song's Retry and other versions.
 11. On iOS 27 check the glass tabs, mini-player touch targets, collection sheets and
    Now Playing at the phone's display/text sizes.
+12. Time taps on previously unplayed search results below the first two preview
+    rows, then on the first two prepared rows and an undownloaded library track.
+    Check the first audible note, seek, skip rapidly and confirm the last selection
+    plays with the correct queue. The playback log measures the transition to
+    `.playing`. Audio routing and hardware can add time before sound is audible.
 
 ## Local validation
 
