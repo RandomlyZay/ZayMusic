@@ -246,6 +246,7 @@ private struct SearchResults: View {
     private var selection: Binding<Set<String>>? { selecting ? $selectedIDs : nil }
 
     var body: some View {
+        let warmIDs = previewWarmIDs(shown.rows)
         VStack(spacing: 0) {
             if resolved {
                 ResolvedLinkHeader(kind: resolvedKind,
@@ -286,6 +287,9 @@ private struct SearchResults: View {
                 }
             }
         }
+        // One bounded warm for the first likely streams of this settled result
+        // set (search or a resolved link); the task key cancels it on a new query.
+        .task(id: warmIDs.joined(separator: ",")) { await music.preparePreview(warmIDs) }
     }
 
     @ViewBuilder private var placeholder: some View {
@@ -423,7 +427,6 @@ private struct ResolvedLinkHeader: View {
 
 /// The list of results: sections keep the core's ranking, and each row keeps its own tap.
 private struct SearchRows: View {
-    @EnvironmentObject private var music: Music
     @ObservedObject var catalog: Catalog
     let rows: [[String: Any]]
     let sections: [[String: Any]]
@@ -433,7 +436,6 @@ private struct SearchRows: View {
     private var groups: [CatalogSection] { searchSections(sections, rowCount: rows.count, highlightFirst: highlightFirst) }
 
     var body: some View {
-        let firstPreview = firstPreviewID(rows)
         ForEach(groups) { section in
             Section {
                 ForEach(CatalogRow.entries(Array(rows[section.range]), kind: catalog.kind,
@@ -442,15 +444,8 @@ private struct SearchRows: View {
                         SearchResultRow(entry: entry, featured: true, tapped: tapped)
                             .accessibilityElement(children: .contain)
                             .accessibilityIdentifier("search-top-result")
-                            .task(id: entry.id) {
-                                if entry.id.item == firstPreview { await music.preparePreview(firstPreview) }
-                            }
-
                     } else {
                         SearchResultRow(entry: entry, tapped: tapped)
-                            .task(id: entry.id) {
-                                if entry.id.item == firstPreview { await music.preparePreview(firstPreview) }
-                            }
                     }
                 }
             } header: {

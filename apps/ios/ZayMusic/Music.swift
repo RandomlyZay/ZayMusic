@@ -48,6 +48,9 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     /// Silent, bounded retry-then-skip bookkeeping for unavailable songs.
     var recovery = PlaybackRecovery()
     private let playbackLog = Logger(subsystem: "ZayMusic", category: "playback")
+    /// Explicit tap -> first `.playing` timing, bound to the item that tap built.
+    private var explicitStartUptime: Double?
+    private var explicitStartItemID: ObjectIdentifier?
     private var primeTask: Task<Void, Never>?
     private var primedItemID: ObjectIdentifier?
     private var bufferingItem: ObjectIdentifier?
@@ -125,6 +128,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         // First audible playback wins: upcoming items are primed only once the
         // current item is actually playing (or by the deferred fallback below).
         if player.timeControlStatus == .playing, let item = player.currentItem {
+            noteExplicitPlaying(item)
             primeUpcomingNow(item)
         }
         nowPlaying()
@@ -284,28 +288,56 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             self.nowPlaying()
         }
     }
+    private func beginExplicitTiming() {
+        explicitStartUptime = ProcessInfo.processInfo.systemUptime
+        explicitStartItemID = nil
+    }
+    private func clearExplicitTiming() {
+        explicitStartUptime = nil
+        explicitStartItemID = nil
+    }
+    /// Log once when the item built by an explicit tap first reaches `.playing`.
+    /// Same-item only: retries (new item), unpause after pause, stale callbacks
+    /// and repeats never match, so they never report. This measures the
+    /// time-control transition, not audible sound.
+    private func noteExplicitPlaying(_ item: AVPlayerItem) {
+        guard let started = explicitStartUptime,
+              explicitStartItemID == ObjectIdentifier(item),
+              player.currentItem === item else { return }
+        clearExplicitTiming()
+        let ms = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+        playbackLog.debug("explicit start to playing \(ms)ms (timeControlStatus)")
+    }
+
     /// A search hit starts its own radio seed and leaves the listener's explicit queue intact.
     func playSearchResult(_ song: [String: Any]) {
-        guard let core else { reportPlaybackFailure("Couldn’t open your music."); return }
+        beginExplicitTiming()
+        guard let core else { clearExplicitTiming(); reportPlaybackFailure("Couldn’t open your music."); return }
         recovery.beginExplicitPlayback()
         do {
-            applyModes(decodeJSON(try core.playSearch(songJson: encodeJSON(song))))
-            rebuild()
+            // The snapshot this call already returned is handed to rebuild, so
+            // the tap does not pay for a second queue snapshot.
+            let snapshot = decodeJSON(try core.playSearch(songJson: encodeJSON(song)))
+            applyModes(snapshot)
+            rebuild(providedSnapshot: snapshot)
         } catch {
+            clearExplicitTiming()
             if playing { pause() }
         }
     }
 
     /// A row supplies its own section and collection so the queue never depends on the visible tab.
     func playRows(_ rows: [[String: Any]], sections: [Range<Int>], at index: Int, context: [String: Any]) {
-        guard let selection = playbackContext(rows, sections: sections, selected: index), let core else { return }
+        beginExplicitTiming()
+        guard let selection = playbackContext(rows, sections: sections, selected: index), let core else { clearExplicitTiming(); return }
         recovery.beginExplicitPlayback()
         do {
-            applyModes(decodeJSON(try core.playRows(songsJson: encodeJSON(selection.songs),
-                                                  index: UInt32(selection.index), contextJson: encodeJSON(context))))
+            let snapshot = decodeJSON(try core.playRows(songsJson: encodeJSON(selection.songs),
+                                                        index: UInt32(selection.index), contextJson: encodeJSON(context)))
+            applyModes(snapshot)
             if !context.isEmpty { changes.send(.recentContexts) }
-            rebuild()
-        } catch { reportPlaybackFailure("Could not start playback.") }
+            rebuild(providedSnapshot: snapshot)
+        } catch { clearExplicitTiming(); reportPlaybackFailure("Could not start playback.") }
     }
 
     func jumpToQueueRow(_ row: [String: Any]) {
@@ -396,14 +428,26 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     /// Prepare one likely stream while its row is visible. Playback never
     /// waits for this task, and exact library matches use the stored copy.
     func preparePreview(_ id: String?) async {
-        guard !fixture, let id, id.hasPrefix("yt:"), let core else { return }
-        do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
-        guard !Task.isCancelled, self.core === core else { return }
-        let video = String(id.dropFirst(3))
+        guard let id else { return }
+        await preparePreview([id])
+    }
+
+    /// Warm up to two likely streams in a single bounded request. No artificial
+    /// delay: callers attach this to a stable screen/result task keyed by these
+    /// IDs, so cancellation drops transient work before it launches. Playback
+    /// never waits for this, and exact library matches are skipped.
+    func preparePreview(_ ids: [String]) async {
+        guard !fixture, let core, !Task.isCancelled else { return }
+        let warm = previewWarmIDs(ids)
+        guard !warm.isEmpty, !Task.isCancelled, self.core === core else { return }
         await Task.detached(priority: .utility) {
-            guard (try? core.setting(key: "library.video." + video, value: nil)) == "null" else { return }
+            let videos = warm.compactMap { id -> String? in
+                let video = String(id.dropFirst(3))
+                return (try? core.setting(key: "library.video." + video, value: nil)) == "null" ? video : nil
+            }
+            guard !videos.isEmpty else { return }
             _ = try? core.api(service: "fetch", endpoint: "preview/warm", method: "POST",
-                              parameters: encodeJSON(["videoIds": [video]]))
+                              parameters: encodeJSON(["videoIds": videos]))
         }.value
     }
 
@@ -580,6 +624,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     /// Silent end to a failed episode: the current song stays on screen, paused,
     /// with the core queue untouched beyond any skips already taken.
     private func stopAfterFailure() {
+        clearExplicitTiming()
         primeTask?.cancel(); primeTask = nil; primedItemID = nil
         bufferTimeout?.cancel(); bufferTimeout = nil; bufferingItem = nil
         player.pause()
@@ -588,13 +633,18 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         player.removeAllItems()
         updatePlaybackStatus()
     }
-    func rebuild(start: Bool = true, forceRemote: Bool = false, fallback: URL? = nil) {
+    /// `providedSnapshot` is only for the synchronous explicit taps
+    /// (`playSearchResult`/`playRows`), which already hold the queue snapshot
+    /// their core call returned. Async play sources and recovery pass nil and
+    /// rebuild fetches a fresh snapshot, so a passed snapshot can never go stale.
+    func rebuild(start: Bool = true, forceRemote: Bool = false, fallback: URL? = nil, providedSnapshot: [String: Any]? = nil) {
         primeTask?.cancel(); primeTask = nil; primedItemID = nil
         bufferTimeout?.cancel(); bufferTimeout = nil; bufferingItem = nil
         wantsPlayback = start
         resumeAfterRadio = false
         player.pause(); forgetItems(); player.removeAllItems()
         guard let core else {
+            clearExplicitTiming()
             playing = false
             wantsPlayback = false
             setCurrent(nil)
@@ -604,11 +654,19 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         // Measure everything up to the play request: for streamed (not
         // downloaded) songs this is the work that delays the first audible note.
         let started = ProcessInfo.processInfo.systemUptime
-        let snapshot = command([:])
-        guard let song = snapshot["current"] as? [String: Any] else { playing = false; wantsPlayback = false; setCurrent(nil); updatePlaybackStatus(); return }
+        let snapshot = providedSnapshot ?? command([:])
+        guard let song = snapshot["current"] as? [String: Any] else { clearExplicitTiming(); playing = false; wantsPlayback = false; setCurrent(nil); updatePlaybackStatus(); return }
         do {
             let url = try fallback ?? playbackURL(core, song, forceRemote: forceRemote)
             let item = makeItem(url)
+            // Only the synchronous explicit-tap rebuild binds its item to the
+            // tap timing; any other rebuild (async source, recovery retry,
+            // restore) clears it, so its playing transition never reports.
+            if providedSnapshot != nil, explicitStartUptime != nil {
+                explicitStartItemID = ObjectIdentifier(item)
+            } else {
+                clearExplicitTiming()
+            }
             activeItemID = ObjectIdentifier(item)
             player.insert(item, after: nil)
             setCurrent(song)
@@ -632,6 +690,8 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     }
     func didFinish(_ item: AVPlayerItem?) {
         guard let item, managedItems.remove(ObjectIdentifier(item)) != nil else { return }
+        // A finished bound item (incl. a repeat) is never a first playing; stale finishes leave a newer tap alone.
+        if explicitStartItemID == ObjectIdentifier(item) { clearExplicitTiming() }
         itemObservers.removeValue(forKey: ObjectIdentifier(item))?.invalidate()
         let completedDuration = item.duration.seconds
         let end = completedDuration.isFinite && completedDuration > 0 ? completedDuration : (currentSong["duration"] as? Double ?? 0)
@@ -669,6 +729,9 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         if let item = player.currentItem { scheduleUpcomingPriming(item) }
     }
     func pause() {
+        // Pausing before first playing cancels the tap timing, so a later
+        // unpause of the same item never reports as the explicit start.
+        clearExplicitTiming()
         savePosition()
         player.pause()
         playing = false

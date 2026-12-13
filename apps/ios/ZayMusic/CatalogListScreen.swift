@@ -4,6 +4,7 @@ import SwiftUI
 /// shows its saved copy first, refreshes behind it, retries silently in the background
 /// when a read fails, and says plainly when it genuinely has nothing.
 struct CatalogListScreen: View {
+    @EnvironmentObject private var music: Music
     @StateObject private var catalog: Catalog
 
     init(page: String) {
@@ -11,6 +12,7 @@ struct CatalogListScreen: View {
     }
 
     var body: some View {
+        let warmIDs = previewWarmIDs(catalog.rows)
         List {
             CatalogStatusRows(catalog: catalog)
             if catalog.rows.isEmpty && (catalog.loading || !catalog.loaded) {
@@ -22,6 +24,7 @@ struct CatalogListScreen: View {
             }
         }
         .listStyle(.plain)
+        .task(id: warmIDs.joined(separator: ",")) { await music.preparePreview(warmIDs) }
         .navigationTitle(catalog.title)
         .catalogLifecycle(catalog)
         .overlay { CatalogPlaceholder(catalog: catalog) }
