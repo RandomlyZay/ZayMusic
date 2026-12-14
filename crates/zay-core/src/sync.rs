@@ -220,6 +220,7 @@ impl NativeCore {
         )
         .map_err(failure)?;
         crate::search::write_search_index(&tx, entries).map_err(failure)?;
+        crate::artist::index_artist_library(&tx, &snapshot).map_err(failure)?;
         // Only the embedded source URL proves an exact match. Legacy imports
         // can associate a video with a different recording of the same title.
         tx.execute("DELETE FROM kv WHERE key GLOB 'library.video.*'", [])
