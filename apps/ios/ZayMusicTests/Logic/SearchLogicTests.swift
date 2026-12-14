@@ -133,6 +133,91 @@ extension SearchLogicTests {
         XCTAssertEqual(output.rows.compactMap { $0["id"] as? String }, ["yt:studio", "library", "yt:other", "al"])
         XCTAssertEqual(output.sections.compactMap { $0["start"] as? Int }, [0, 3])
     }
+
+    func testMixedRankingSurvivesTheMergeAndEachFilter() throws {
+        let local: [String: Any] = ["rows": [
+            ["id": "saved", "title": "Around the World", "artist": "Daft Punk", "duration": 429],
+            ["id": "another", "title": "Daft Punk", "artist": "Pentatonix"]
+        ]]
+        let online: [String: Any] = ["rows": [
+            ["id": "yt:other", "title": "One More Time", "artist": "Daft Punk", "searchRank": 3],
+            ["id": "yt:match", "title": "Around the World", "artist": "Daft Punk", "duration": 430, "searchRank": 1],
+            ["id": "yt:extra", "title": "Something About Us", "artist": "Daft Punk"],
+            ["id": "release", "title": "Discovery", "browseKind": "newAlbums", "searchRank": 2],
+            ["id": "ytartist:duo", "title": "Daft Punk", "browseKind": "artists", "searchRank": 0]
+        ]]
+        for localFirst in [true, false] {
+            var progress = SearchProgress()
+            progress.receive(localFirst ? local : online, local: localFirst)
+            progress.receive(localFirst ? online : local, local: !localFirst)
+            let value = progress.snapshot(query: "Daft Punk")
+            let rows = try XCTUnwrap(value["rows"] as? [[String: Any]])
+            let sections = try XCTUnwrap((value["extra"] as? [String: Any])?["sections"] as? [[String: Any]])
+            let expected = ["ytartist:duo", "saved", "release", "yt:other", "another", "yt:extra"]
+            XCTAssertEqual(rows.compactMap { $0["id"] as? String }, expected)
+            XCTAssertEqual(previewWarmIDs(rows), ["yt:other", "yt:extra"])
+            for (chip, ids) in [("all", expected), ("songs", ["saved", "yt:other", "another", "yt:extra"]),
+                                ("albums", ["release"]), ("artists", ["ytartist:duo"]), ("library", ["saved", "another"])] {
+                let shown = filterSearch(rows, sections: sections, filter: chip)
+                let groups = searchSections(shown.sections, rowCount: shown.rows.count, highlightFirst: true)
+                XCTAssertEqual(groups.flatMap(\.range), Array(shown.rows.indices), chip)
+                XCTAssertEqual(shown.rows.compactMap { $0["id"] as? String }, ids, chip)
+            }
+        }
+    }
+
+    func testProviderDecidesBetweenATitleTrackAndItsAlbum() {
+        for albumFirst in [true, false] {
+            let rows: [[String: Any]] = [
+                ["id": "yt:track", "title": "Views", "artist": "Drake", "searchRank": albumFirst ? 1 : 0],
+                ["id": "album", "title": "Views", "artist": "Drake", "browseKind": "newAlbums",
+                 "pinned": true, "searchRank": albumFirst ? 0 : 1]
+            ]
+            let result = musicResults(rows, query: "Drake Views")
+            XCTAssertEqual(result.rows.compactMap { $0["id"] as? String },
+                           albumFirst ? ["album", "yt:track"] : ["yt:track", "album"])
+        }
+    }
+
+    func testLibraryAndOlderServersCanFeatureCollectionsWithoutRanks() {
+        let rows: [[String: Any]] = [
+            ["id": "song", "title": "One More Time", "artist": "Daft Punk"],
+            ["id": "album", "title": "Discovery", "artist": "Daft Punk", "browseKind": "albums"],
+            ["id": "artist", "name": "Daft Punk", "browseKind": "artists"]
+        ]
+        for (query, best) in [("daft pu", "artist"), ("daft punk", "artist"),
+                              ("Discovery Daft Punk", "album"), ("One More Time", "song")] {
+            XCTAssertEqual(musicResults(rows, query: query).rows.first?["id"] as? String, best)
+        }
+        let pinned: [String: Any] = ["id": "pinned", "title": "Discovery", "browseKind": "newAlbums", "pinned": true]
+        XCTAssertEqual(musicResults(rows + [pinned], query: "Daft Punk Discovery").rows.first?["id"] as? String, "pinned")
+    }
+
+    func testFollowedArtistAppearsOnceAtItsOnlineRank() {
+        let rows: [[String: Any]] = [
+            ["id": "ytartist:one", "name": "A", "browseKind": "artists", "starred": "saved"],
+            ["id": "yt:track", "title": "A", "searchRank": 1],
+            ["id": "ytartist:one", "title": "A", "browseKind": "artists", "searchRank": 0],
+            ["id": "ytartist:two", "title": "A", "browseKind": "artists", "searchRank": 2]
+        ]
+        let result = musicResults(rows, query: "A")
+        XCTAssertEqual(result.rows.compactMap { $0["id"] as? String }, ["ytartist:one", "yt:track", "ytartist:two"])
+        XCTAssertEqual(result.rows.first?["starred"] as? String, "saved")
+    }
+
+    func testOfflineSearchKeepsLibraryMatchesWhenOnlineSearchIsUnavailable() throws {
+        var progress = SearchProgress()
+        progress.receive(["offline": true, "rows": [
+            ["id": "song", "title": "The Sweet Escape", "artist": "Gwen Stefani"],
+            ["id": "album", "title": "Love. Angel. Music. Baby.", "browseKind": "albums"]
+        ]], local: true)
+        let snapshot = progress.snapshot(query: "love angel music baby")
+        let rows = try XCTUnwrap(snapshot["rows"] as? [[String: Any]])
+        XCTAssertEqual(snapshot["offline"] as? Bool, true)
+        XCTAssertEqual(rows.first?["id"] as? String, "album")
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertTrue(musicResults([], query: "missing").sections.isEmpty)
+    }
 }
 
 extension SearchLogicTests {

@@ -51,7 +51,7 @@ struct SearchProgress {
         let ranked = musicResults(saved + other, query: query)
         var extra = online?["extra"] as? [String: Any] ?? [:]
         extra["sections"] = ranked.sections
-        return ["rows": ranked.rows, "extra": extra, "offline": online?["offline"] as? Bool ?? false]
+        return ["rows": ranked.rows, "extra": extra, "offline": (online ?? library)?["offline"] as? Bool ?? false]
     }
 }
 
@@ -137,54 +137,87 @@ enum RecentSearchStore {
     }
 }
 
-/// Merge sources once per response. Keep provider order within each relevance tier.
-/// A close-duration library match wins over the same recording from search.
+/// Library rows arrive first in this array. When the same recording or followed
+/// artist comes back from YouTube Music, use its position for the saved row.
 func musicResults(_ input: [[String: Any]], query: String) -> (rows: [[String: Any]], sections: [[String: Any]]) {
     typealias Row = [String: Any]
+    enum Group: String { case songs = "Songs", albums = "Albums", artists = "Artists" }
+    struct Hit {
+        var row: Row
+        let group: Group
+        var rank: Int?
+        let relevance: Int
+    }
     func normalized(_ value: Any?) -> String {
         let text = (value as? String ?? "").folding(options: [.caseInsensitive, .diacriticInsensitive],
                                                       locale: Locale(identifier: "en_US_POSIX"))
         return text.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
     }
     let term = normalized(query)
-    var saved: [String: [Double]] = [:]
-    var songs = [[Row]](repeating: [], count: 3)
-    var albums: [Row] = []
-    var artists: [Row] = []
+    var saved: [[String]: [(index: Int, length: Double)]] = [:]
+    var artists: [String: Int] = [:]
+    var hits: [Hit] = []
     for row in input {
+        let title = normalized(rowTitle(row))
+        let artist = normalized(row["artist"])
+        let rank = (row["searchRank"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
+        let group: Group
+        var duplicate: Int?
         switch row["browseKind"] as? String {
-        case "albums", "newAlbums": albums.append(row)
-        case "artists": artists.append(row)
+        case "albums", "newAlbums": group = .albums
+        case "artists":
+            group = .artists
+            if let id = row["id"] as? String, !id.isEmpty {
+                duplicate = artists[id]
+                if duplicate == nil { artists[id] = hits.count }
+            }
         default:
             guard isSongRow(row) else { continue }
-            let title = normalized(row["title"])
-            let artist = normalized(row["artist"])
-            let key = artist + " " + title
+            group = .songs
             let length = (row["duration"] as? NSNumber)?.doubleValue ?? 0
-            if isLibrarySong(row) {
-                saved[key, default: []].append(length)
-            } else if length > 0 && !artist.isEmpty && !title.isEmpty,
-                      saved[key]?.contains(where: { $0 > 0 && abs($0 - length) <= 2 }) == true {
-                continue
+            if length > 0 && !artist.isEmpty && !title.isEmpty {
+                let key = [artist, title]
+                if isLibrarySong(row) {
+                    saved[key, default: []].append((hits.count, length))
+                } else {
+                    duplicate = saved[key]?.first { abs($0.length - length) <= 2 }?.index
+                }
             }
-            let exact = title == term || key == term || title + " " + artist == term
-            let prefix = title.hasPrefix(term) || key.hasPrefix(term)
-            songs[exact ? 0 : prefix ? 1 : 2].append(row)
         }
+        if let index = duplicate {
+            if let rank { hits[index].rank = min(hits[index].rank ?? rank, rank) }
+            if group == .artists, !present(hits[index].row["artworkUrl"]) {
+                hits[index].row["artworkUrl"] = row["artworkUrl"]
+            }
+            continue
+        }
+        let byArtist = artist + " " + title
+        let relevance: Int
+        if group == .albums && row["pinned"] as? Bool == true { relevance = 0 }
+        else if title == term || byArtist == term || title + " " + artist == term { relevance = 1 }
+        else if title.hasPrefix(term) { relevance = 2 }
+        else if byArtist.hasPrefix(term) { relevance = 3 }
+        else { relevance = 4 }
+        hits.append(Hit(row: row, group: group, rank: rank, relevance: relevance))
     }
+
     var rows: [Row] = []
     var sections: [Row] = []
-    func append(_ title: String, _ group: [Row]) {
+    func append(_ title: String, _ group: [Hit]) {
         guard !group.isEmpty else { return }
         sections.append(["title": title, "start": rows.count, "count": group.count])
-        rows += group
+        rows += group.map(\.row)
     }
-    let matches = songs.flatMap { $0 }
-    let split = albums.isEmpty && artists.isEmpty ? matches.count : min(matches.count, 5)
-    append("Songs", Array(matches.prefix(split)))
-    append("Albums", albums)
-    append("Artists", artists)
-    append("More songs", Array(matches.dropFirst(split)))
+    // Keep the unfiltered result order intact, even when it crosses types.
+    // Extra matches and offline results retain their familiar section headings.
+    let mixed = hits.filter { $0.rank != nil }.sorted { ($0.rank ?? 0) < ($1.rank ?? 0) }
+    append("", mixed)
+    let remaining = hits.filter { $0.rank == nil }.sorted { $0.relevance < $1.relevance }
+    let groups = Dictionary(grouping: remaining, by: \.group)
+    var shown = Set<Group>()
+    for hit in remaining where shown.insert(hit.group).inserted {
+        append(hit.group.rawValue, groups[hit.group] ?? [])
+    }
     return (rows, sections)
 }
 

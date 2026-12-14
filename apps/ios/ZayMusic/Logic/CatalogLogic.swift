@@ -58,27 +58,27 @@ func filterSearch(_ rows: [[String: Any]], sections: [[String: Any]], filter: St
     guard filter != "all" else { return (rows, sections) }
     func keep(_ row: [String: Any]) -> Bool {
         let kind = row["browseKind"] as? String ?? "songs"
-        let preview = (row["id"] as? String)?.hasPrefix("yt:") == true
+        let id = row["id"] as? String ?? ""
         switch filter {
         case "songs": return kind == "songs"
         case "albums": return kind == "albums" || kind == "newAlbums"
         case "artists": return kind == "artists"
-        case "library": return kind != "newAlbums" && !preview
+        case "library":
+            if id.hasPrefix("ytartist:") { return present(row["starred"]) }
+            return kind != "newAlbums" && !id.hasPrefix("yt:")
         default: return true
         }
     }
-    var ranges: [(title: String, range: Range<Int>)] = sections.compactMap { section in
-        guard let start = section["start"] as? Int, let count = section["count"] as? Int,
-              start >= 0, count >= 0, start + count <= rows.count else { return nil }
-        return (section["title"] as? String ?? "", start..<(start + count))
-    }
-    if ranges.isEmpty { ranges = [("", rows.indices)] }
     var kept: [[String: Any]] = []
     var keptSections: [[String: Any]] = []
-    for (title, range) in ranges {
-        let matches = rows[range].filter(keep)
+    for section in CatalogSection.make(sections, rowCount: rows.count) {
+        let matches = rows[section.range].filter(keep)
         guard !matches.isEmpty else { continue }
-        if !title.isEmpty { keptSections.append(["title": title, "start": kept.count, "count": matches.count]) }
+        // The leading mixed results have no heading. Their range must survive
+        // filtering or a later named section hides part of the list.
+        if !sections.isEmpty {
+            keptSections.append(["title": section.title, "start": kept.count, "count": matches.count])
+        }
         kept += matches
     }
     return (kept, keptSections)

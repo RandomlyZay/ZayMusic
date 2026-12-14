@@ -73,10 +73,14 @@ clients use the same palette.
 
 - Home, Search and Library have independent navigation stacks. Home has recent music,
   quick shuffles and a short set of recommendations. Settings lives on Home.
-- Tap a song to play it. Search starts one recording, keeps the explicit queue and
-  lets Autoplay supply related music afterwards. Search gives the top result
-  larger artwork and a prominent title. Playback retries silently before skipping.
+- Search shows library matches immediately, then uses YouTube Music’s mixed
+  order for songs, albums and artists. A matching saved recording takes the
+  online result’s position. The top result gets larger artwork and a prominent
+  title. Tapping a song starts one recording, keeps the explicit queue and
+  lets Autoplay supply related music afterwards. Playback retries silently
+  before skipping.
 - The + button opens labels. Each tap saves immediately, including offline.
+  The checkmark and count update while the transfer runs in the background.
   Bulk edits only add labels. A heart is independent and requires a home for the song.
 - Labels and Liked Songs shuffle. Saved albums stay in track order and count as
   a home. The album + applies labels to all tracks. A label mix matches all

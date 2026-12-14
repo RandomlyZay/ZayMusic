@@ -271,7 +271,13 @@ enum CatalogChange {
             let value = try await Task.detached {
                 if needsFixture { Self.seedQueueFixture(core: core) }
                 if let ref { return try Self.readCollection(ref, core: core, cached: false) }
-                return decodeJSON(try core.browse(page: page, query: query))
+                let response = decodeJSON(try core.browse(page: page, query: query))
+                if page == "Search", !emptySearch, !isYouTubeLink(query) {
+                    var local = SearchProgress()
+                    local.receive(response, local: true)
+                    return local.snapshot(query: query)
+                }
+                return response
             }.value
             guard generation == request else { return }
             apply(value, keepRecentContexts: recentRequest != contextsGeneration)

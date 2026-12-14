@@ -11,9 +11,9 @@ struct CollectionHero: View {
             .filter { !$0.isEmpty && $0 != catalog.title }
         if let year = context["year"] as? Int, year > 0 { parts.append(String(year)) }
         if catalog.hasCollectionCopy {
-            let artist = catalog.collectionKind == "artists"
-            let count = artist ? catalog.artistAlbums.count + catalog.artistSingles.count : catalog.rows.count
-            let noun = artist ? "release" : "song"
+            let listsReleases = catalog.collectionKind == "artists" && context["remote"] as? Bool != true
+            let count = listsReleases ? catalog.artistAlbums.count + catalog.artistSingles.count : catalog.rows.count
+            let noun = listsReleases ? "release" : "song"
             parts.append("\(count) \(noun)\(count == 1 ? "" : "s")")
         }
         return parts.joined(separator: " · ")
