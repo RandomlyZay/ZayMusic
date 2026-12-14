@@ -434,25 +434,27 @@ impl NativeCore {
                     .map_err(|_| err("Cannot update cache"))?;
                 continue;
             };
-            let owned = matches!(
-                (value["title"].as_str().unwrap_or(""), kind),
-                ("Liked Songs", "songs") | ("Albums", "albums") | ("Artists", "artists")
-            );
-            // An unfollowed remote artist also leaves the cached Library rows.
-            let remove_remote = unsave
-                && kind == "artists"
-                && catalog::is_remote_artist(id)
-                && value["title"] == "Library";
-            if let Some(rows) = value["rows"].as_array_mut() {
-                update_rows(rows, deleting || (owned && unsave) || remove_remote);
-                if owned && !unsave && !deleting && !rows.iter().any(|row| row["id"] == id) {
-                    let mut row = item.clone();
-                    patch(&mut row);
-                    rows.insert(0, row);
+            if value.is_object() {
+                let owned = matches!(
+                    (value["title"].as_str().unwrap_or(""), kind),
+                    ("Liked Songs", "songs") | ("Albums", "albums") | ("Artists", "artists")
+                );
+                // An unfollowed remote artist also leaves the cached Library rows.
+                let remove_remote = unsave
+                    && kind == "artists"
+                    && catalog::is_remote_artist(id)
+                    && value["title"] == "Library";
+                if let Some(rows) = value["rows"].as_array_mut() {
+                    update_rows(rows, deleting || (owned && unsave) || remove_remote);
+                    if owned && !unsave && !deleting && !rows.iter().any(|row| row["id"] == id) {
+                        let mut row = item.clone();
+                        patch(&mut row);
+                        rows.insert(0, row);
+                    }
                 }
-            }
-            if value["context"]["id"] == id {
-                patch(&mut value["context"]);
+                if value["context"]["id"] == id {
+                    patch(&mut value["context"]);
+                }
             }
             if kind == "songs" {
                 if let Some(songs) = value.as_array_mut() {
