@@ -201,6 +201,182 @@ def test_partial_result_survives_video_timeout(monkeypatch):
     assert hits == songs.result() and not youtube.done()
 
 
+def _client(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(main, "TOKEN", "")
+    monkeypatch.setattr(main.discovery, "ytm_suggestions", lambda *args: [])
+    return TestClient(main.app)
+
+
+def test_mixed_search_reports_ytm_artists_order_and_keeps_richer_song(monkeypatch):
+    def search(method, query, *, limit, filter=None):
+        assert method == "search"
+        if filter == "songs":
+            return [{
+                "videoId": "mixedsong",
+                "title": "Midnight",
+                "artists": [{"name": "Artist", "id": "UCartist"}],
+                "album": {"name": "Record", "id": "MPREb_record"},
+                "duration": "3:20",
+                "views": "1M",
+                "isExplicit": True,
+                "thumbnails": [{"url": "https://thumb/filtered", "width": 120, "height": 90}],
+            }]
+        if filter in ("videos", "albums"):
+            return []
+        return [
+            {"resultType": "artist", "artists": [{"name": "Artist", "id": "UCartist"}],
+             "thumbnails": [{"url": "https://thumb/artist", "width": 200, "height": 200}]},
+            {"resultType": "video", "videoId": "mixedsong", "title": "Midnight (Video)",
+             "artists": [{"name": "Vevo"}], "duration": "3:21", "views": "5M",
+             "thumbnails": [{"url": "https://thumb/video", "width": 120, "height": 90}]},
+            {"resultType": "playlist", "browseId": "VLPLlist", "title": "Playlist"},
+            {"resultType": "album", "browseId": "MPREb_main", "title": "Main Album",
+             "artists": [{"name": "Artist"}], "year": 2024, "isExplicit": False,
+             "thumbnails": [{"url": "https://thumb/album", "width": 300, "height": 300}]},
+            {"resultType": "video", "videoId": "mixedtop", "title": "Artist - Midnight",
+             "artists": [{"name": "Uploader"}], "duration": "1:17", "views": "303K"},
+            {"resultType": "artist", "artist": "Second Artist", "browseId": "UCsecond",
+             "thumbnails": []},
+            {"resultType": "artist", "artist": "Duplicate Artist", "browseId": "UCartist",
+             "thumbnails": [{"url": "https://thumb/duplicate"}]},
+            {"resultType": "video", "videoId": "hidden", "title": "Gone", "isAvailable": False},
+            {"resultType": "album", "title": "No ID Album"},
+            {"resultType": "song", "title": "No ID Song"},
+            {"resultType": "video", "videoId": "mixedtop", "title": "Duplicate"},
+        ]
+
+    monkeypatch.setattr(main.discovery, "ytmusic_call", search)
+    body = _client(monkeypatch).get(
+        "/search", params={"q": "ZayProbeMixed", "source": "all", "limit": 20}
+    ).json()
+
+    assert body["searchOrder"] == [
+        {"type": "artist", "id": "UCartist"},
+        {"type": "song", "id": "mixedsong"},
+        {"type": "album", "id": "MPREb_main"},
+        {"type": "song", "id": "mixedtop"},
+        {"type": "artist", "id": "UCsecond"},
+    ]
+    assert body["artists"] == [
+        {"browseId": "UCartist", "name": "Artist",
+         "thumbnails": [{"url": "https://thumb/artist", "width": 200, "height": 200}]},
+        {"browseId": "UCsecond", "name": "Second Artist", "thumbnails": []},
+    ]
+    assert body["albums"][0]["browseId"] == "MPREb_main"
+    assert body["albums"][0]["year"] == 2024
+    rows = {row["videoId"]: row for row in body["candidates"]}
+    assert set(rows) == {"mixedsong", "mixedtop"}
+    assert rows["mixedsong"]["source"] == "ytmusic"
+    assert rows["mixedsong"]["title"] == "Midnight"
+    assert rows["mixedsong"]["album"] == "Record"
+    assert rows["mixedsong"]["explicit"] is True
+    assert rows["mixedsong"]["thumbnails"][0]["url"] == "https://thumb/filtered"
+    assert rows["mixedtop"]["source"] == "youtube"
+    assert rows["mixedtop"]["title"] == "Artist - Midnight"
+    assert rows["mixedtop"]["durationSec"] == 77
+    assert rows["mixedtop"]["views"] == 303_000
+
+
+def test_late_album_enrichment_does_not_block_mixed_metadata(monkeypatch):
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def search(method, query, *, limit, filter=None):
+        if filter == "albums":
+            started.set()
+            assert release.wait(5)
+            finished.set()
+            return [{"browseId": "MPREb_late", "title": "Late Album",
+                     "artists": [{"name": "Ranked Artist"}], "year": 2025}]
+        if filter in ("songs", "videos"):
+            return []
+        return [
+            {"resultType": "artist", "artists": [{"name": "Ranked Artist", "id": "UCrank"}],
+             "thumbnails": [{"url": "https://thumb/rank", "width": 100, "height": 100}]},
+            {"resultType": "album", "browseId": "MPREb_first", "title": "First Album",
+             "artists": [{"name": "Ranked Artist"}], "year": 2024},
+        ]
+
+    monkeypatch.setattr(main.discovery, "ytmusic_call", search)
+    client = _client(monkeypatch)
+    with ThreadPoolExecutor() as pool:
+        first = pool.submit(
+            client.get, "/search", params={"q": "ZayProbeLate", "source": "all"}
+        ).result(timeout=2).json()
+        try:
+            assert first["artists"][0]["browseId"] == "UCrank"
+            assert first["searchOrder"] == [
+                {"type": "artist", "id": "UCrank"},
+                {"type": "album", "id": "MPREb_first"},
+            ]
+            assert [a["browseId"] for a in first["albums"]] == ["MPREb_first"]
+        finally:
+            release.set()
+    assert finished.wait(2)
+    second = client.get("/search", params={"q": "ZayProbeLate", "source": "all"}).json()
+    assert [a["browseId"] for a in second["albums"]] == ["MPREb_first", "MPREb_late"]
+    assert second["searchOrder"] == first["searchOrder"]
+
+
+def test_unfiltered_top_song_missing_from_filtered_results_is_a_candidate(monkeypatch):
+    def search(method, query, *, limit, filter=None):
+        if filter == "songs":
+            return [{"videoId": "other1", "title": "Other Song",
+                     "artists": [{"name": "Other"}], "duration": "2:00"}]
+        if filter in ("videos", "albums"):
+            return []
+        return [
+            {"resultType": "song", "videoId": "topsong", "title": "Top Hit",
+             "artists": [{"name": "Star", "id": "UCstar"}],
+             "album": {"name": "Top Album", "id": "MPREb_top"},
+             "duration": "3:01", "views": "2M", "isExplicit": False,
+             "thumbnails": [{"url": "https://thumb/top", "width": 544, "height": 544}]},
+            {"resultType": "video", "videoId": "topvid", "title": "Top Video",
+             "artists": [{"name": "Uploader"}], "duration": "0:45", "views": "10K"},
+        ]
+
+    monkeypatch.setattr(main.discovery, "ytmusic_call", search)
+    body = _client(monkeypatch).get(
+        "/search", params={"q": "ZayProbeTop", "source": "all", "limit": 10}
+    ).json()
+    rows = {row["videoId"]: row for row in body["candidates"]}
+    assert {"topsong", "topvid", "other1"} <= set(rows)
+    assert rows["topsong"]["title"] == "Top Hit"
+    assert rows["topsong"]["channel"] == "Star"
+    assert rows["topsong"]["album"] == "Top Album"
+    assert rows["topsong"]["views"] == 2_000_000
+    assert body["searchOrder"] == [
+        {"type": "song", "id": "topsong"},
+        {"type": "song", "id": "topvid"},
+    ]
+
+
+def test_other_search_sources_do_not_expose_mixed_fields(monkeypatch):
+    def search(method, query, *, limit, filter=None):
+        if filter == "songs":
+            return [{"videoId": "legacysong", "title": "Legacy", "artists": [{"name": "Artist"}]}]
+        if filter == "videos":
+            return [{"videoId": "legacyvid", "title": "Legacy Video",
+                     "artists": [{"name": "Uploader"}]}]
+        if filter == "albums":
+            return []
+        return [
+            {"resultType": "artist", "artists": [{"name": "Artist", "id": "UClegacy"}]},
+            {"resultType": "album", "browseId": "MPREb_legacy", "title": "Legacy Album",
+             "artists": [{"name": "Artist"}]},
+        ]
+
+    monkeypatch.setattr(main.discovery, "ytmusic_call", search)
+    client = _client(monkeypatch)
+    music = client.get("/search", params={"q": "ZayProbeLegacy", "source": "music"}).json()
+    assert music["candidates"][0]["videoId"] == "legacysong"
+    assert music["artists"] == [] and music["searchOrder"] == []
+    youtube = client.get("/search", params={"q": "ZayProbeLegacy", "source": "youtube"}).json()
+    assert youtube["candidates"][0]["videoId"] == "legacyvid"
+    assert youtube["artists"] == [] and youtube["searchOrder"] == []
+
+
 def test_text_search_uses_only_music_catalog_for_videos(monkeypatch):
     calls = []
     lookup = search_jobs.lookup
