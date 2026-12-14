@@ -211,82 +211,26 @@ impl NativeCore {
     }
 }
 
-fn search_ranks(value: &Value) -> HashMap<(&'static str, String), usize> {
+// A video and a collection may share the same raw id. Keep the first
+// occurrence within each type, before adding native prefixes to the rows.
+fn search_ranks(order: &Value) -> HashMap<(&str, &str), usize> {
     let mut ranks = HashMap::new();
-    for (index, entry) in value.as_array().into_iter().flatten().enumerate() {
-        let kind = match entry["type"].as_str() {
-            Some("song") => "song",
-            Some("artist") => "artist",
-            Some("album") => "album",
-            _ => continue,
-        };
-        let Some(id) = entry["id"].as_str().filter(|id| !id.is_empty()) else {
-            continue;
-        };
-        ranks.entry((kind, id.to_owned())).or_insert(index);
+    for (index, entry) in order.as_array().into_iter().flatten().enumerate() {
+        if let (Some(kind), Some(id)) = (entry["type"].as_str(), entry["id"].as_str()) {
+            if !id.is_empty() {
+                ranks.entry((kind, id)).or_insert(index);
+            }
+        }
     }
     ranks
 }
 
-fn search_rank(
-    ranks: &HashMap<(&'static str, String), usize>,
-    kind: &'static str,
-    id: &str,
-) -> Option<usize> {
-    ranks.get(&(kind, id.to_owned())).copied()
-}
-
-fn online_artists(
-    value: &Value,
-    ranks: &HashMap<(&'static str, String), usize>,
-    followed: &[Value],
-) -> Vec<Value> {
-    let mut rows = vec![];
-    let mut seen = HashSet::new();
-    for artist in value.as_array().into_iter().flatten() {
-        let Some(browse) = artist["browseId"].as_str() else {
-            continue;
-        };
-        let id = format!("ytartist:{browse}");
-        if !crate::catalog::is_remote_artist(&id) || !seen.insert(id.clone()) {
-            continue;
-        }
-        let Some(name) = artist["name"]
-            .as_str()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-        else {
-            continue;
-        };
-        let mut row = json!({
-            "id": id,
-            "browseId": browse,
-            "name": name,
-            "title": name,
-            "browseKind": "artists",
-            "remote": true,
-            "artworkUrl": artist["thumbnails"]
-                .as_array()
-                .and_then(|thumbnails| thumbnails.last())
-                .map(|thumbnail| thumbnail["url"].clone())
-                .unwrap_or(Value::Null),
-        });
-        if let Some(rank) = search_rank(ranks, "artist", browse) {
-            row["searchRank"] = json!(rank);
-        }
-        if let Some(saved) = followed
-            .iter()
-            .find(|candidate| candidate["id"].as_str() == Some(id.as_str()))
-        {
-            row["starred"] = if saved["starred"].is_null() {
-                json!(true)
-            } else {
-                saved["starred"].clone()
-            };
-        }
-        rows.push(row);
-    }
-    rows
+fn thumbnail(row: &Value) -> &Value {
+    row["thumbnails"]
+        .as_array()
+        .and_then(|t| t.last())
+        .map(|t| &t["url"])
+        .unwrap_or(&Value::Null)
 }
 
 pub(crate) fn playable(value: Value) -> Result<Vec<Song>> {
@@ -364,25 +308,31 @@ impl NativeCore {
         let mut sections = vec![];
         let mut extra = json!({});
         let mut successes = 0;
-        let mut append = |title: &str, mut values: Vec<Value>, kind: &str| {
-            if !local
-                && matches!(title, "In your library" | "Albums" | "Artists")
-                && ["songs", "albums", "artists"].contains(&kind)
-            {
-                rank_library(&mut values, query);
+        let followed = std::cell::LazyCell::new(|| self.followed_artists());
+        let mut append = |id: &str, title: &str, kind: &str, mut values: Vec<Value>| {
+            // Sync seeds have no starred timestamp. A follow can change between
+            // indexing the library and finishing an online search.
+            if kind == "artists" {
+                values.retain_mut(|row| {
+                    if !row["id"]
+                        .as_str()
+                        .is_some_and(crate::catalog::is_remote_artist)
+                    {
+                        return true;
+                    }
+                    if let Some(saved) = followed.iter().find(|artist| artist["id"] == row["id"]) {
+                        row["starred"] = saved["starred"].clone();
+                        return true;
+                    }
+                    id == "newArtists"
+                });
             }
             if values.is_empty() {
                 return;
             }
-            let id = match title {
-                "In your library" => "librarySongs",
-                "Albums" => "libraryAlbums",
-                "Artists" => "libraryArtists",
-                "New music" => "newSongs",
-                "New albums" => "newAlbums",
-                "New artists" => "newArtists",
-                _ => "newAlbums",
-            };
+            if !local && id.starts_with("library") {
+                rank_library(&mut values, query);
+            }
             sections.push(json!({"id":id,"title":title,"start":rows.len(),"count":values.len()}));
             for mut value in values {
                 if kind != "songs" {
@@ -402,10 +352,10 @@ impl NativeCore {
                 .unwrap_or_else(|| self.server_search(query, page == "Songs", interactive));
             if let Ok(v) = library {
                 successes += 1;
-                append("In your library", list(&v["song"]), "songs");
+                append("librarySongs", "In your library", "songs", list(&v["song"]));
                 if page != "Songs" {
-                    append("Albums", list(&v["album"]), "albums");
-                    append("Artists", list(&v["artist"]), "artists");
+                    append("libraryAlbums", "Albums", "albums", list(&v["album"]));
+                    append("libraryArtists", "Artists", "artists", list(&v["artist"]));
                 }
             }
         }
@@ -419,48 +369,52 @@ impl NativeCore {
                 let v: Value =
                     serde_json::from_str(&text).map_err(|_| err("Invalid search response"))?;
                 successes += 1;
-                // Candidates, albums and artists cross the bridge in rows; higher
-                // ranked rows carry their first position in searchOrder.
                 extra = json!({"correction":v["correction"],"suggestions":v["suggestions"]});
                 let ranks = search_ranks(&v["searchOrder"]);
-                let mut songs = vec![];
-                for candidate in list(&v["candidates"]) {
-                    let mut song = preview(&candidate);
-                    if let Some(rank) = candidate["videoId"]
-                        .as_str()
-                        .filter(|id| !id.is_empty())
-                        .and_then(|id| search_rank(&ranks, "song", id))
-                    {
-                        song["searchRank"] = json!(rank);
+                let ranked = |kind: &str, key: &Value, mut row: Value| {
+                    if let Some(rank) = key.as_str().and_then(|id| ranks.get(&(kind, id))) {
+                        row["searchRank"] = json!(rank);
                     }
-                    songs.push(song);
-                }
-                append("New music", songs, "songs");
+                    row
+                };
+                let songs = list(&v["candidates"])
+                    .iter()
+                    .map(|c| ranked("song", &c["videoId"], preview(c)))
+                    .collect();
+                append("newSongs", "New music", "songs", songs);
                 let albums = list(&v["albums"])
                     .into_iter()
-                    .map(|mut a| {
-                        a["id"] = a["browseId"].clone();
-                        a["artworkUrl"] = a["thumbnails"]
-                            .as_array()
-                            .and_then(|t| t.last())
-                            .map(|t| t["url"].clone())
-                            .unwrap_or(Value::Null);
-                        if let Some(rank) = a["browseId"]
-                            .as_str()
-                            .and_then(|id| search_rank(&ranks, "album", id))
-                        {
-                            a["searchRank"] = json!(rank);
-                        }
-                        a
+                    .filter(|a| a["browseId"].is_string())
+                    .map(|mut album| {
+                        let id = album["browseId"].clone();
+                        album["id"] = id.clone();
+                        album["artworkUrl"] = thumbnail(&album).clone();
+                        ranked("album", &id, album)
                     })
                     .collect();
-                append("New albums", albums, "newAlbums");
-                let followed = self.followed_artists();
-                let artists = online_artists(&v["artists"], &ranks, &followed);
-                if !artists.is_empty() {
-                    self.remember_remote_artists(&artists);
-                }
-                append("New artists", artists, "artists");
+                append("newAlbums", "New albums", "newAlbums", albums);
+
+                let mut seen = HashSet::new();
+                let artists = v["artists"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|a| {
+                        let browse = a["browseId"].as_str()?;
+                        let name = a["name"].as_str()?.trim();
+                        let id = format!("ytartist:{browse}");
+                        if name.is_empty()
+                            || !crate::catalog::is_remote_artist(&id)
+                            || !seen.insert(browse)
+                        {
+                            return None;
+                        }
+                        let row = json!({"id":id, "browseId":browse, "name":name,
+                            "remote":true, "artworkUrl":thumbnail(a)});
+                        Some(ranked("artist", &a["browseId"], row))
+                    })
+                    .collect();
+                append("newArtists", "New artists", "artists", artists);
             }
         }
         if successes == 0 {

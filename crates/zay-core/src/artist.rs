@@ -23,7 +23,7 @@ impl NativeCore {
 }
 
 impl NativeCore {
-    fn artist_catalog(&self, id: &str) -> Result<Value> {
+    pub(crate) fn artist_catalog(&self, id: &str) -> Result<Value> {
         let key = format!("collection:{}", json!(["artistPage", id]));
         let songs_key = format!("artistSongs:{id}");
         match self.fetch_artist_catalog(id) {

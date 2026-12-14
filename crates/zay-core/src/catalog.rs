@@ -99,21 +99,15 @@ fn shelf(id: &str, title: &str, kind: &str, items: Vec<Value>) -> Value {
     json!({"id":id,"title":title,"kind":kind,"items":items})
 }
 
-/// Followed artists seeded outside Navidrome carry a `ytartist:<browseId>` id.
-/// They list like saved artists but must never be sent to Navidrome.
+/// YouTube Music artists carry a `ytartist:<browseId>` id, never a Navidrome id.
 pub(crate) fn is_remote_artist(id: &str) -> bool {
-    id.strip_prefix("ytartist:").is_some_and(valid_browse_id)
+    id.strip_prefix("ytartist:").is_some_and(|browse| {
+        !browse.is_empty()
+            && browse
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    })
 }
-
-fn valid_browse_id(browse: &str) -> bool {
-    !browse.is_empty()
-        && browse
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
-const RECENT_REMOTE_ARTISTS_KEY: &str = "search.remoteArtists";
-const RECENT_REMOTE_ARTISTS_LIMIT: usize = 64;
 
 fn remote_artist_row(artist: &Value) -> Option<Value> {
     let id = artist["id"].as_str().filter(|id| is_remote_artist(id))?;
@@ -121,7 +115,7 @@ fn remote_artist_row(artist: &Value) -> Option<Value> {
         .as_str()
         .or(artist["title"].as_str())
         .filter(|name| !name.trim().is_empty())?;
-    let mut row = json!({"id": id, "name": name, "remote": true});
+    let mut row = json!({"id": id, "name": name, "remote": true, "starred": true});
     if let Some(url) = artist["artworkUrl"].as_str() {
         row["artworkUrl"] = json!(url);
     }
@@ -146,96 +140,10 @@ impl NativeCore {
             .collect()
     }
 
-    pub(crate) fn followed_artist(&self, id: &str) -> Option<Value> {
+    fn followed_artist(&self, id: &str) -> Option<Value> {
         self.followed_artists()
             .into_iter()
             .find(|artist| artist["id"] == id)
-    }
-
-    pub(crate) fn remote_artist(&self, id: &str) -> Option<Value> {
-        self.followed_artist(id)
-            .or_else(|| self.cached_remote_artist(id))
-            .or_else(|| self.cached_remote_artist_from_pages(id))
-    }
-
-    fn cached_remote_artist(&self, id: &str) -> Option<Value> {
-        if !is_remote_artist(id) {
-            return None;
-        }
-        let text = self.setting(RECENT_REMOTE_ARTISTS_KEY.into(), None).ok()?;
-        let value: Value = serde_json::from_str(&text).ok()?;
-        list(&value)
-            .iter()
-            .filter_map(remote_artist_metadata)
-            .find(|artist| artist["id"] == id)
-    }
-
-    /// Search caches written before the metadata cache, or plain offline search
-    /// results, still identify an artist by its row in a recent browse page.
-    fn cached_remote_artist_from_pages(&self, id: &str) -> Option<Value> {
-        if !is_remote_artist(id) {
-            return None;
-        }
-        let db = self.db.lock().ok()?;
-        let mut stmt = db
-            .prepare("SELECT value FROM kv WHERE key LIKE 'browse:%' ORDER BY rowid DESC LIMIT 100")
-            .ok()?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0)).ok()?;
-        for text in rows.filter_map(|row| row.ok()) {
-            let Ok(value) = serde_json::from_str::<Value>(&text) else {
-                continue;
-            };
-            for row in list(&value["rows"]) {
-                if row["id"].as_str() == Some(id) {
-                    if let Some(artist) = remote_artist_metadata(&row) {
-                        return Some(artist);
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    /// Keep one bounded, newest-first metadata entry per recently searched
-    /// remote artist. Follows remain authoritative and are never created here.
-    pub(crate) fn remember_remote_artists(&self, rows: &[Value]) {
-        let existing_text = self
-            .setting(RECENT_REMOTE_ARTISTS_KEY.into(), None)
-            .unwrap_or_default();
-        let existing: Vec<Value> = serde_json::from_str::<Value>(&existing_text)
-            .ok()
-            .and_then(|value| value.as_array().cloned())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|row| remote_artist_metadata(&row))
-            .collect();
-        let mut fresh = vec![];
-        let mut fresh_ids = std::collections::HashSet::new();
-        for row in rows {
-            let Some(artist) = remote_artist_metadata(row) else {
-                continue;
-            };
-            if fresh_ids.insert(artist["id"].as_str().unwrap_or("").to_owned()) {
-                fresh.push(artist);
-            }
-        }
-        if fresh.is_empty() {
-            return;
-        }
-        let mut merged = fresh;
-        merged.extend(
-            existing
-                .iter()
-                .filter(|row| !fresh_ids.contains(row["id"].as_str().unwrap_or("")))
-                .cloned(),
-        );
-        merged.truncate(RECENT_REMOTE_ARTISTS_LIMIT);
-        if merged != existing {
-            let _ = self.setting(
-                RECENT_REMOTE_ARTISTS_KEY.into(),
-                Some(json!(merged).to_string()),
-            );
-        }
     }
 
     /// Saved artists keep their order; cached follows append without duplicates or network.
@@ -253,169 +161,89 @@ impl NativeCore {
         merged
     }
 
-    /// Playable New music results for a remote artist's name, exact artist first.
-    pub(crate) fn remote_artist_tracks(&self, artist: &Value) -> Result<Vec<Value>> {
-        let name = artist["name"].as_str().unwrap_or("");
-        let results = self.search_catalog("New music", name)?;
-        let songs: Vec<Value> = list(&results["rows"])
-            .into_iter()
-            .filter(|row| {
-                row["id"].as_str().is_some_and(|id| id.starts_with("yt:"))
-                    && row["browseKind"]
-                        .as_str()
-                        .is_none_or(|kind| kind == "songs")
-            })
-            .collect();
-        Ok(artist_tracks(songs, name, true))
+    /// A search already stores the artist and matching tracks together. Read
+    /// the newest matching page on tap without writing a second set of follows.
+    fn searched_artist(&self, id: &str) -> Option<(Value, Value)> {
+        let text = self
+            .db
+            .lock()
+            .ok()?
+            .query_row(
+                r#"SELECT value FROM kv
+               WHERE (key LIKE 'browse:["New music",%' OR key LIKE 'browse:["Omnibar",%')
+                 AND instr(value, ?1) > 0
+               ORDER BY rowid DESC LIMIT 1"#,
+                [json!(id).to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()?;
+        let page: Value = serde_json::from_str(&text).ok()?;
+        let mut artist = page["rows"]
+            .as_array()?
+            .iter()
+            .find(|row| {
+                row["id"] == id && row["browseKind"] == "artists" && row["name"].is_string()
+            })?
+            .clone();
+        // A cached card may predate an unfollow on another device.
+        artist["starred"] = Value::Null;
+        Some((artist, page))
     }
 
-    /// Artist page/songs shape for `artist.rs` to serve remote artists from.
     pub(crate) fn remote_artist_catalog(&self, id: &str) -> Result<Value> {
-        let followed = self.followed_artist(id);
         let artist = self
-            .remote_artist(id)
+            .followed_artist(id)
+            .or_else(|| self.searched_artist(id).map(|(artist, _)| artist))
             .ok_or_else(|| err("Artist unavailable"))?;
-        let name = artist["name"].as_str().unwrap_or("").to_owned();
-        let rows = self.remote_artist_tracks(&artist)?;
-        let starred = followed
-            .map(|row| {
-                if row["starred"].is_null() {
-                    json!(true)
-                } else {
-                    row["starred"].clone()
-                }
-            })
-            .unwrap_or(Value::Null);
-        let context = json!({"kind":"artists","id":id,"name":name,"coverArt":Value::Null,
-            "artworkUrl":artist["artworkUrl"],"starred":starred,
-            "albumCount":0,"songCount":rows.len(),"remote":true});
-        Ok(
-            json!({"page":{"title":name,"context":context,"topSongs":rows,"albums":[],"singles":[],"offline":false},"songs":rows}),
-        )
+        let results = self.search_catalog("New music", artist["name"].as_str().unwrap_or(""))?;
+        Ok(remote_artist_page(artist, results, false))
     }
 
-    /// Offline fallback for an unfollowed artist seen in cached search results.
     pub(crate) fn remote_artist_offline_catalog(&self, id: &str) -> Option<Value> {
-        let followed = self.followed_artist(id);
-        let artist = self
-            .remote_artist(id)
-            .filter(|artist| !artist["name"].as_str().unwrap_or("").trim().is_empty())?;
-        let name = artist["name"].as_str()?.to_owned();
-        let rows = self.cached_remote_artist_tracks(&name);
-        let starred = followed
-            .map(|row| {
-                if row["starred"].is_null() {
-                    json!(true)
-                } else {
-                    row["starred"].clone()
-                }
-            })
-            .unwrap_or(Value::Null);
-        let context = json!({"kind":"artists","id":id,"name":name,"coverArt":Value::Null,
-            "artworkUrl":artist["artworkUrl"],"starred":starred,
-            "albumCount":0,"songCount":rows.len(),"remote":true});
-        Some(
-            json!({"page":{"title":name,"context":context,"topSongs":rows,"albums":[],"singles":[],"offline":true},"songs":rows}),
-        )
-    }
-
-    fn cached_remote_artist_tracks(&self, name: &str) -> Vec<Value> {
-        let Ok(db) = self.db.lock() else {
-            return vec![];
-        };
-        let Ok(mut stmt) = db.prepare(
-            "SELECT key,value FROM kv WHERE key LIKE 'browse:%' ORDER BY rowid DESC LIMIT 100",
-        ) else {
-            return vec![];
-        };
-        let Ok(records) = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        }) else {
-            return vec![];
-        };
-        let mut rows = vec![];
-        let mut seen = std::collections::HashSet::new();
-        for (key, text) in records.filter_map(|row| row.ok()) {
-            let Ok(page) = serde_json::from_str::<Value>(key.strip_prefix("browse:").unwrap_or(""))
-            else {
-                continue;
-            };
-            if !matches!(page[0].as_str(), Some("New music" | "Omnibar")) {
-                continue;
-            }
-            let Ok(value) = serde_json::from_str::<Value>(&text) else {
-                continue;
-            };
-            for row in list(&value["rows"]) {
-                let Some(id) = row["id"].as_str().filter(|id| id.starts_with("yt:")) else {
-                    continue;
-                };
-                if !row["browseKind"]
-                    .as_str()
-                    .is_none_or(|kind| kind == "songs")
-                {
-                    continue;
-                }
-                let channel = row["artist"].as_str().unwrap_or("").trim();
-                if channel.is_empty() || !artist_channel_matches(channel, name) {
-                    continue;
-                }
-                if seen.insert(id.to_owned()) {
-                    rows.push(row);
-                }
-            }
-        }
-        drop(stmt);
-        drop(db);
-        artist_tracks(rows, name, false)
+        let (artist, results) = self.searched_artist(id)?;
+        Some(remote_artist_page(
+            self.followed_artist(id).unwrap_or(artist),
+            results,
+            true,
+        ))
     }
 }
 
-fn remote_artist_metadata(value: &Value) -> Option<Value> {
-    let id = value["id"].as_str().filter(|id| is_remote_artist(id))?;
-    let name = value["name"]
-        .as_str()
-        .or(value["title"].as_str())
-        .map(str::trim)
-        .filter(|name| !name.is_empty())?;
-    let mut row = json!({"id": id, "name": name, "remote": true});
-    if let Some(url) = value["artworkUrl"].as_str().filter(|url| !url.is_empty()) {
-        row["artworkUrl"] = json!(url);
-    }
-    Some(row)
-}
-
-fn artist_channel_matches(channel: &str, name: &str) -> bool {
-    !channel.is_empty()
-        && (channel.to_lowercase().contains(&name.to_lowercase())
-            || name.to_lowercase().contains(&channel.to_lowercase()))
-}
-
-fn artist_tracks(songs: Vec<Value>, name: &str, fallback_all: bool) -> Vec<Value> {
-    let exact: Vec<Value> = songs
-        .iter()
-        .filter(|song| {
-            song["artist"]
+fn remote_artist_page(artist: Value, mut results: Value, offline: bool) -> Value {
+    let name = artist["name"].as_str().unwrap_or("");
+    let mut songs = results["rows"]
+        .as_array_mut()
+        .map(std::mem::take)
+        .unwrap_or_default();
+    songs.retain(|row| {
+        row["id"].as_str().is_some_and(|id| id.starts_with("yt:"))
+            && row["browseKind"]
                 .as_str()
-                .unwrap_or("")
-                .trim()
-                .eq_ignore_ascii_case(name)
-        })
-        .cloned()
-        .collect();
-    if !exact.is_empty() {
-        return exact;
-    }
-    let contained: Vec<Value> = songs
-        .iter()
-        .filter(|song| artist_channel_matches(song["artist"].as_str().unwrap_or("").trim(), name))
-        .cloned()
-        .collect();
-    if !contained.is_empty() || !fallback_all {
-        contained
+                .is_none_or(|kind| kind == "songs")
+    });
+    let exact = |row: &Value| {
+        row["artist"]
+            .as_str()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case(name))
+    };
+    if songs.iter().any(exact) {
+        songs.retain(exact);
     } else {
-        songs
+        let folded = name.to_lowercase();
+        let matches = |row: &Value| {
+            let channel = row["artist"].as_str().unwrap_or("").trim().to_lowercase();
+            !channel.is_empty() && (channel.contains(&folded) || folded.contains(&channel))
+        };
+        // Offline results can come from an unrelated query that included this artist.
+        if offline || songs.iter().any(matches) {
+            songs.retain(matches);
+        }
     }
+    songs.sort_by_key(|row| row["searchRank"].as_u64().unwrap_or(u64::MAX));
+    let context = json!({"kind":"artists","id":artist["id"],"name":name,"coverArt":Value::Null,
+        "artworkUrl":artist["artworkUrl"],"starred":artist["starred"],
+        "albumCount":0,"songCount":songs.len(),"remote":true});
+    json!({"page":{"title":name,"context":context,"topSongs":songs,"albums":[],"singles":[],"offline":offline},"songs":songs})
 }
 
 impl NativeCore {
@@ -879,12 +707,11 @@ impl NativeCore {
     pub fn open_collection(&self, kind: String, id: String) -> Result<String> {
         let key = format!("collection:{}", json!([kind, id]));
         let result = (|| -> Result<String> {
-            // Remote follows have no Navidrome artist: open to New music
-            // results for their name instead of sending the id to Navidrome.
+            // Use the same tracks and offline fallback as the artist screen.
             if kind == "artists" && is_remote_artist(&id) {
-                let catalog = self.remote_artist_catalog(&id)?;
+                let catalog = self.artist_catalog(&id)?;
                 let name = catalog["page"]["context"]["name"].clone();
-                return Ok(json!({"title":name,"kind":"songs","rows":catalog["songs"],"offline":false,"context":catalog["page"]["context"]}).to_string());
+                return Ok(json!({"title":name,"kind":"songs","rows":catalog["songs"],"offline":catalog["page"]["offline"],"context":catalog["page"]["context"]}).to_string());
             }
             let (service, endpoint, params, container, field, next) = match kind.as_str() {
                 "albums" => (
@@ -996,14 +823,6 @@ impl NativeCore {
                         .map_err(|_| err("Invalid cached collection"))?;
                     v["offline"] = json!(true);
                     Ok(v.to_string())
-                } else if kind == "artists" && is_remote_artist(&id) {
-                    match self.remote_artist_offline_catalog(&id) {
-                        Some(catalog) => {
-                            let name = catalog["page"]["context"]["name"].clone();
-                            Ok(json!({"title":name,"kind":"songs","rows":catalog["songs"],"offline":true,"context":catalog["page"]["context"]}).to_string())
-                        }
-                        None => Err(error),
-                    }
                 } else {
                     Err(error)
                 }
