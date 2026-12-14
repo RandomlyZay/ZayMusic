@@ -114,11 +114,24 @@ def test_album_expansion_reuses_metadata(monkeypatch):
     assert calls == ["Drake Views"]
 
 
+def _mock_search_jobs(monkeypatch, songs, videos, mixed):
+    def lookup(fn, *args, **kwargs):
+        if fn is main._search_metadata:
+            return mixed
+        if fn is main._search_ytmusic:
+            return videos if args[-1] == "videos" else songs
+        assert fn is main._album_candidates
+        expanded = Future()
+        expanded.set_result([])
+        return expanded
+
+    monkeypatch.setattr(search_jobs, "lookup", lookup)
+
+
 def test_cold_music_match_arriving_during_video_wait_is_returned(monkeypatch):
     songs, youtube, meta = Future(), Future(), Future()
     meta.set_result(main._SearchBundle())
-    jobs = {main._search_ytmusic: songs, main._search_metadata: meta}
-    monkeypatch.setattr(search_jobs, "lookup", lambda fn, *args: jobs[fn])
+    _mock_search_jobs(monkeypatch, songs, youtube, meta)
     real_result = search_jobs.result
     monkeypatch.setattr(search_jobs, "result", lambda job, timeout, default: real_result(job, 0, default))
 
@@ -127,7 +140,7 @@ def test_cold_music_match_arriving_during_video_wait_is_returned(monkeypatch):
         songs.set_result([Candidate(videoId="track", source="ytmusic", title="Love", channel="Musiq Soulchild")])
 
     monkeypatch.setattr(main, "wait", complete_music)
-    hits = main._music_search("Love Musiq Soulchild", 20, video_search=youtube).candidates
+    hits = main._music_search("Love Musiq Soulchild", 20, include_videos=True).candidates
     assert hits[0].title == "Love"
     assert not youtube.done()
 
@@ -169,8 +182,7 @@ def test_partial_music_match_waits_for_videos_within_budget(monkeypatch):
     songs, youtube, meta = Future(), Future(), Future()
     songs.set_result([Candidate(videoId="song", source="ytmusic", title="Midnight", channel="Artist")])
     meta.set_result(main._SearchBundle())
-    jobs = {main._search_ytmusic: songs, main._search_metadata: meta}
-    monkeypatch.setattr(search_jobs, "lookup", lambda fn, *args: jobs[fn])
+    _mock_search_jobs(monkeypatch, songs, youtube, meta)
     waits = []
 
     def complete_youtube(pending, *, timeout, return_when):
@@ -179,7 +191,7 @@ def test_partial_music_match_waits_for_videos_within_budget(monkeypatch):
         youtube.set_result([Candidate(videoId="upload", source="youtube", title="Midnight parody", channel="Fan")])
 
     monkeypatch.setattr(main, "wait", complete_youtube)
-    hits = main._music_search("midnight parody", 20, video_search=youtube).candidates
+    hits = main._music_search("midnight parody", 20, include_videos=True).candidates
     assert len(waits) == 1 and 1 < waits[0] <= 5
     assert [c.videoId for c in hits] == ["song", "upload"]
 
@@ -190,13 +202,12 @@ def test_partial_result_survives_video_timeout(monkeypatch):
     songs, youtube, meta = Future(), Future(), Future()
     songs.set_result([Candidate(videoId="song", source="ytmusic", title="Midnight", channel="Artist")])
     meta.set_result(main._SearchBundle())
-    jobs = {main._search_ytmusic: songs, main._search_metadata: meta}
-    monkeypatch.setattr(search_jobs, "lookup", lambda fn, *args: jobs[fn])
+    _mock_search_jobs(monkeypatch, songs, youtube, meta)
     times = iter([100, 102, 105])
     monkeypatch.setattr(main, "time", SimpleNamespace(monotonic=lambda: next(times)))
     waits = []
     monkeypatch.setattr(main, "wait", lambda pending, **kw: waits.append(kw["timeout"]))
-    hits = main._music_search("midnight parody", 20, video_search=youtube).candidates
+    hits = main._music_search("midnight parody", 20, include_videos=True).candidates
     assert waits == [3]
     assert hits == songs.result() and not youtube.done()
 
@@ -487,3 +498,38 @@ def test_repeat_query_recovers_mixed_order_after_temporary_provider_error(monkey
     assert first["candidates"][0]["videoId"] == "song" and not first["searchOrder"]
     second = client.get("/search", params=params).json()
     assert second["searchOrder"] == [{"type": "artist", "id": "UCretry"}]
+
+
+def test_cold_mixed_album_can_arrive_after_a_fast_filtered_song(monkeypatch):
+    from types import SimpleNamespace
+
+    # A reused connection supplied the Songs tab after 0.45s, while the mixed
+    # search needed its own visitor setup. Advance a fake clock on Future reads.
+    query = "Random Access Memories"
+    album = {"browseId": "MPRErecord", "title": query, "artist": "Daft Punk"}
+    song = Candidate(videoId="titletrack", title=query, channel="Other", source="ytmusic")
+    now = 0.0
+    songs, videos, mixed = Future(), Future(), Future()
+    videos.set_result([])
+    ready = {
+        songs: (0.45, [song]),
+        mixed: (1.5, main._SearchBundle(albums=[album], search_order=[
+            main.SearchOrderItem(type="album", id="MPRErecord")])),
+    }
+    _mock_search_jobs(monkeypatch, songs, videos, mixed)
+    original = search_jobs.result
+
+    def read(job, timeout, default):
+        nonlocal now
+        if not job.done():
+            when, value = ready[job]
+            now = min(when, now + timeout)
+            if now >= when:
+                job.set_result(value)
+        return original(job, 0, default)
+
+    monkeypatch.setattr(main, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(search_jobs, "result", read)
+    result = main._music_search(query, 20, include_videos=True)
+    assert [ref.id for ref in result.search_order] == ["MPRErecord"]
+    assert result.albums == [album] and result.candidates == [song]

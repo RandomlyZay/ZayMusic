@@ -1372,9 +1372,7 @@ def _search_providers(
         return _SearchBundle(candidates=cands, top_artist=meta_value.top_artist)
     # Avoid serial pagination on every keystroke. The unfiltered search
     # also contributes featured videos that can differ from the Videos tab.
-    limit = min(20, count)
-    videos = search_jobs.lookup(_search_ytmusic, q, limit, "videos")
-    return _music_search(q, limit, video_search=videos)
+    return _music_search(q, min(20, count), include_videos=True)
 
 
 def _iphone_source(song_id: str) -> Path:
@@ -1789,11 +1787,14 @@ class _SearchBundle:
         return self.albums + [a for a in extra if a["browseId"] not in seen]
 
 
-def _music_search(query: str, limit: int, *, video_search=None) -> _SearchBundle:
-    """Prefer tagged songs, but give videos time to match a more specific query."""
+def _music_search(query: str, limit: int, *, include_videos: bool = False) -> _SearchBundle:
+    """Prefer the mixed order with tagged songs and matching videos as fallbacks."""
     started = time.monotonic()
-    songs = search_jobs.lookup(_search_ytmusic, query, limit)
+    # Submit the primary lookup before the filtered tabs so it can reuse an
+    # idle worker's warm connection while other workers start up.
     meta = search_jobs.lookup(_search_metadata, query)
+    songs = search_jobs.lookup(_search_ytmusic, query, limit)
+    video_search = search_jobs.lookup(_search_ytmusic, query, limit, "videos") if include_videos else None
     words = set(re.findall(r"\w+", query.casefold()))
 
     # Prefer tagged songs, but keep a slow Songs tab from blocking videos.
@@ -1823,9 +1824,13 @@ def _music_search(query: str, limit: int, *, video_search=None) -> _SearchBundle
             break
         wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
 
-    # A matching song can arrive just before the mixed result on a cold
-    # connection. Give that result a bounded chance to identify the best hit.
-    budget = 0.75 if video_search else (0.15 if hits else 0.5)
+    # A matching filtered song says nothing about the mixed result's readiness.
+    # Give the primary lookup its own deadline, including the Songs head start.
+    # If the other tabs were slow, never add a second wait to their timeout.
+    if video_search:
+        budget = max(0, started + 1.75 - time.monotonic()) if not meta.done() else 0
+    else:
+        budget = 0.15 if hits else 0.5
     mixed = search_jobs.result(meta, budget, _SearchBundle())
     albums = mixed.all_albums()
     # Include jobs that completed during the final metadata wait.
