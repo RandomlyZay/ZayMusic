@@ -1775,6 +1775,11 @@ class _SearchBundle:
     search_order: list[SearchOrderItem] = field(default_factory=list)
     album_job: Future[list[dict]] | None = None
 
+    def __bool__(self) -> bool:
+        # search_jobs reuses successful lookups. Let a failed or empty mixed
+        # search retry even if the separate Albums tab is still running.
+        return bool(self.candidates or self.albums or self.artists)
+
     def all_albums(self) -> list[dict]:
         """The Albums tab may fill gaps, but never delay the mixed results."""
         if self.album_job is None:
@@ -1911,25 +1916,40 @@ def _album_candidates(query: str, max_albums: int = 2) -> list[Candidate]:
         return []
 
 
-def _thumb_dicts(raw: Any) -> list[dict]:
+def _search_thumbnails(row: dict) -> list[Thumbnail]:
+    images = row.get("thumbnails")
+    if not isinstance(images, list):
+        return []
     return [
-        {"url": t.get("url", ""), "width": t.get("width", 0), "height": t.get("height", 0)}
-        for t in (raw or [])
-        if isinstance(t, dict) and t.get("url")
+        Thumbnail(url=t["url"], width=t["width"] if isinstance(t.get("width"), int) else 0,
+                  height=t["height"] if isinstance(t.get("height"), int) else 0)
+        for t in images if isinstance(t, dict) and isinstance(t.get("url"), str) and t["url"]
     ]
 
 
-def _album_entry(r: dict) -> dict:
-    artists = r.get("artists") or []
-    first = artists[0] if artists and isinstance(artists[0], dict) else {}
+def _first_artist(row: dict) -> dict:
+    artists = row.get("artists")
+    if isinstance(artists, list) and artists and isinstance(artists[0], dict):
+        return artists[0]
+    return {}
+
+
+def _album_entry(r: dict) -> dict | None:
+    key, title = r.get("browseId"), r.get("title")
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+        return None
+    if not isinstance(title, str) or not title.strip():
+        return None
     explicit = r.get("isExplicit")
+    year = str(r.get("year"))
+    artist = _first_artist(r).get("name")
     return {
-        "browseId": r.get("browseId") or "",
-        "title": r.get("title") or "",
-        "artist": first.get("name", ""),
-        "year": r.get("year"),
+        "browseId": key,
+        "title": title.strip(),
+        "artist": artist if isinstance(artist, str) else "",
+        "year": int(year) if year.isdecimal() and len(year) == 4 else None,
         "explicit": explicit if isinstance(explicit, bool) else None,
-        "thumbnails": _thumb_dicts(r.get("thumbnails")),
+        "thumbnails": _search_thumbnails(r),
     }
 
 
@@ -1943,36 +1963,45 @@ def _search_metadata(query: str, limit: int = 5) -> _SearchBundle:
         return bundle
 
     seen: set[tuple[str, str]] = set()
+    featured = ""
     for r in results:
         if not isinstance(r, dict) or not r.get("isAvailable", True):
             continue
         result_type = r.get("resultType")
+        # Only the consecutive tracks under the featured artist omit credits.
+        if result_type != "song" or r.get("artists"):
+            featured = ""
         kind = "song" if result_type == "video" else result_type
         if kind not in ("song", "album", "artist"):
             continue
         key = r.get("videoId") if kind == "song" else r.get("browseId")
         if kind == "artist":
-            names = r.get("artists") or []
-            first = names[0] if names and isinstance(names[0], dict) else {}
+            first = _first_artist(r)
             key = key or first.get("id")
-            name = (r.get("artist") or r.get("title") or first.get("name") or "").strip()
-            if not name:
+            name = r.get("artist") or r.get("title") or first.get("name")
+            if not isinstance(name, str) or not name.strip():
                 continue
-            if not bundle.top_artist:
-                bundle.top_artist = name
-        if not isinstance(key, str) or not key or (kind, key) in seen:
+            name = name.strip()
+        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", key) or (kind, key) in seen:
             continue
         try:
             if kind == "song":
                 song = _ytmusic_candidate(r, video=result_type == "video")
-                if not song.channel and result_type == "song" and bundle.search_order and bundle.search_order[0].type == "artist":
-                    song.channel = bundle.artists[0].name
+                if not song.title.strip():
+                    continue
+                song.channel = song.channel or featured
                 bundle.candidates.append(song)
             elif kind == "album":
-                bundle.albums.append(_album_entry(r))
+                album = _album_entry(r)
+                if not album:
+                    continue
+                bundle.albums.append(album)
             else:
-                bundle.artists.append(ArtistResult(browseId=key, name=name,
-                                                   thumbnails=_thumb_dicts(r.get("thumbnails"))))
+                bundle.artists.append(ArtistResult(browseId=key, name=name, thumbnails=_search_thumbnails(r)))
+                if not bundle.search_order:
+                    featured = name
+                if not bundle.top_artist:
+                    bundle.top_artist = name
         except (ValidationError, ValueError, TypeError, AttributeError):
             # A malformed optional card must not discard the remaining results.
             continue
@@ -1993,11 +2022,10 @@ def _search_albums(query: str, limit: int = 5) -> list[dict]:
     for r in results:
         if not isinstance(r, dict) or not r.get("isAvailable", True):
             continue
-        bid = r.get("browseId")
-        if not bid or bid in seen:
-            continue
-        seen.add(bid)
-        albums.append(_album_entry(r))
+        album = _album_entry(r)
+        if album and album["browseId"] not in seen:
+            seen.add(album["browseId"])
+            albums.append(album)
     return albums
 
 
@@ -2212,11 +2240,6 @@ def _expand_album(album: dict) -> list[Candidate]:
 
 
 def _ytmusic_candidate(r: dict, *, video: bool = False) -> Candidate:
-    thumbs = [
-        Thumbnail(url=t.get("url", ""), width=t.get("width", 0), height=t.get("height", 0))
-        for t in (r.get("thumbnails") or [])
-        if t.get("url")
-    ]
     dur = r.get("duration_seconds") or r.get("duration") or 0
     if isinstance(dur, str):
         try:
@@ -2224,8 +2247,7 @@ def _ytmusic_candidate(r: dict, *, video: bool = False) -> Candidate:
             dur = sum(p * (60 ** (len(parts) - i - 1)) for i, p in enumerate(parts))
         except Exception:
             dur = 0
-    artists = r.get("artists") or []
-    channel = artists[0].get("name", "") if artists else (r.get("artist") or "")
+    channel = _first_artist(r).get("name") or r.get("artist") or ""
     views = parse_views(r.get("views"))
     alb = r.get("album") or {}
     return Candidate(
@@ -2236,7 +2258,7 @@ def _ytmusic_candidate(r: dict, *, video: bool = False) -> Candidate:
         album=alb.get("name") or None,
         durationSec=float(dur or 0),
         views=views,
-        thumbnails=thumbs,
+        thumbnails=_search_thumbnails(r),
         badges=[] if video else ["has-metadata"],
         explicit=r.get("isExplicit") if isinstance(r.get("isExplicit"), bool) else None,
     )

@@ -397,6 +397,7 @@ def test_text_search_uses_only_music_catalog_for_videos(monkeypatch):
         assert [c.videoId for c in rows] == ["upload"]
     assert main._search_yt_dlp not in calls
 
+
 def test_mixed_order_respects_limits_and_keeps_provider_top_song(monkeypatch):
     def search(method, query, *, limit, filter=None):
         if filter == "songs":
@@ -437,3 +438,52 @@ def test_artist_alone_is_a_result_when_both_filtered_tabs_stall(monkeypatch):
             assert not data["candidates"]
         finally:
             release.set()
+
+
+def test_malformed_cards_do_not_erase_the_featured_artist_or_following_album(monkeypatch):
+    def search(method, query, *, limit, filter=None):
+        if filter:
+            return []
+        return [
+            {"resultType": "artist", "artist": {"bad": "format"}, "browseId": "bad"},
+            {"resultType": "artist", "artist": "Wrong", "browseId": "bad/id"},
+            {"resultType": "artist", "category": "Top result",
+             "artists": [{"name": "Featured", "id": "UCfeatured"}]},
+            {"resultType": "song", "videoId": "firstsong", "title": "Featured Song"},
+            {"resultType": "album", "browseId": "bad", "title": None},
+            {"resultType": "artist", "artists": {"id": "bad"}},
+            {"resultType": "album", "browseId": "record", "title": "Record", "year": "unknown",
+             "thumbnails": [{"url": "cover", "width": None}]},
+            {"resultType": "song", "videoId": "unrelated", "title": "Separate Song"},
+        ]
+
+    monkeypatch.setattr(main.discovery, "ytmusic_call", search)
+    body = _client(monkeypatch).get("/search", params={"q": "Malformed cards"}).json()
+    assert [r["id"] for r in body["searchOrder"]] == ["UCfeatured", "firstsong", "record", "unrelated"]
+    assert body["albums"][0]["title"] == "Record" and body["albums"][0]["year"] is None
+    assert {c["videoId"]: c["channel"] for c in body["candidates"]} == {
+        "firstsong": "Featured", "unrelated": "",
+    }
+
+
+def test_repeat_query_recovers_mixed_order_after_temporary_provider_error(monkeypatch):
+    attempts = 0
+
+    def search(method, query, *, limit, filter=None):
+        if filter == "songs":
+            return [{"videoId": "song", "title": query}]
+        if filter:
+            return []
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise TimeoutError
+        return [{"resultType": "artist", "artist": query, "browseId": "UCretry"}]
+
+    monkeypatch.setattr(main.discovery, "ytmusic_call", search)
+    client = _client(monkeypatch)
+    params = {"q": "Transient failure"}
+    first = client.get("/search", params=params).json()
+    assert first["candidates"][0]["videoId"] == "song" and not first["searchOrder"]
+    second = client.get("/search", params=params).json()
+    assert second["searchOrder"] == [{"type": "artist", "id": "UCretry"}]
