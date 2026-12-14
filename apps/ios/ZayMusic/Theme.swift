@@ -57,11 +57,18 @@ struct ArtworkView: View {
     var size: CGFloat = 48
     var symbol: String? = nil
     @State private var image: UIImage?
+    @State private var imageKey: String?
 
-    private var key: String {
+    private var sourceKey: String {
         [item["artworkUrl"], item["coverArt"], item["albumId"], item["id"]].compactMap { $0 as? String }.joined(separator: "|")
     }
+    private var key: String { sourceKey.isEmpty ? "" : "\(pixels)|\(sourceKey)" }
     private var pixels: Int { size <= 56 ? 120 : size <= 120 ? 240 : 600 }
+    private var displayImage: UIImage? {
+        guard kind != .liked, !key.isEmpty else { return nil }
+        if imageKey == key, let image { return image }
+        return music.cachedArtwork(item, size: pixels)
+    }
 
     var body: some View {
         let colors = kind == .liked
@@ -72,7 +79,7 @@ struct ArtworkView: View {
             Image(systemName: symbol ?? kind.symbol)
                 .font(.system(size: size * 0.38, weight: .semibold))
                 .foregroundStyle(.white.opacity(kind == .liked ? 1 : 0.75))
-            if let image {
+            if let image = displayImage {
                 Image(uiImage: image).resizable().scaledToFill()
             }
         }
@@ -80,9 +87,23 @@ struct ArtworkView: View {
         .clipShape(kind == .artist ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: size >= 120 ? 8 : 4, style: .continuous)))
         .accessibilityHidden(true)
         .task(id: key) {
+            guard kind != .liked, !key.isEmpty else {
+                image = nil
+                imageKey = nil
+                return
+            }
+            if let cached = music.cachedArtwork(item, size: pixels) {
+                image = cached
+                imageKey = key
+                return
+            }
+            let requestedCore = music.core
             image = nil
-            guard kind != .liked, !key.isEmpty else { return }
-            image = await music.artwork(item, size: pixels)
+            imageKey = key
+            let loaded = await music.artwork(item, size: pixels)
+            guard !Task.isCancelled, music.core === requestedCore else { return }
+            image = loaded
+            imageKey = key
         }
     }
 }
