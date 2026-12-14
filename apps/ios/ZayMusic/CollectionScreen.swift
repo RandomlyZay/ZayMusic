@@ -96,7 +96,11 @@ private struct CollectionPageList: View {
             let warmIDs = previewWarmIDs(entries.lazy.map(\.value))
             List {
                 if !editingOrder {
-                    CollectionHero(catalog: catalog, entries: entries, editOrder: editOrder)
+                    if catalog.collectionKind == "artists" {
+                        ArtistHero(catalog: catalog, entries: entries, editOrder: editOrder)
+                    } else {
+                        CollectionHero(catalog: catalog, entries: entries, editOrder: editOrder)
+                    }
                 }
                 CatalogStatusRows(catalog: catalog, hasContent: catalog.hasCollectionCopy)
                 contentRows
@@ -218,10 +222,14 @@ private struct ArtistCollectionSections: View {
     @ObservedObject var catalog: Catalog
     @State private var showMoreSongs = false
 
+    private var releasesPending: Bool { catalog.extra["artistReleasesPending"] as? Bool == true }
+    private var releasesFailed: Bool { catalog.extra["artistReleasesFailed"] as? Bool == true }
+    private var hasReleases: Bool { !catalog.artistAlbums.isEmpty || !catalog.artistSingles.isEmpty }
+
     var body: some View {
         if !catalog.rows.isEmpty {
             Section {
-                let songs = Array(catalog.rows.prefix(showMoreSongs ? 10 : 5))
+                let songs = showMoreSongs ? catalog.rows : Array(catalog.rows.prefix(5))
                 CollectionTrackRows(catalog: catalog, entries: CatalogRow.entries(songs, kind: "songs"))
                 if catalog.rows.count > 5 {
                     Button { showMoreSongs.toggle() } label: {
@@ -237,41 +245,12 @@ private struct ArtistCollectionSections: View {
                     .accessibilityAddTraits(.isHeader)
             }
         }
-        ArtistReleaseSection(title: "Albums", releases: catalog.artistAlbums)
-        ArtistReleaseSection(title: "Singles and EPs", releases: catalog.artistSingles)
-        if catalog.rows.isEmpty && catalog.artistAlbums.isEmpty && catalog.artistSingles.isEmpty {
+        ArtistReleaseShelfSection(catalog: catalog, shelf: .albums)
+        ArtistReleaseShelfSection(catalog: catalog, shelf: .singles)
+        ArtistReleasesStatusRow(catalog: catalog)
+        if catalog.loaded && !catalog.loading && !releasesPending && !releasesFailed
+            && catalog.rows.isEmpty && !hasReleases {
             CollectionEmptyRows(kind: "artists")
-        }
-    }
-}
-
-private struct ArtistReleaseSection: View {
-    let title: String
-    let releases: [[String: Any]]
-    @State private var expanded = false
-    private let shelfLimit = 8
-
-    var body: some View {
-        if expanded && releases.count > shelfLimit {
-            Section {
-                ForEach(CatalogRow.entries(releases, kind: "albums")) { entry in
-                    AnyView(CollectionRow(item: entry.value, kind: "albums", page: "Collection"))
-                }
-                Button { expanded = false } label: {
-                    Text("See less").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("See fewer \(title.lowercased())")
-                .listRowSeparator(.hidden)
-            } header: {
-                Text(title).font(.title2.bold()).foregroundStyle(.primary).textCase(nil)
-                    .accessibilityAddTraits(.isHeader)
-            }
-        } else if !releases.isEmpty {
-            CollectionShelf(title: title, items: Array(releases.prefix(shelfLimit)), kind: "albums",
-                            seeAll: releases.count > shelfLimit ? { expanded = true } : nil)
-                .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0))
-                .listRowSeparator(.hidden)
         }
     }
 }
