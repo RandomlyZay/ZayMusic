@@ -44,6 +44,11 @@ impl NativeCore {
                 let mut page: Value = serde_json::from_str(&self.setting(key, None)?)
                     .map_err(|_| err("Invalid saved artist"))?;
                 if page.is_null() {
+                    if crate::catalog::is_remote_artist(id) {
+                        if let Some(result) = self.remote_artist_offline_catalog(id) {
+                            return Ok(result);
+                        }
+                    }
                     return Err(error);
                 }
                 page["offline"] = json!(true);
