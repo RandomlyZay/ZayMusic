@@ -255,7 +255,6 @@ private struct PlaylistChoiceRow: View {
     let action: () -> Void
 
     private var membership: PlaylistMembership { choice.membership }
-    private var adding: Bool { membership.awaitingDownload }
     private var count: String { playlistSongCount(membership.songCount) }
     private var indicator: (symbol: String, color: Color, description: String) {
         switch mark {
@@ -264,7 +263,6 @@ private struct PlaylistChoiceRow: View {
         case .all: return ("checkmark.circle.fill", Theme.accent, "With this label")
         }
     }
-    private var pendingNote: String { "Download pending" }
 
     var body: some View {
         Button(action: action) {
@@ -273,7 +271,6 @@ private struct PlaylistChoiceRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(choice.name).fontWeight(.medium).lineLimit(2)
                     Text(count).font(.subheadline).foregroundStyle(.secondary)
-                    if adding { Text(pendingNote).font(.footnote).foregroundStyle(.secondary) }
                 }
                 Spacer(minLength: 4)
                 Image(systemName: indicator.symbol)
@@ -285,12 +282,12 @@ private struct PlaylistChoiceRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(disabled || adding)
+        .disabled(disabled)
         .accessibilityRepresentation {
             Toggle(choice.name, isOn: Binding(get: { mark == .all }, set: { _ in action() }))
-                .disabled(disabled || adding)
+                .disabled(disabled)
                 .accessibilityIdentifier("playlist-choice-\(choice.id)")
-                .accessibilityValue(adding ? "\(count), \(pendingNote)" : "\(count), \(indicator.description)")
+                .accessibilityValue("\(count), \(indicator.description)")
         }
     }
 }
