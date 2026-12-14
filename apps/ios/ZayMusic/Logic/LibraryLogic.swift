@@ -36,30 +36,36 @@ private func libraryName(_ row: [String: Any]) -> String {
 /// Liked Songs stays pinned, then the chosen kinds by recency or name.
 func libraryRows(_ rows: [[String: Any]], filter: String?, sort: String, text: String) -> [[String: Any]] {
     let needle = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    let kept = rows.filter { row in
+    let sortByName = sort == "name"
+    let rankByAdded = sort == "added"
+    var kept: [(liked: Bool, rank: Int, name: String, offset: Int, row: [String: Any])] = []
+    kept.reserveCapacity(rows.count)
+    for (offset, row) in rows.enumerated() {
         let kind = row["browseKind"] as? String ?? ""
         // Liked Songs is pinned above every filter, as in Spotify's Library.
-        if let filter, filter != "all", kind != filter, kind != "liked" { return false }
-        guard !needle.isEmpty else { return true }
-        let haystack = "\(row["name"] as? String ?? "") \(row["artist"] as? String ?? "")".lowercased()
-        return haystack.contains(needle)
-    }
-    return kept.sorted { first, second in
-        let firstLiked = first["browseKind"] as? String == "liked"
-        let secondLiked = second["browseKind"] as? String == "liked"
-        if firstLiked != secondLiked { return firstLiked }
-        if !firstLiked, sort != "name" {
-            let rank = { (row: [String: Any]) -> Int in
-                sort == "added"
-                    ? libraryStamp(row["addedAt"])
-                    : max(libraryStamp(row["addedAt"]), libraryStamp(row["playedAt"]))
-            }
-            let firstRank = rank(first)
-            let secondRank = rank(second)
-            if firstRank != secondRank { return firstRank > secondRank }
+        if let filter, filter != "all", kind != filter, kind != "liked" { continue }
+        if !needle.isEmpty {
+            let haystack = "\(row["name"] as? String ?? "") \(row["artist"] as? String ?? "")".lowercased()
+            guard haystack.contains(needle) else { continue }
         }
-        return libraryName(first) < libraryName(second)
+        let liked = kind == "liked"
+        let rank: Int
+        if liked || sortByName {
+            rank = 0
+        } else if rankByAdded {
+            rank = libraryStamp(row["addedAt"])
+        } else {
+            rank = max(libraryStamp(row["addedAt"]), libraryStamp(row["playedAt"]))
+        }
+        kept.append((liked, rank, libraryName(row), offset, row))
     }
+    kept.sort { first, second in
+        if first.liked != second.liked { return first.liked }
+        if !first.liked, !sortByName, first.rank != second.rank { return first.rank > second.rank }
+        if first.name != second.name { return first.name < second.name }
+        return first.offset < second.offset
+    }
+    return kept.map(\.row)
 }
 
 /// Copy under the chips when the chosen filter has nothing in it yet.
