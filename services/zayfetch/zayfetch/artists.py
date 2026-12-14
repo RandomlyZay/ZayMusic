@@ -29,7 +29,9 @@ _SHELVES = ("albums", "singles")
 OVERVIEW_TTL = 600.0
 FULL_TTL = 1800.0
 PARTIAL_TTL = 0.0  # a partial page is retried, never cached
-SHELF_DEADLINE = 20.0
+SHELF_DEADLINE = 12.0
+POPULAR_DEADLINE = 2.0
+POPULAR_LIMIT = 50
 MAX_ENTRIES = 64
 MAX_WARMING = 4
 
@@ -106,6 +108,7 @@ class _Overview:
     page: ArtistResponse
     # kind -> (shelf browseId, params) for shelves with more pages.
     shelves: dict[str, tuple[str, str]] = field(default_factory=dict)
+    playlist: str | None = None
 
 
 _overviews = _Cache()
@@ -163,14 +166,16 @@ def _tracks(rows: Any, to_candidate: ToCandidate) -> list[Candidate]:
         if not isinstance(row, dict) or row.get("isAvailable") is False:
             continue
         key = row.get("videoId")
-        if not isinstance(key, str) or not key or key in out:
+        if not isinstance(key, str) or not _RELEASE_ID.fullmatch(key) or key in out:
             continue
         try:
             song = to_candidate(row)
         except Exception:
             continue
-        if song.title:
+        if song.title.strip():
             out[key] = song
+            if len(out) == POPULAR_LIMIT:
+                break
     return list(out.values())
 
 
@@ -195,6 +200,9 @@ def _load_overview(browse_id: str, to_candidate: ToCandidate) -> _Overview:
         key, params = shelf.get("browseId"), shelf.get("params")
         if isinstance(key, str) and key and isinstance(params, str) and params:
             shelves[kind] = (key, params)
+    playlist = _shelf(info, "songs").get("browseId")
+    if not isinstance(playlist, str) or not _RELEASE_ID.fullmatch(playlist):
+        playlist = None
     page = ArtistResponse(
         browseId=browse_id,
         name=name.strip(),
@@ -203,9 +211,9 @@ def _load_overview(browse_id: str, to_candidate: ToCandidate) -> _Overview:
         candidates=_tracks(_shelf(info, "songs").get("results"), to_candidate),
         albums=_releases(_shelf(info, "albums").get("results"), name.strip()),
         singles=_releases(_shelf(info, "singles").get("results"), name.strip()),
-        hasMore=bool(shelves),
+        hasMore=bool(shelves or playlist),
     )
-    return _Overview(page=page, shelves=shelves)
+    return _Overview(page=page, shelves=shelves, playlist=playlist)
 
 
 def _overview(browse_id: str, to_candidate: ToCandidate) -> tuple[_Overview, bool]:
@@ -215,15 +223,18 @@ def _overview(browse_id: str, to_candidate: ToCandidate) -> tuple[_Overview, boo
 
 def overview(browse_id: str, to_candidate: ToCandidate) -> ArtistResponse:
     """The initial artist page from a single browse. Never waits on expansions."""
+    # A warm return visit takes just one app request and never shrinks the
+    # visible shelves to the first few releases while a second request runs.
+    ready = _fulls.peek(browse_id)
+    if ready is not None:
+        return ready.model_copy(deep=True)
     found, fresh = _overview(browse_id, to_candidate)
-    if fresh and found.shelves:
+    if fresh and found.page.hasMore:
         _warm(browse_id, to_candidate)
     return found.page.model_copy(deep=True)
 
 
 def _warm(browse_id: str, to_candidate: ToCandidate) -> None:
-    if _fulls.peek(browse_id) is not None:
-        return
     with _warming_lock:
         if browse_id in _warming or len(_warming) >= MAX_WARMING:
             return
@@ -246,8 +257,11 @@ def _warm_full(browse_id: str, to_candidate: ToCandidate) -> None:
 def _load_full(browse_id: str, to_candidate: ToCandidate) -> ArtistResponse:
     base, _ = _overview(browse_id, to_candidate)
     page = base.page.model_copy(deep=True)
+    start = time.monotonic()
     jobs = {kind: _shelf_pool.submit(_lookup, "get_artist_albums", key, params, limit=None)
             for kind, (key, params) in base.shelves.items()}
+    songs = (_shelf_pool.submit(_lookup, "get_playlist", base.playlist, limit=POPULAR_LIMIT)
+             if base.playlist else None)
     wait(jobs.values(), timeout=SHELF_DEADLINE)
     more = False
     for kind, job in jobs.items():
@@ -258,9 +272,27 @@ def _load_full(browse_id: str, to_candidate: ToCandidate) -> ArtistResponse:
                      "timeout" if not job.done() else type(job.exception()).__name__)
             continue
         complete = _releases(job.result(), page.name)
+        if not complete:
+            # A shelf with a "more" link should contain releases. An empty
+            # or malformed response must not replace a larger cached shelf.
+            more = True
+            continue
         seen = {album.browseId for album in complete}
         # Provider order first; keep any initial row the full list omitted.
         setattr(page, kind, complete + [album for album in initial if album.browseId not in seen])
+    if songs is not None:
+        # Album and single expansion has priority over optional extra tracks.
+        # Keep the artist's visible top five in place and add durations from
+        # the longer playlist. A slow playlist never fails the release list.
+        try:
+            playlist = songs.result(timeout=max(0, POPULAR_DEADLINE - (time.monotonic() - start)))
+            tracks = _tracks(playlist.get("tracks"), to_candidate)
+            ordered = {item.videoId: item for item in page.candidates}
+            ordered.update((item.videoId, item) for item in tracks)
+            page.candidates = list(ordered.values())[:POPULAR_LIMIT]
+        except Exception as exc:
+            songs.cancel()
+            log.info("artist songs unavailable: %s", type(exc).__name__)
     page.hasMore = more
     return page
 

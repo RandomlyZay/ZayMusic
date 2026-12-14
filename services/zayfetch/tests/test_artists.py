@@ -56,6 +56,7 @@ class FakeProvider:
                               _album("MPREb_hu", "Human After All", "2005")],
             "singles-params": [_album("MPREb_get", "Get Lucky", "2013"), _album("MPREb_ins", "Instant Crush", "2013")],
         }
+        self.tracks = []
         self.fail = set(fail)
         self.calls = Counter()
         self.args = []
@@ -72,6 +73,8 @@ class FakeProvider:
             raise RuntimeError("provider down")
         if method == "get_artist":
             return self.info
+        if method == "get_playlist":
+            return {"tracks": self.tracks}
         if method == "get_artist_albums":
             return self.shelves[args[1]]
         raise AssertionError(method)
@@ -117,9 +120,10 @@ def test_overview_is_one_browse_with_playable_tracks_and_release_shelves(provide
 def test_overview_warms_full_once_in_background(provider):
     artists.overview(ARTIST, main._ytmusic_candidate)
     _settle()
-    artists.overview(ARTIST, main._ytmusic_candidate)
+    warm = artists.overview(ARTIST, main._ytmusic_candidate)
     page = artists.full(ARTIST, main._ytmusic_candidate)
-    assert provider.calls == Counter({"get_artist": 1, "get_artist_albums": 2})
+    assert not warm.hasMore and warm == page
+    assert provider.calls == Counter({"get_artist": 1, "get_artist_albums": 2, "get_playlist": 1})
     assert len(page.albums) == 4
 
 
@@ -136,7 +140,7 @@ def test_full_expands_each_shelf_with_its_own_params_in_provider_order(provider,
     assert [c.videoId for c in page.candidates] == ["song0000001", "song0000003"]
     assert page.hasMore is False
     artists.full(ARTIST, main._ytmusic_candidate)
-    assert provider.calls == Counter({"get_artist": 1, "get_artist_albums": 2})
+    assert provider.calls == Counter({"get_artist": 1, "get_artist_albums": 2, "get_playlist": 1})
 
 
 def test_full_keeps_initial_rows_the_expansion_omitted(provider, monkeypatch):
@@ -156,12 +160,12 @@ def test_failed_shelf_returns_available_rows_and_is_retried(provider, monkeypatc
     provider.fail = set()
     page = artists.full(ARTIST, main._ytmusic_candidate)
     assert page.hasMore is False and len(page.singles) == 2
-    assert provider.calls == Counter({"get_artist": 1, "get_artist_albums": 4})
+    assert provider.calls == Counter({"get_artist": 1, "get_artist_albums": 4, "get_playlist": 2})
 
 
 def test_shelves_without_params_are_trusted_as_complete(provider, monkeypatch):
     monkeypatch.setattr(artists, "_warm", lambda *a: None)
-    provider.info = _info(albums={"results": [_album("MPREb_disc", "Discovery")]}, singles=None)
+    provider.info = _info(albums={"results": [_album("MPREb_disc", "Discovery")]}, singles=None, songs=None)
     page = artists.overview(ARTIST, main._ytmusic_candidate)
     assert page.hasMore is False and page.singles == []
     page = artists.full(ARTIST, main._ytmusic_candidate)
@@ -225,3 +229,34 @@ def test_endpoint_validates_ids_and_hides_provider_errors(provider, monkeypatch)
     provider.fail = {"get_artist"}
     failed = client.get("/artist", params={"browseId": ARTIST})
     assert failed.status_code == 502 and failed.json() == {"detail": "Could not load this artist"}
+
+
+def test_expand_popular_keeps_first_screen_order_and_enriches_durations(provider):
+    provider.tracks = [
+        {"videoId": "song0000003", "title": "Around the World", "duration_seconds": 429},
+        {"videoId": "song0000001", "title": "One More Time", "duration_seconds": 320},
+        {"videoId": "song0000008", "title": "Unavailable", "isAvailable": False},
+        *[{"videoId": f"other{n:06}", "title": f"Track {n}"} for n in range(140)],
+    ]
+    page = artists.full(ARTIST, main._ytmusic_candidate)
+    assert len(page.candidates) == artists.POPULAR_LIMIT
+    assert [song.videoId for song in page.candidates[:3]] == ["song0000001", "song0000003", "other000000"]
+    assert [song.durationSec for song in page.candidates[:2]] == [320, 429]
+    assert provider.calls["get_playlist"] == 1
+    assert page.hasMore is False
+
+
+def test_unavailable_popular_playlist_still_returns_all_releases(provider):
+    provider.fail = {"get_playlist"}
+    page = artists.full(ARTIST, main._ytmusic_candidate)
+    assert len(page.albums) == 4 and len(page.singles) == 2 and not page.hasMore
+    assert len(page.candidates) == 2
+
+
+def test_malformed_full_shelf_keeps_preview_and_retries(provider):
+    provider.shelves["singles-params"] = None
+    page = artists.full(ARTIST, main._ytmusic_candidate)
+    assert len(page.albums) == 4 and len(page.singles) == 1 and page.hasMore
+    provider.shelves["singles-params"] = [_album("MPREb_other", "Other")]
+    recovered = artists.full(ARTIST, main._ytmusic_candidate)
+    assert len(recovered.singles) == 2 and not recovered.hasMore
