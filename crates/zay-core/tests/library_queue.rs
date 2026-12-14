@@ -418,7 +418,7 @@ fn opening_remote_artist_plays_new_music_results_without_navidrome() {
     assert_eq!(ids(&page["rows"]), ["yt:v1"]);
     let state = queue(&core, json!({"op":"set","songs":page["rows"],"index":0}));
     assert_eq!(state["current"]["id"], "yt:v1");
-    assert_eq!(server.routes(), ["GET /api/fetch/search"]);
+    assert_eq!(server.routes(), ["GET /api/fetch/artist", "GET /api/fetch/search"]);
 }
 #[test]
 fn remote_follow_and_unfollow_persist_service_and_cache_never_navidrome() {

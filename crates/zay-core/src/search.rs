@@ -225,7 +225,7 @@ fn search_ranks(order: &Value) -> HashMap<(&str, &str), usize> {
     ranks
 }
 
-fn thumbnail(row: &Value) -> &Value {
+pub(crate) fn thumbnail(row: &Value) -> &Value {
     row["thumbnails"]
         .as_array()
         .and_then(|t| t.last())

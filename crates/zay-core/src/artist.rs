@@ -1,4 +1,5 @@
-//! Artist tracks and sections built from the library's artist and album records.
+//! Artist pages from the library or YouTube Music, with a shared offline cache.
+mod remote;
 use crate::{
     catalog::{list, parallel_lookup},
     err, NativeCore, Result,
@@ -16,6 +17,12 @@ impl NativeCore {
         Ok(self.artist_catalog(&id)?["page"].to_string())
     }
 
+    /// Expand the release shelves after displaying the initial online page.
+    pub fn artist_discography(&self, id: String) -> Result<String> {
+        let result = self.remote_artist_catalog(&id, true)?;
+        Ok(self.save_artist_catalog(&id, result)?["page"].to_string())
+    }
+
     /// Return every library track by the artist in album, disc and track order.
     pub fn artist_songs(&self, id: String) -> Result<String> {
         Ok(self.artist_catalog(&id)?["songs"].to_string())
@@ -24,44 +31,59 @@ impl NativeCore {
 
 impl NativeCore {
     pub(crate) fn artist_catalog(&self, id: &str) -> Result<Value> {
-        let key = format!("collection:{}", json!(["artistPage", id]));
-        let songs_key = format!("artistSongs:{id}");
         match self.fetch_artist_catalog(id) {
-            Ok(result) => {
-                let mut db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
-                let tx = db.transaction().map_err(|_| err("Cannot save artist"))?;
-                for (key, item) in [(key, &result["page"]), (songs_key, &result["songs"])] {
-                    tx.execute(
-                        "INSERT OR REPLACE INTO kv VALUES(?1,?2)",
-                        [key, item.to_string()],
-                    )
-                    .map_err(|_| err("Cannot save artist"))?;
-                }
-                tx.commit().map_err(|_| err("Cannot save artist"))?;
-                Ok(result)
-            }
+            Ok(result) => self.save_artist_catalog(id, result),
             Err(error) => {
-                let mut page: Value = serde_json::from_str(&self.setting(key, None)?)
-                    .map_err(|_| err("Invalid saved artist"))?;
-                if page.is_null() {
-                    if crate::catalog::is_remote_artist(id) {
-                        if let Some(result) = self.remote_artist_offline_catalog(id) {
-                            return Ok(result);
-                        }
-                    }
+                let mut page: Value =
+                    serde_json::from_str(&self.cached_collection("artistPage".into(), id.into())?)
+                        .map_err(|_| err("Invalid saved artist"))?;
+                if !page.is_object() {
                     return Err(error);
                 }
                 page["offline"] = json!(true);
-                let songs: Value = serde_json::from_str(&self.setting(songs_key, None)?)
-                    .map_err(|_| err("Invalid saved artist songs"))?;
+                let songs = if crate::catalog::is_remote_artist(id) {
+                    page["topSongs"].clone()
+                } else {
+                    serde_json::from_str(&self.setting(format!("artistSongs:{id}"), None)?)
+                        .map_err(|_| err("Invalid saved artist songs"))?
+                };
                 Ok(json!({"page":page,"songs":songs}))
             }
         }
     }
 
+    fn save_artist_catalog(&self, id: &str, mut result: Value) -> Result<Value> {
+        let key = format!("collection:{}", json!(["artistPage", id]));
+        let mut db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
+        let tx = db.transaction().map_err(|_| err("Cannot save artist"))?;
+        if result["page"]["hasMore"] == true {
+            // Read and merge under the same lock as the write. A slower
+            // overview must never discard a concurrent complete page.
+            if let Ok(old) = tx.query_row("SELECT value FROM kv WHERE key=?1", [&key], |r| {
+                r.get::<_, String>(0)
+            }) {
+                if let Ok(saved) = serde_json::from_str(&old) {
+                    remote::keep_saved_rows(&mut result, saved);
+                }
+            }
+        }
+        for (key, item) in [
+            (key, &result["page"]),
+            (format!("artistSongs:{id}"), &result["songs"]),
+        ] {
+            tx.execute(
+                "INSERT OR REPLACE INTO kv VALUES(?1,?2)",
+                [key, item.to_string()],
+            )
+            .map_err(|_| err("Cannot save artist"))?;
+        }
+        tx.commit().map_err(|_| err("Cannot save artist"))?;
+        Ok(result)
+    }
+
     fn fetch_artist_catalog(&self, id: &str) -> Result<Value> {
         if crate::catalog::is_remote_artist(id) {
-            return self.remote_artist_catalog(id);
+            return self.remote_artist_catalog(id, false);
         }
         let artist = self.catalog_get("rest", "getArtist", json!({"id":id}))?["artist"].clone();
         let title = artist["name"]

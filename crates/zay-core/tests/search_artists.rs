@@ -144,7 +144,11 @@ fn opening_an_artist_uses_ranked_tracks_without_following_or_calling_navidrome()
         .take()
         .iter()
         .skip(1)
-        .all(|r| r.route() == "GET /api/fetch/search" && r.param("q") == Some("New Artist")));
+        .all(|r| match r.route().as_str() {
+            "GET /api/fetch/artist" => r.param("browseId") == Some("UCnew"),
+            "GET /api/fetch/search" => r.param("q") == Some("New Artist"),
+            _ => false,
+        }));
 
     // Cached song lists are arrays. Updating the follow must handle both
     // those lists and the cached page objects.
@@ -156,6 +160,25 @@ fn opening_an_artist_uses_ranked_tracks_without_following_or_calling_navidrome()
         let online = parse(&core.browse("New music".into(), "Find".into()).unwrap());
         assert_eq!(!row(&online, ID)["starred"].is_null(), followed);
     }
+}
+
+#[test]
+fn cached_artist_page_starts_from_search_without_a_second_request_or_follow() {
+    let server = artist_server();
+    let root = Root::new("artist-preview");
+    let core = root.core(&server.url);
+    core.browse("New music".into(), "Find".into()).unwrap();
+    let seed = parse(
+        &core
+            .cached_collection("artistPage".into(), ID.into())
+            .unwrap(),
+    );
+    assert_eq!(seed["preview"], true);
+    assert_eq!(seed["cached"], true);
+    assert_eq!(seed["context"]["artworkUrl"], "image");
+    assert!(seed["context"]["starred"].is_null());
+    assert_eq!(ids(&seed["topSongs"]), ["yt:second", "yt:first"]);
+    assert_eq!(server.routes(), ["GET /api/fetch/search"]);
 }
 
 #[test]

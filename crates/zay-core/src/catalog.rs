@@ -140,7 +140,7 @@ impl NativeCore {
             .collect()
     }
 
-    fn followed_artist(&self, id: &str) -> Option<Value> {
+    pub(crate) fn followed_artist(&self, id: &str) -> Option<Value> {
         self.followed_artists()
             .into_iter()
             .find(|artist| artist["id"] == id)
@@ -163,7 +163,7 @@ impl NativeCore {
 
     /// A search already stores the artist and matching tracks together. Read
     /// the newest matching page on tap without writing a second set of follows.
-    fn searched_artist(&self, id: &str) -> Option<(Value, Value)> {
+    pub(crate) fn searched_artist(&self, id: &str) -> Option<(Value, Value)> {
         let text = self
             .db
             .lock()
@@ -190,7 +190,7 @@ impl NativeCore {
         Some((artist, page))
     }
 
-    pub(crate) fn remote_artist_catalog(&self, id: &str) -> Result<Value> {
+    pub(crate) fn legacy_artist_catalog(&self, id: &str) -> Result<Value> {
         let artist = self
             .followed_artist(id)
             .or_else(|| self.searched_artist(id).map(|(artist, _)| artist))
@@ -199,7 +199,7 @@ impl NativeCore {
         Ok(remote_artist_page(artist, results, false))
     }
 
-    pub(crate) fn remote_artist_offline_catalog(&self, id: &str) -> Option<Value> {
+    fn remote_artist_offline_catalog(&self, id: &str) -> Option<Value> {
         let (artist, results) = self.searched_artist(id)?;
         Some(remote_artist_page(
             self.followed_artist(id).unwrap_or(artist),
@@ -471,9 +471,23 @@ impl NativeCore {
         } else {
             format!("collection:{}", json!([kind, id]))
         };
-        let mut value: Value =
-            serde_json::from_str(&self.setting(key, None)?)
-                .map_err(|_| err("Invalid cached collection"))?;
+        let mut value: Value = serde_json::from_str(&self.setting(key, None)?)
+            .map_err(|_| err("Invalid cached collection"))?;
+        if kind == "artistPage" && is_remote_artist(&id) {
+            if value.is_null() {
+                // A first visit from Search already has artwork and ranked
+                // songs on disk. Start there while the live page loads.
+                if let Some(mut preview) = self.remote_artist_offline_catalog(&id) {
+                    value = preview["page"].take();
+                    value["preview"] = json!(true);
+                }
+            } else if value["context"].is_object() {
+                value["context"]["starred"] = self
+                    .followed_artist(&id)
+                    .map(|row| row["starred"].clone())
+                    .unwrap_or(Value::Null);
+            }
+        }
         if value.is_object() {
             value["cached"] = json!(true);
         }
