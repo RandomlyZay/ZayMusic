@@ -77,7 +77,7 @@ private struct CollectionHeroActions: View {
     }
 }
 
-private struct CollectionLibraryActions: View {
+struct CollectionLibraryActions: View {
     @EnvironmentObject private var music: Music
     @EnvironmentObject private var presenter: Presenter
     @Environment(\.presentationHost) private var host
@@ -147,7 +147,7 @@ private struct CollectionLibraryActions: View {
     }
 }
 
-private struct CollectionPlaybackButtons: View {
+struct CollectionPlaybackButtons: View {
     @EnvironmentObject private var music: Music
     let title: String
     let kind: String
@@ -196,7 +196,7 @@ private struct CollectionPlaybackButtons: View {
     }
 }
 
-private struct CollectionPageMenu: View {
+struct CollectionPageMenu: View {
     @ObservedObject var catalog: Catalog
     let editOrder: () -> Void
 
