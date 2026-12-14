@@ -88,9 +88,22 @@ class FetchJob(BaseModel):
     result: JobResult | None = None
 
 
+class ArtistResult(BaseModel):
+    browseId: str
+    name: str = ""
+    thumbnails: list[Thumbnail] = Field(default_factory=list)
+
+
+class SearchOrderItem(BaseModel):
+    type: Literal["song", "artist", "album"]
+    id: str
+
+
 class SearchResponse(BaseModel):
     candidates: list[Candidate]
     albums: list["AlbumResult"] = Field(default_factory=list)
+    artists: list[ArtistResult] = Field(default_factory=list)
+    searchOrder: list[SearchOrderItem] = Field(default_factory=list)
     correction: "Correction | None" = None
     suggestions: list[str] = Field(default_factory=list)
 
