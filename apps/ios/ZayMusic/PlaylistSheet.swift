@@ -328,7 +328,9 @@ private struct PlaylistChoice: Identifiable {
     let toasts = Toasts()
 
     private var sourceSongs: [[String: Any]] = []
+    private var selectionKey: [String] = []
     private var songs: [[String: Any]] = []
+    private var songsHavePreviews = false
     private var sourceWasOffline = false
     private weak var loadedCore: NativeCore?
     private var activeSelection: PlaylistSelection?
@@ -348,7 +350,6 @@ private struct PlaylistChoice: Identifiable {
     var canInteract: Bool { !songs.isEmpty && loadedCore != nil && !isFailed }
     private var isFailed: Bool { if case .failed = phase { return true }; return false }
     var hasPendingDownloads: Bool { choices.contains { $0.membership.awaitingDownload } }
-    private var hasPreviews: Bool { songs.contains { !isLibrarySong($0) } }
 
     var confirmationChoice: PlaylistChoice? {
         guard let confirmationChoiceID else { return nil }
@@ -360,7 +361,7 @@ private struct PlaylistChoice: Identifiable {
     }
 
     func canToggle(_ choice: PlaylistChoice, selection: PlaylistSelection) -> Bool {
-        guard canInteract, !choice.membership.blocksEditing(needsDownload: hasPreviews),
+        guard canInteract, !choice.membership.blocksEditing(needsDownload: songsHavePreviews),
               choice.artwork["readonly"] as? Bool != true else { return false }
         let bulk = LabelToggleRules.isBulk(collectionPresent: selection.collection != nil, songCount: songs.count)
         if !LabelToggleRules.canRemove(isBulk: bulk, likeAfterFiling: selection.likeAfterFiling) {
@@ -384,24 +385,30 @@ private struct PlaylistChoice: Identifiable {
         defer { loading = false }
         var before = revision
         do {
-            let source = try await loadSongs(selection, music: music, core: core)
+            let loaded = try await loadSongs(selection, music: music, core: core)
             guard !Task.isCancelled, music.core === core else { return }
-            sourceSongs = Self.uniqueSongs(source.songs)
+            let source = loaded.source
+            sourceSongs = source.songs
+            selectionKey = source.selectionKey
             songCount = sourceSongs.count
-            songs = Self.applying(runner.resolutions(for: selectionKey), to: sourceSongs)
+            songs = PlaylistSheetLogic.applying(runner.resolutions(for: selectionKey), to: sourceSongs)
+            songsHavePreviews = PlaylistSheetLogic.hasPreviews(songs)
             if choices.isEmpty {
                 let ids = songs.compactMap { $0["id"] as? String }
+                let recent = recentPlaylists()
                 let cached: [[String: Any]]
                 if let seed = music.librarySync.labelSeed(forSongIDs: ids) {
                     savedAlbumIDs = seed.albumIDs
-                    cached = seed.rows
+                    cached = PlaylistSheetLogic.ordered(seed.rows, recent: recent)
                 } else {
-                    cached = await Task.detached { Self.cachedChoices(core: core, songIDs: Set(ids)) }.value
+                    cached = await Task.detached {
+                        PlaylistSheetLogic.ordered(Self.cachedChoices(core: core, songIDs: Set(ids)), recent: recent)
+                    }.value
                     guard !Task.isCancelled, music.core === core else { return }
                 }
                 // Cached choices are actionable, but never prove another home.
                 let pending = runner.pendingPreviews(selectionKey: selectionKey)
-                choices = ordered(cached).compactMap { row in
+                choices = cached.compactMap { row in
                     PlaylistChoice(row: row, selectionCount: ids.count,
                                    awaitingDownload: (row["id"] as? String).flatMap { pending[$0] } != nil)
                 }
@@ -411,7 +418,7 @@ private struct PlaylistChoice: Identifiable {
             before = revision
             let read = try await readMembership(core: core)
             guard before == revision, !Task.isCancelled, music.core === core else { return }
-            apply(read, core: core, music: music, sourceOffline: source.offline)
+            apply(read, core: core, music: music, sourceOffline: loaded.offline)
         } catch {
             guard before == revision, !Task.isCancelled, music.core === core else { return }
             homesReliable = false
@@ -470,9 +477,9 @@ private struct PlaylistChoice: Identifiable {
             revision += 1
             return
         }
-        guard !choices[index].membership.blocksEditing(needsDownload: hasPreviews) else { return }
+        guard !choices[index].membership.blocksEditing(needsDownload: songsHavePreviews) else { return }
         var copy = choices[index]
-        let started = copy.membership.request(edit, needsDownload: hasPreviews)
+        let started = copy.membership.request(edit, needsDownload: songsHavePreviews)
         guard started != nil || copy.membership.saving != nil else { return }
         choices[index] = copy
         revision += 1
@@ -495,7 +502,7 @@ private struct PlaylistChoice: Identifiable {
         }
         let tempID = "new:\(UUID().uuidString)"
         guard var choice = PlaylistChoice(row: ["id": tempID, "name": name, "songCount": 0], selectionCount: songs.count) else { return }
-        _ = choice.membership.request(.add, needsDownload: hasPreviews)
+        _ = choice.membership.request(.add, needsDownload: songsHavePreviews)
         revision += 1
         choices.insert(choice, at: 0)
         createdID = tempID
@@ -503,8 +510,6 @@ private struct PlaylistChoice: Identifiable {
                           createName: name, like: activeSelection?.likeAfterFiling == true)
         runner.drain()
     }
-
-    private var selectionKey: [String] { sourceSongs.compactMap { $0["id"] as? String }.sorted() }
 
     private func needsLastLabelConfirmation(choiceID: String) -> Bool {
         guard songs.count == 1, let song = songs.first else { return false }
@@ -527,7 +532,7 @@ private struct PlaylistChoice: Identifiable {
         for op in runner.pendingEdits(selectionKey: selectionKey) {
             guard let edit = op.edit, let index = choices.firstIndex(where: { $0.id == op.playlistID }) else { continue }
             var copy = choices[index]
-            _ = copy.membership.request(edit, needsDownload: hasPreviews)
+            _ = copy.membership.request(edit, needsDownload: songsHavePreviews)
             choices[index] = copy
         }
     }
@@ -596,39 +601,44 @@ private struct PlaylistChoice: Identifiable {
             if let index = choices.firstIndex(where: { $0.id == playlistID }),
                choices[index].membership.saving == nil, choices[index].membership.mark != .all {
                 var copy = choices[index]
-                _ = copy.membership.request(.add, needsDownload: hasPreviews)
+                _ = copy.membership.request(.add, needsDownload: songsHavePreviews)
                 choices[index] = copy
             }
         }
         runner.drain()
     }
 
-    private func ordered(_ rows: [[String: Any]]) -> [[String: Any]] {
+    private func recentPlaylists() -> [String] {
         // Use the core's recently played order for playlists the sheet hasn't edited.
-        let recent = UserDefaults.standard.stringArray(forKey: Self.recentKey) ?? []
-        // Source playlists are managed separately from regular saves.
-        return rows.filter { !isListenSource($0) }.enumerated().sorted { first, second in
-            let a = recent.firstIndex(of: first.element["id"] as? String ?? "") ?? Int.max
-            let b = recent.firstIndex(of: second.element["id"] as? String ?? "") ?? Int.max
-            return a == b ? first.offset < second.offset : a < b
-        }.map(\.element)
+        UserDefaults.standard.stringArray(forKey: Self.recentKey) ?? []
     }
 
     private func loadSongs(_ selection: PlaylistSelection, music: Music, core: NativeCore)
-        async throws -> (songs: [[String: Any]], offline: Bool) {
+        async throws -> (source: PlaylistSheetSource, offline: Bool) {
         guard selection.songs.isEmpty, let collection = selection.collection, let kind = selection.kind else {
-            return (selection.songs, false)
+            if selection.songs.count <= 1 { return (PlaylistSheetSource(selection.songs), false) }
+            let source = await Task.detached { PlaylistSheetSource(selection.songs) }.value
+            return (source, false)
         }
         let id = (kind == "newAlbums" ? collection["browseId"] as? String : nil)
             ?? collection["id"] as? String ?? collection["value"] as? String ?? ""
         guard !id.isEmpty || kind == "liked" else { throw CocoaError(.fileReadCorruptFile) }
-        if kind == "artists" { return (try await music.collectionSongs(kind, id: id), false) }
+        if kind == "artists" {
+            let rows = try await music.collectionSongs(kind, id: id)
+            let source = await Task.detached { PlaylistSheetSource(rows) }.value
+            return (source, false)
+        }
         // Keep the core's offline flag when a collection falls back to its cached tracks.
-        let page = try await Task.detached {
-            if kind == "liked" { return decodeJSON(try core.browse(page: "Liked Songs", query: "")) }
-            return decodeJSON(try core.openCollection(kind: kind, id: id))
+        return try await Task.detached {
+            let page: [String: Any]
+            if kind == "liked" {
+                page = decodeJSON(try core.browse(page: "Liked Songs", query: ""))
+            } else {
+                page = decodeJSON(try core.openCollection(kind: kind, id: id))
+            }
+            let rows = page["rows"] as? [[String: Any]] ?? []
+            return (PlaylistSheetSource(rows), page["offline"] as? Bool == true)
         }.value
-        return (page["rows"] as? [[String: Any]] ?? [], page["offline"] as? Bool == true)
     }
 
     /// A single read resolves previews, their confirmed memberships and saved
@@ -637,7 +647,7 @@ private struct PlaylistChoice: Identifiable {
         let originals = sourceSongs
         let resolved = runner.resolutions(for: selectionKey)
         return try await Task.detached {
-            let rows = Self.applying(resolved, to: originals)
+            let rows = PlaylistSheetLogic.applying(resolved, to: originals)
             let text = try core.api(service: "fetch", endpoint: "library/label-membership", method: "POST",
                                     parameters: encodeJSON(LabelMembershipRead.request(rows)))
             guard let read = LabelMembershipRead(decodeJSON(text), previous: resolved) else {
@@ -653,12 +663,13 @@ private struct PlaylistChoice: Identifiable {
         savedAlbumIDs = read.savedAlbumIDs
         savedAlbumReliable = true
         runner.mergeResolvedPreviews(read.resolved)
-        songs = Self.applying(read.resolved, to: sourceSongs)
+        songs = PlaylistSheetLogic.applying(read.resolved, to: sourceSongs)
+        songsHavePreviews = PlaylistSheetLogic.hasPreviews(songs)
         let previous = Dictionary(choices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let pending = runner.pendingPreviews(selectionKey: selectionKey)
         var byID: [String: PlaylistChoice] = [:]
         var newIDs: [String] = []
-        for row in ordered(read.playlists) {
+        for row in PlaylistSheetLogic.ordered(read.playlists, recent: recentPlaylists()) {
             guard var choice = PlaylistChoice(row: row, selectionCount: songs.count),
                   byID[choice.id] == nil else { continue }
             if let previews = pending[choice.id] {
@@ -680,23 +691,6 @@ private struct PlaylistChoice: Identifiable {
         choices = (choices.map(\.id) + newIDs).compactMap { byID.removeValue(forKey: $0) }
         phase = sourceOffline ? .offline : .ready
         replayPendingIntents()
-    }
-
-    nonisolated private static func uniqueSongs(_ songs: [[String: Any]]) -> [[String: Any]] {
-        var seen: Set<String> = []
-        return playableRows(songs).filter { row in
-            guard let id = row["id"] as? String, !id.isEmpty else { return false }
-            return seen.insert(id).inserted
-        }
-    }
-
-    nonisolated private static func applying(_ resolved: [String: String], to songs: [[String: Any]]) -> [[String: Any]] {
-        uniqueSongs(songs.map { song in
-            guard let key = song["id"] as? String, let id = resolved[key] else { return song }
-            var resolvedSong = song
-            resolvedSong["id"] = id
-            return resolvedSong
-        })
     }
 
     nonisolated private static func cachedChoices(core: NativeCore, songIDs: Set<String>) -> [[String: Any]] {
