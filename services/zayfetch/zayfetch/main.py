@@ -24,7 +24,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from . import catalog, discovery, downloader, importer, loudness, mover, ranking, session, store, tagger
-from . import album_order, followed_artists, library, labels
+from . import album_order, artists, followed_artists, library, labels
 from . import search_jobs
 from . import iphone_audio, preview as previews, preview_audio
 from .downloader import DownloadError, ytdlp_cmd
@@ -51,6 +51,7 @@ from .models import (
     SuggestResponse,
     AlbumResponse,
     AlbumResult,
+    ArtistResponse,
     ArtistResult,
     SearchOrderItem,
     Thumbnail,
@@ -1195,6 +1196,22 @@ def search(q: str = Query(..., min_length=1), limit: int = Query(10, ge=1, le=50
         correction=correction,
         suggestions=suggestions,
     )
+
+
+@app.get("/artist", response_model=ArtistResponse, dependencies=[Depends(require_token)])
+def artist_page(browseId: str = Query(..., min_length=24, max_length=24),
+                full: bool = Query(default=False)) -> ArtistResponse:
+    """Open a YouTube Music artist by raw channel ID. ``full`` adds every
+    album and single/EP; the overview returns after a single browse."""
+    if not artists.valid_id(browseId):
+        raise HTTPException(status_code=400, detail="invalid artist id")
+    try:
+        if full:
+            return artists.full(browseId, _ytmusic_candidate)
+        return artists.overview(browseId, _ytmusic_candidate)
+    except Exception as e:
+        log.warning("get_artist failed: %s", type(e).__name__)
+        raise HTTPException(status_code=502, detail="Could not load this artist") from e
 
 
 @app.get("/suggest", dependencies=[Depends(require_token)])

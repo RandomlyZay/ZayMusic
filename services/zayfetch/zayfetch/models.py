@@ -244,6 +244,20 @@ class AlbumResponse(BaseModel):
     candidates: list[Candidate]
 
 
+class ArtistResponse(BaseModel):
+    """A YouTube Music artist page. ``hasMore`` means ``full=true`` can add
+    releases, or that a shelf failed and is worth retrying."""
+
+    browseId: str
+    name: str = ""
+    thumbnails: list[Thumbnail] = Field(default_factory=list)
+    monthlyListeners: str | None = None
+    candidates: list[Candidate] = Field(default_factory=list)
+    albums: list[AlbumResult] = Field(default_factory=list)
+    singles: list[AlbumResult] = Field(default_factory=list)
+    hasMore: bool = False
+
+
 class ResolveResponse(BaseModel):
     kind: Literal["video", "playlist", "album"]
     candidates: list[Candidate]
