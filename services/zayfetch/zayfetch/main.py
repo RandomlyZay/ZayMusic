@@ -1640,31 +1640,7 @@ def get_album(browseId: str = Query(..., min_length=4, max_length=64)) -> AlbumR
     """Open a YTM album (from /search albums) as an ordered tracklist."""
     if not re.fullmatch(r"[A-Za-z0-9_-]+", browseId):
         raise HTTPException(status_code=400, detail="invalid album id")
-    try:
-        info = discovery.ytmusic_call("get_album", browseId)
-    except Exception as e:
-        log.warning("get_album failed for %s: %s", browseId, e)
-        raise HTTPException(status_code=502, detail="Could not load this album") from e
-    artists = info.get("artists") or []
-    artist = artists[0].get("name", "") if artists else ""
-    explicit = info.get("isExplicit")
-    album = AlbumResult(
-        browseId=browseId,
-        title=info.get("title") or "",
-        artist=artist,
-        year=info.get("year"),
-        explicit=explicit if isinstance(explicit, bool) else None,
-        thumbnails=[
-            Thumbnail(url=t.get("url", ""), width=t.get("width", 0), height=t.get("height", 0))
-            for t in (info.get("thumbnails") or [])
-            if t.get("url")
-        ],
-    )
-    # Playlist order, NOT score order — opening an album shows the record.
-    cands = _expand_album({"browseId": browseId, "title": album.title, "artist": artist})
-    if not cands:
-        raise HTTPException(status_code=502, detail="No playable tracks found for this album")
-    return AlbumResponse(album=album, candidates=cands)
+    return _open_album(browseId)
 
 
 @app.post("/jobs", response_model=JobResponse, dependencies=[Depends(require_token)])
@@ -2034,14 +2010,222 @@ def _search_albums(query: str, limit: int = 5) -> list[dict]:
     return albums
 
 
-# Expansion cache: browseId → (expires_at, tracks). Album tracklists barely
-# change; never pay the playlist extraction twice in an hour.
-_album_cache: dict[str, tuple[float, list[Candidate]]] = {}
+# Expansion cache: browseId → (expires_at, tracks), plus full /album responses
+# under an "open:" key so clearing this cache resets both views. Album
+# tracklists barely change; never pay the catalog or playlist extraction twice
+# in an hour. Only successful, non-empty results are cached.
+_ALBUM_CACHE_TTL = 3600.0
+_ALBUM_CACHE_MAX = 64
+_ALBUM_OPEN_PREFIX = "open:"
+_album_cache: dict[str, tuple[float, Any]] = {}
 _album_cache_lock = threading.Lock()
+_album_open_inflight: dict[str, Future] = {}
 
 
 def _norm_title(t: str) -> str:
     return re.sub(r"\s+", " ", (t or "").casefold().strip())
+
+
+def _row_thumbnails(row: dict) -> list[Thumbnail]:
+    images = row.get("thumbnails")
+    if not isinstance(images, list):
+        return []
+    out: list[Thumbnail] = []
+    for image in images:
+        if not isinstance(image, dict) or not isinstance(image.get("url"), str) or not image["url"]:
+            continue
+        width = image.get("width")
+        height = image.get("height")
+        out.append(Thumbnail(
+            url=image["url"],
+            width=width if isinstance(width, int) else 0,
+            height=height if isinstance(height, int) else 0,
+        ))
+    return out
+
+
+def _first_artist_name(row: dict, default: str = "") -> str:
+    artists = row.get("artists")
+    if isinstance(artists, list):
+        for artist in artists:
+            if isinstance(artist, dict):
+                name = artist.get("name")
+                if isinstance(name, str) and name.strip():
+                    return name
+            elif isinstance(artist, str) and artist.strip():
+                return artist
+    artist = row.get("artist")
+    if isinstance(artist, str) and artist.strip():
+        return artist
+    return default
+
+
+def _track_duration(track: dict) -> float:
+    value = track.get("duration_seconds")
+    if value is None:
+        value = track.get("duration")
+    if isinstance(value, bool):
+        return 0.0
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return 0.0
+        if ":" in value:
+            try:
+                total = 0.0
+                for part in value.split(":"):
+                    total = total * 60 + float(part)
+                return max(total, 0.0)
+            except ValueError:
+                return 0.0
+        try:
+            value = float(value)
+        except ValueError:
+            return 0.0
+    try:
+        return max(float(value or 0), 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _cache_album_tracks(browse_id: str, cands: list[Candidate]) -> None:
+    with _album_cache_lock:
+        if len(_album_cache) >= _ALBUM_CACHE_MAX:
+            _album_cache.pop(next(iter(_album_cache)))
+        _album_cache[browse_id] = (
+            time.monotonic() + _ALBUM_CACHE_TTL,
+            [c.model_copy() for c in cands],
+        )
+
+
+def _album_info(browse_id: str) -> dict:
+    """Use the warm public catalog client, then the signed-in fallback."""
+    try:
+        info = discovery._public_search("get_album", browse_id)
+        if isinstance(info, dict) and info:
+            return info
+    except Exception as e:
+        log.info("public get_album failed for %s (%s), trying authenticated fallback",
+                 browse_id, type(e).__name__)
+    info = discovery.ytmusic_call("get_album", browse_id)
+    if not isinstance(info, dict):
+        raise ValueError("Invalid album response")
+    return info
+
+
+def _album_result(browse_id: str, info: dict) -> AlbumResult:
+    explicit = info.get("isExplicit")
+    return AlbumResult(
+        browseId=browse_id,
+        title=info.get("title") or "",
+        artist=_first_artist_name(info),
+        year=info.get("year"),
+        explicit=explicit if isinstance(explicit, bool) else None,
+        thumbnails=_row_thumbnails(info),
+    )
+
+
+def _direct_album_candidates(
+    info: dict,
+    album_title: str,
+    album_artist: str,
+    album_explicit: bool | None,
+    album_thumbs: list[Thumbnail],
+) -> list[Candidate] | None:
+    """Return ordered tracks only when every track is safe to use directly.
+
+    Any missing/unavailable ID or unusable metadata returns None so the caller
+    falls back to the audio playlist without dropping tracks or inventing
+    playability.
+    """
+    tracks = info.get("tracks")
+    if not isinstance(tracks, list) or not tracks:
+        return None
+    out: list[Candidate] = []
+    for position, track in enumerate(tracks, 1):
+        if not isinstance(track, dict):
+            return None
+        video_id = track.get("videoId")
+        if not isinstance(video_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", video_id):
+            return None
+        if track.get("isAvailable") is False:
+            return None
+        title = track.get("title")
+        if not isinstance(title, str) or not title.strip():
+            return None
+        channel = _first_artist_name(track, album_artist)
+        if not channel:
+            return None
+        explicit = track.get("isExplicit")
+        out.append(Candidate(
+            videoId=video_id,
+            source="ytmusic",
+            title=title,
+            channel=channel,
+            album=album_title,
+            track=position,
+            durationSec=_track_duration(track),
+            views=parse_views(track.get("views")),
+            thumbnails=_row_thumbnails(track) or album_thumbs,
+            badges=["has-metadata"],
+            explicit=explicit if isinstance(explicit, bool) else album_explicit,
+        ))
+    return out
+
+
+def _build_album_response(browse_id: str) -> AlbumResponse:
+    try:
+        info = _album_info(browse_id)
+    except Exception as e:
+        log.warning("get_album failed for %s: %s", browse_id, e)
+        raise HTTPException(status_code=502, detail="Could not load this album") from e
+    album = _album_result(browse_id, info)
+    # Playlist order, NOT score order — opening an album shows the record.
+    cands = _expand_album({
+        "browseId": browse_id,
+        "title": album.title,
+        "artist": album.artist,
+        "_info": info,
+    })
+    if not cands:
+        raise HTTPException(status_code=502, detail="No playable tracks found for this album")
+    return AlbumResponse(album=album, candidates=cands)
+
+
+def _open_album(browse_id: str) -> AlbumResponse:
+    key = _ALBUM_OPEN_PREFIX + browse_id
+    with _album_cache_lock:
+        hit = _album_cache.get(key)
+        if hit and hit[0] > time.monotonic() and isinstance(hit[1], AlbumResponse):
+            return hit[1].model_copy(deep=True)
+        inflight = _album_open_inflight.get(browse_id)
+        if inflight is None:
+            inflight = Future()
+            _album_open_inflight[browse_id] = inflight
+            leader = True
+        else:
+            leader = False
+    if not leader:
+        return inflight.result().model_copy(deep=True)
+    try:
+        response = _build_album_response(browse_id)
+    except BaseException as exc:
+        with _album_cache_lock:
+            if _album_open_inflight.get(browse_id) is inflight:
+                _album_open_inflight.pop(browse_id, None)
+            inflight.set_exception(exc)
+        raise
+    with _album_cache_lock:
+        if _album_open_inflight.get(browse_id) is inflight:
+            _album_open_inflight.pop(browse_id, None)
+        if len(_album_cache) >= _ALBUM_CACHE_MAX:
+            _album_cache.pop(next(iter(_album_cache)))
+        _album_cache[key] = (
+            time.monotonic() + _ALBUM_CACHE_TTL,
+            response.model_copy(deep=True),
+        )
+    inflight.set_result(response)
+    return response.model_copy(deep=True)
 
 
 _BROWSER_UA = (
@@ -2152,39 +2336,51 @@ def _premium_probe() -> tuple[bool, bool, str]:
     return True, False, "Signed in; Premium entitlement could not be verified right now."
 
 
-def _expand_album(album: dict) -> list[Candidate]:
-    """Resolve one YTM album to playable tracks via its audio playlist."""
+def _expand_album(album: dict, info: dict | None = None) -> list[Candidate]:
+    """Resolve one YTM album to ordered playable tracks.
+
+    Use the get_album tracklist directly when it is complete and safe; otherwise
+    fall back to the audio playlist without fetching the album again.
+    """
     import json
     import subprocess
 
     browse_id = album["browseId"]
     with _album_cache_lock:
         hit = _album_cache.get(browse_id)
-        if hit and hit[0] > time.monotonic():
+        if hit and hit[0] > time.monotonic() and isinstance(hit[1], list):
             return [c.model_copy() for c in hit[1]]
 
-    info = discovery.ytmusic_call("get_album", browse_id)
+    if info is None:
+        info = album.get("_info")
+    if not isinstance(info, dict) or not info:
+        info = _album_info(browse_id)
+    album_title = info.get("title") or album.get("title") or ""
+    album_artist = _first_artist_name(info) or album.get("artist") or ""
+    explicit = info.get("isExplicit")
+    album_explicit = explicit if isinstance(explicit, bool) else None
+    album_thumbs = _row_thumbnails(info)
+    direct = _direct_album_candidates(
+        info, album_title, album_artist, album_explicit, album_thumbs,
+    )
+    if direct is not None:
+        log.info("album expansion %r → %d tracks (direct)", album_title, len(direct))
+        _cache_album_tracks(browse_id, direct)
+        return [c.model_copy() for c in direct]
+
     playlist_id = info.get("audioPlaylistId")
     if not playlist_id:
         return []
-    album_title = info.get("title") or album.get("title") or ""
-    artists = info.get("artists") or []
-    album_artist = artists[0].get("name", "") if artists else (album.get("artist") or "")
-    explicit = info.get("isExplicit")
-    album_explicit = explicit if isinstance(explicit, bool) else None
     # Per-track explicit flags from YTM's own tracklist.
     track_explicit: dict[str, bool] = {}
     for t in info.get("tracks") or []:
+        if not isinstance(t, dict):
+            continue
         nt = _norm_title(t.get("title") or "")
         if not nt:
             continue
         if isinstance(t.get("isExplicit"), bool):
             track_explicit[nt] = t["isExplicit"]
-    album_thumbs = [
-        Thumbnail(url=t.get("url", ""), width=t.get("width", 0), height=t.get("height", 0))
-        for t in (info.get("thumbnails") or [])
-        if t.get("url")
-    ]
     if shutil.which("yt-dlp") is None:
         return []
     cmd = [
@@ -2237,10 +2433,8 @@ def _expand_album(album: dict) -> list[Candidate]:
             )
         )
     log.info("album expansion %r → %d tracks", album_title, len(cands))
-    with _album_cache_lock:
-        if len(_album_cache) >= 32:
-            _album_cache.pop(next(iter(_album_cache)))
-        _album_cache[browse_id] = (time.monotonic() + 3600, [c.model_copy() for c in cands])
+    if cands:
+        _cache_album_tracks(browse_id, cands)
     return cands
 
 
