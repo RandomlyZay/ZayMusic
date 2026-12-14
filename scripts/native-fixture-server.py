@@ -224,6 +224,15 @@ class Handler(BaseHTTPRequestHandler):
                 result = {'ok': True}
             elif url.path == '/api/fetch/home':
                 result = {'topSongs': SONGS[:5], 'rediscover': SONGS[5:]}
+            elif url.path == '/api/fetch/search' and field('q') == 'ZayMusic':
+                result = {
+                    'candidates': [candidate('fixtureNew1', 'Fixture discovery song')],
+                    'albums': [discovery_album('')],
+                    'artists': [{'browseId': 'UCfixture', 'name': 'ZayMusic'}],
+                    'searchOrder': [{'type': 'artist', 'id': 'UCfixture'},
+                                    {'type': 'album', 'id': 'MPREfixture'},
+                                    {'type': 'song', 'id': 'fixtureNew1'}],
+                }
             elif endpoint == 'scrobble':
                 result = {}
             elif endpoint == 'getStarred2':
@@ -432,6 +441,8 @@ class Handler(BaseHTTPRequestHandler):
             return 200, {'id': 'PLfixture', 'title': 'Fixture YouTube playlist', 'tracks': playlist_tracks(art + 'yt-PLfixture')}
         if path == 'search':
             STATE['searches'].append(['discovery', field('q')])
+            if field('q') == 'ZayMusic':
+                return None  # Share the mixed result with the Swift bridge fixture.
             query = normalize(field('q'))
             known = any(query in normalize(s['title']) for s in SONGS)
             return 200, {'candidates': [candidate('fixtureNew1', 'Fixture discovery song', art=art + 'yt-new-1'),

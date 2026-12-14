@@ -57,6 +57,7 @@ struct NativeSwiftCheck {
         precondition(streamingURL.hasPrefix("https:"))
         try core.deleteDownload(id: "offline")
         let playlists = try NativeCore(server: ProcessInfo.processInfo.environment["NATIVE_FIXTURE_URL"]!, directory: root.appendingPathComponent("playlists").path)
+        try checkSearch(playlists)
         func edit(_ command: [String: Any]) throws -> [String: Any] { decodeJSON(try playlists.playlistCommand(command: encodeJSON(command))) }
         let created = try edit(["op": "create", "name": "Swift fixture", "songs": [["id": "fixture-1"], ["id": "fixture-2"], ["id": "fixture-3"]]])
         let id = (created["playlist"] as! [String: Any])["id"] as! String
@@ -97,6 +98,25 @@ struct NativeSwiftCheck {
             Thread.sleep(forTimeInterval: 0.01)
         }
         precondition(recent.first?["id"] as? String == "fixture-1", "Listening history must cross the Swift boundary")
-        print("Swift → UniFFI → Rust queue, playback settings, offline catalog, playlist HTTP, artwork and listening history integration passed")
+        print("Swift → UniFFI → Rust queue, playback settings, offline catalog, search, playlist HTTP, artwork and listening history integration passed")
+    }
+
+    static func checkSearch(_ core: NativeCore) throws {
+        var progress = SearchProgress()
+        let query = "ZayMusic"
+        for page in ["Search", "New music"] {
+            progress.receive(decodeJSON(try core.browse(page: page, query: query)), local: page == "Search")
+        }
+        let rows = progress.snapshot(query: query)["rows"] as! [[String: Any]]
+        precondition(rows.compactMap { $0["id"] as? String } == ["ytartist:UCfixture", "MPREfixture", "yt:fixtureNew1"])
+        let entries = CatalogRow.entries(rows, kind: "songs")
+        precondition(entries.map(\.id.kind) == ["artists", "newAlbums", "songs"])
+        let page = decodeJSON(try core.artistPage(id: entries[0].id.item))
+        let tracks = page["topSongs"] as! [[String: Any]]
+        precondition(tracks.first?["id"] as? String == "yt:fixtureNew1", "An artist can be opened before following")
+        let edit = encodeJSON(["op": "labelAdd", "id": "fixture-playlist", "songs": tracks])
+        let saved = decodeJSON(try core.playlistCommand(command: edit))
+        precondition(saved["queued"] as? Int == 1 && saved["added"] as? Int == 0,
+                     "Labeling a discovery song still queues a background save")
     }
 }

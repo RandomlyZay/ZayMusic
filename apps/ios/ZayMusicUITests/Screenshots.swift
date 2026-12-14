@@ -120,6 +120,48 @@ final class Screenshots: XCTestCase {
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: bar)
         waitForExpectations(timeout: 10)
     }
+    func testRankedArtistAndPendingLabelSave() {
+        let app = launchFixtures()
+        select("Search", title: "Search", app: app)
+        let field = app.searchFields["Songs, artists or a YouTube link"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("ZayMusic\n")
+        let artist = app.buttons["row-ytartist:UCfixture"]
+        let album = app.buttons["row-MPREfixture"]
+        let song = app.buttons["row-yt:fixtureNew1"]
+        for row in [artist, album, song] {
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+        }
+        XCTAssertLessThan(artist.frame.midY, album.frame.midY)
+        XCTAssertLessThan(album.frame.midY, song.frame.midY)
+        capture("SearchArtistFirst", app: app)
+        artist.tap()
+        XCTAssertTrue(app.buttons["artist-follow"].waitForExistence(timeout: 10))
+        XCTAssertTrue(song.waitForExistence(timeout: 10))
+        let labels = app.buttons["song-labels-yt:fixtureNew1"]
+        openLabelPicker(labels, app: app)
+        let choice = labelChoice("fixture-playlist", app: app)
+        XCTAssertTrue(choice.waitForExistence(timeout: 10))
+        expectation(for: NSPredicate(format: "enabled == true OR value CONTAINS %@", "With this label"),
+                    evaluatedWith: choice)
+        waitForExpectations(timeout: 10)
+        if choice.isEnabled { choice.tap() }
+        expectLabel(choice, checked: true, app: app)
+        dismissPicker(app.navigationBars["Choose labels"], app: app)
+
+        // The fixture leaves this request queued. Reopening must keep the
+        // ordinary count and membership value while a second save is blocked.
+        openLabelPicker(labels, app: app)
+        let pending = labelChoice("fixture-playlist", app: app)
+        XCTAssertTrue(pending.waitForExistence(timeout: 10))
+        expectation(for: NSPredicate(format: "enabled == false AND value MATCHES %@",
+                                      "[0-9]+ songs?, With this label"), evaluatedWith: pending)
+        waitForExpectations(timeout: 10)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "download")).firstMatch.exists)
+        capture("LabelPickerQueued", app: app)
+    }
+
     func testCollectionNavigationAndSearch() {
         let app = launchFixtures()
         selectHome(app)
