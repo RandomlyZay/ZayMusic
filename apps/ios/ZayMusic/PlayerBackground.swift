@@ -28,12 +28,12 @@ struct PlayerBackground: View {
                     updateTint(cached.color)
                     return
                 }
-                let json = encodeJSON(song)
                 let foreground = accentRGB
                 let color = await Task.detached(priority: .utility) {
-                    ArtworkTint.sample(core: core, json: json)?.darkened(for: foreground)
+                    let json = encodeJSON(song)
+                    return ArtworkTint.sample(core: core, json: json)?.darkened(for: foreground)
                 }.value
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, music.core === core else { return }
                 if let color {
                     Self.cache.setObject(ArtworkTint(color), forKey: key as NSString)
                 }

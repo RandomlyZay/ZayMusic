@@ -29,6 +29,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     let toasts: Toasts
     let downloadStates = DownloadStates()
     let artCache = NSCache<NSString, UIImage>()
+    private let artworkLoader = ArtworkLoader<UIImage>()
     var nowPlayingArt: UIImage?
     var wantsPlayback = false
     var resumeAfterRadio = false
@@ -267,25 +268,36 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         savePosition()
     }
     /// Cover art through the shared core cache; nil means "keep the placeholder".
+    func cachedArtwork(_ item: [String: Any], size: Int) -> UIImage? {
+        guard core != nil, let key = artworkCacheKey(item, size: size) else { return nil }
+        return artCache.object(forKey: key as NSString)
+    }
     func artwork(_ item: [String: Any], size: Int) async -> UIImage? {
-        let source = [item["artworkUrl"], item["coverArt"], item["albumId"]].compactMap { $0 as? String }.filter { !$0.isEmpty }
-        guard let core, !source.isEmpty else { return nil }
-        let key = "\(size)|\(source.joined(separator: "|"))" as NSString
-        if let cached = artCache.object(forKey: key) { return cached }
-        let json = encodeJSON(item)
-        let data = await Task.detached(priority: .utility) { try? core.artwork(itemJson: json, size: UInt32(size)) }.value
-        guard let data, let image = UIImage(data: data) else { return nil }
-        artCache.setObject(image, forKey: key)
-        return image
+        guard let core, let key = artworkCacheKey(item, size: size) else { return nil }
+        if let cached = artCache.object(forKey: key as NSString) { return cached }
+        return await artworkLoader.load(key: key, cached: { [weak self] key in
+            self?.artCache.object(forKey: key as NSString)
+        }, fetch: {
+            // Encoding, the core read and the bitmap decode all stay off the main thread.
+            await Task.detached(priority: .utility) { () -> UIImage? in
+                let json = encodeJSON(item)
+                guard let data = try? core.artwork(itemJson: json, size: UInt32(size)),
+                      let image = UIImage(data: data) else { return nil }
+                return image.preparingForDisplay() ?? image
+            }.value
+        }, store: { [weak self] key, image in
+            self?.artCache.setObject(image, forKey: key as NSString)
+        })
     }
     func setCurrent(_ song: [String: Any]?) {
         currentSong = song ?? [:]
         current = song?["title"] as? String ?? "Nothing playing"
         nowPlayingArt = nil
         guard let song else { return }
+        let core = self.core
         Task {
             let image = await self.artwork(song, size: 600)
-            guard self.currentSong["id"] as? String == song["id"] as? String else { return }
+            guard self.core === core, self.currentSong["id"] as? String == song["id"] as? String else { return }
             self.nowPlayingArt = image
             self.nowPlaying()
         }
