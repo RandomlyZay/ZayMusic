@@ -1141,16 +1141,15 @@ def metadata_lookup(
 @app.get("/search", response_model=SearchResponse, dependencies=[Depends(require_token)])
 def search(q: str = Query(..., min_length=1), limit: int = Query(10, ge=1, le=50),
            source: str = Query("all", pattern="^(all|music|youtube)$")) -> SearchResponse:
-    """Search YouTube Music songs, videos and albums."""
+    """Search songs, videos, albums and artists in YouTube Music."""
     count = max(limit, 20)
     suggest_f = search_jobs.lookup(discovery.ytm_suggestions, q, 8)
     aq, tq = discovery.split_artist_title(q)
     corr_f = search_jobs.lookup(discovery.lastfm_correction, aq, tq) if aq and tq else None
-    outcome = _as_bundle(_search_providers(q, count, source))
-    cands, albums, top_artist = outcome.candidates, outcome.albums, outcome.top_artist
+    outcome = _search_providers(q, count, source)
     album_out: list[AlbumResult] = []
     pinned_title = ""
-    for a in albums[:6]:
+    for a in outcome.albums[:6]:
         ar = AlbumResult(**a)
         ar.score = album_score(ar.title, ar.artist, q)
         if not pinned_title and is_album_intent(q, ar.title, ar.artist):
@@ -1158,17 +1157,29 @@ def search(q: str = Query(..., min_length=1), limit: int = Query(10, ge=1, le=50
             pinned_title = ar.title
         album_out.append(ar)
     # rank mutates badges and scores. Never modify shared provider results.
-    ranked = rank([c.model_copy() for c in cands], query=q, top_artist=top_artist, pinned_album=pinned_title)
+    ranked = rank([c.model_copy() for c in outcome.candidates], query=q,
+                  top_artist=outcome.top_artist, pinned_album=pinned_title)
     # de-dupe by videoId preserving best score
     seen: dict[str, Candidate] = {}
     for c in ranked:
         if c.videoId not in seen:
             seen[c.videoId] = c
-    out = list(seen.values())[:limit]
+    # Reserve space for the mixed hits before filling from the filtered tabs.
+    # Keep the scored order for clients that only consume candidates.
+    order = outcome.search_order if source == "all" else []
+    preferred = [hit.id for hit in order if hit.type == "song" and hit.id in seen]
+    keep = set(list(dict.fromkeys([*preferred, *seen]))[:limit])
+    out = [song for key, song in seen.items() if key in keep]
+    albums = {album.browseId for album in album_out}
+    order = [hit for hit in order if hit.type == "artist"
+             or (hit.type == "album" and hit.id in albums)
+             or (hit.type == "song" and hit.id in keep)]
     # Prepare just one exact song match. Partial keystrokes, albums and
     # other results should not compete with actual playback.
-    if out and out[0].source == "ytmusic" and not pinned_title:
+    first = seen.get(order[0].id) if order and order[0].type == "song" else None
+    if not order and out:
         first = out[0]
+    if first and first.source == "ytmusic" and not pinned_title:
         terms = (first.title, f"{first.title} {first.channel}", f"{first.channel} {first.title}")
         if (len(q.strip()) >= 3 and re.fullmatch(r"[A-Za-z0-9_-]{11}", first.videoId)
                 and any(ranking._normalize(q) == ranking._normalize(t) for t in terms)):
@@ -1176,12 +1187,11 @@ def search(q: str = Query(..., min_length=1), limit: int = Query(10, ge=1, le=50
     suggestions = search_jobs.result(suggest_f, 0, [])
     fixed = search_jobs.result(corr_f, 0, None) if corr_f else None
     correction = Correction(**fixed) if fixed else None
-    mixed = source == "all"
     return SearchResponse(
         candidates=out,
         albums=album_out,
-        artists=outcome.artists if mixed else [],
-        searchOrder=outcome.search_order if mixed else [],
+        artists=outcome.artists if source == "all" else [],
+        searchOrder=order,
         correction=correction,
         suggestions=suggestions,
     )
@@ -1353,18 +1363,18 @@ def _search_providers(
 ) -> _SearchBundle:
     """Keep the existing source selectors, all backed by YouTube Music."""
     if source == "music":
-        return _as_bundle(_music_search(q, count))
+        return _music_search(q, count)
     if source == "youtube":
         cands_f = search_jobs.lookup(_search_ytmusic, q, count, "videos")
         meta_f = search_jobs.lookup(_search_metadata, q)
         cands = search_jobs.result(cands_f, 4, [])
-        meta_value = _as_bundle(search_jobs.result(meta_f, 0.1, ([], [], "")))
+        meta_value = search_jobs.result(meta_f, 0.1, _SearchBundle())
         return _SearchBundle(candidates=cands, top_artist=meta_value.top_artist)
     # Avoid serial pagination on every keystroke. The unfiltered search
     # also contributes featured videos that can differ from the Videos tab.
     limit = min(20, count)
     videos = search_jobs.lookup(_search_ytmusic, q, limit, "videos")
-    return _as_bundle(_music_search(q, limit, video_search=videos))
+    return _music_search(q, limit, video_search=videos)
 
 
 def _iphone_source(song_id: str) -> Path:
@@ -1761,78 +1771,17 @@ class _SearchBundle:
     candidates: list[Candidate] = field(default_factory=list)
     albums: list[dict] = field(default_factory=list)
     top_artist: str = ""
-    artists: list[dict] = field(default_factory=list)
-    search_order: list[dict] = field(default_factory=list)
-    album_job: Future | None = None
+    artists: list[ArtistResult] = field(default_factory=list)
+    search_order: list[SearchOrderItem] = field(default_factory=list)
+    album_job: Future[list[dict]] | None = None
 
-    def __iter__(self):
-        # Keep the historical three-value unpacking for callers and tests.
-        yield self.candidates
-        yield self.albums
-        yield self.top_artist
-
-
-def _as_bundle(value: Any) -> _SearchBundle:
-    if isinstance(value, _SearchBundle):
-        return value
-    if isinstance(value, (tuple, list)):
-        candidates = value[0] if len(value) > 0 else []
-        albums = value[1] if len(value) > 1 else []
-        top_artist = value[2] if len(value) > 2 else ""
-        return _SearchBundle(list(candidates or []), list(albums or []), top_artist or "")
-    return _SearchBundle()
-
-
-def _albums_with_late(bundle: _SearchBundle) -> list[dict]:
-    """Unfiltered albums first; albums-only enrichment fills in when ready."""
-    albums = list(bundle.albums)
-    if bundle.album_job is None:
-        return albums
-    seen = {a.get("browseId") for a in albums}
-    for album in search_jobs.result(bundle.album_job, 0, []) or []:
-        bid = album.get("browseId")
-        if bid and bid not in seen:
-            seen.add(bid)
-            albums.append(album)
-    return albums
-
-
-def _catalog_rank(c: Candidate) -> tuple[bool, bool]:
-    return ("has-metadata" in c.badges, c.source == "ytmusic")
-
-
-def _merge_candidates(candidates: list[Candidate]) -> list[Candidate]:
-    """De-dupe without mutating shared results; tagged songs win over videos."""
-    merged: dict[str, Candidate] = {}
-    order: list[str] = []
-    for item in candidates:
-        if not item.videoId:
-            continue
-        existing = merged.get(item.videoId)
-        if existing is None:
-            merged[item.videoId] = item.model_copy()
-            order.append(item.videoId)
-            continue
-        if _catalog_rank(item) > _catalog_rank(existing):
-            base, extra = item.model_copy(), existing
-        else:
-            base, extra = existing, item
-        if base.album is None and extra.album is not None:
-            base.album = extra.album
-        if base.track is None and extra.track is not None:
-            base.track = extra.track
-        if not base.durationSec and extra.durationSec:
-            base.durationSec = extra.durationSec
-        if base.views is None and extra.views is not None:
-            base.views = extra.views
-        if not base.thumbnails and extra.thumbnails:
-            base.thumbnails = [t.model_copy() for t in extra.thumbnails]
-        if base.explicit is None and extra.explicit is not None:
-            base.explicit = extra.explicit
-        if extra.badges:
-            base.badges = list(dict.fromkeys([*base.badges, *extra.badges]))
-        merged[item.videoId] = base
-    return [merged[key] for key in order]
+    def all_albums(self) -> list[dict]:
+        """The Albums tab may fill gaps, but never delay the mixed results."""
+        if self.album_job is None:
+            return self.albums
+        seen = {album["browseId"] for album in self.albums}
+        extra = search_jobs.result(self.album_job, 0, [])
+        return self.albums + [a for a in extra if a["browseId"] not in seen]
 
 
 def _music_search(query: str, limit: int, *, video_search=None) -> _SearchBundle:
@@ -1853,12 +1802,14 @@ def _music_search(query: str, limit: int, *, video_search=None) -> _SearchBundle
         videos = search_jobs.result(video_search, 0, []) if video_search else []
         if not pending or (hits and not video_search):
             break
-        meta_value = _as_bundle(search_jobs.result(meta, 0, ([], [], ""))) if video_search else _SearchBundle()
-        candidates = hits + meta_value.candidates + videos
+        mixed = search_jobs.result(meta, 0, _SearchBundle()) if video_search else _SearchBundle()
+        if mixed.search_order and mixed.search_order[0].type in ("artist", "album"):
+            break
+        candidates = hits + mixed.candidates + videos
         if any(words.issubset(re.findall(r"\w+", f"{c.title} {c.channel}".casefold()))
                for c in candidates):
             break
-        if hits and any(is_album_intent(query, a["title"], a["artist"]) for a in meta_value.albums):
+        if hits and any(is_album_intent(query, a["title"], a["artist"]) for a in mixed.albums):
             break
         # Both deadlines include the head start. A near match is usable
         # as a fallback, so don't make it wait out a cold-start timeout.
@@ -1867,27 +1818,27 @@ def _music_search(query: str, limit: int, *, video_search=None) -> _SearchBundle
             break
         wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
 
-    meta_value = _as_bundle(search_jobs.result(meta, 0.15 if hits or videos else 0.5, ([], [], "")))
-    albums = _albums_with_late(meta_value)
+    # A matching song can arrive just before the mixed result on a cold
+    # connection. Give that result a bounded chance to identify the best hit.
+    budget = 0.75 if video_search else (0.15 if hits else 0.5)
+    mixed = search_jobs.result(meta, budget, _SearchBundle())
+    albums = mixed.all_albums()
     # Include jobs that completed during the final metadata wait.
     timed_out = any(not job.done() or job.cancelled() for job in jobs)
     hits = search_jobs.result(songs, 0, [])
-    videos = (
-        meta_value.candidates + search_jobs.result(video_search, 0, [])
-        if video_search else []
-    )
-    if timed_out and not (hits or videos or albums):
+    if video_search:
+        # Songs in the artist card often omit the artist and album. Use the
+        # richer Songs-tab entry with the same video ID when it is available.
+        known = {c.videoId for c in hits}
+        other = mixed.candidates + search_jobs.result(video_search, 0, [])
+        videos = [c for c in other if c.videoId not in known]
+    if timed_out and not (hits or videos or albums or (video_search and mixed.artists)):
         raise HTTPException(503, "Search is taking too long. Try again.")
     if any(is_album_intent(query, a["title"], a["artist"]) for a in albums):
         expanded = search_jobs.lookup(_album_candidates, query, slow=True)
         hits = hits + search_jobs.result(expanded, 0.1, [])
-    return _SearchBundle(
-        candidates=_merge_candidates(hits + videos),
-        albums=albums,
-        top_artist=meta_value.top_artist,
-        artists=list(meta_value.artists),
-        search_order=list(meta_value.search_order),
-    )
+    return _SearchBundle(candidates=hits + videos, albums=albums, top_artist=mixed.top_artist,
+                         artists=mixed.artists, search_order=mixed.search_order)
 
 
 def _album_candidates(query: str, max_albums: int = 2) -> list[Candidate]:
@@ -1902,10 +1853,8 @@ def _album_candidates(query: str, max_albums: int = 2) -> list[Candidate]:
     try:
         from rapidfuzz import fuzz as _fuzz
 
-        meta_value = _as_bundle(
-            search_jobs.result(search_jobs.lookup(_search_metadata, query), 2, ([], [], ""))
-        )
-        albums = _albums_with_late(meta_value)
+        mixed = search_jobs.result(search_jobs.lookup(_search_metadata, query), 2, _SearchBundle())
+        albums = mixed.all_albums()
         if not albums:
             return []
         import re as _re
@@ -1984,74 +1933,52 @@ def _album_entry(r: dict) -> dict:
     }
 
 
-def _search_unfiltered(query: str, limit: int = 5) -> _SearchBundle:
-    """Mixed YouTube Music hits in provider order, plus album references."""
-    videos: list[Candidate] = []
-    albums: list[dict] = []
-    artists: list[dict] = []
-    search_order: list[dict] = []
-    top_artist = ""
-    seen_videos: set[str] = set()
-    seen_albums: set[str] = set()
-    seen_artists: set[str] = set()
-    seen_order: set[tuple[str, str]] = set()
-
-    def reference(kind: str, ident: str) -> None:
-        key = (kind, ident)
-        if key not in seen_order:
-            seen_order.add(key)
-            search_order.append({"type": kind, "id": ident})
-
+def _search_metadata(query: str, limit: int = 5) -> _SearchBundle:
+    """Take the order from unfiltered search. Featured artists nest their ID and name."""
+    bundle = _SearchBundle(album_job=search_jobs.lookup(_search_albums, query, limit, slow=True))
     try:
         results = discovery.ytmusic_call("search", query, limit=limit) or []
     except Exception as e:
-        log.warning("ytmusicapi unfiltered search failed: %s", e)
-        return _SearchBundle()
+        log.warning("ytmusicapi unfiltered search failed: %s", type(e).__name__)
+        return bundle
 
+    seen: set[tuple[str, str]] = set()
     for r in results:
         if not isinstance(r, dict) or not r.get("isAvailable", True):
             continue
-        kind = r.get("resultType")
-        if kind in ("video", "song"):
-            vid = r.get("videoId")
-            if not vid:
-                continue
-            reference("song", vid)
-            if vid not in seen_videos:
-                seen_videos.add(vid)
-                videos.append(_ytmusic_candidate(r, video=kind == "video"))
-        elif kind == "album":
-            bid = r.get("browseId")
-            if not bid:
-                continue
-            reference("album", bid)
-            if bid not in seen_albums:
-                seen_albums.add(bid)
-                albums.append(_album_entry(r))
-        elif kind == "artist":
+        result_type = r.get("resultType")
+        kind = "song" if result_type == "video" else result_type
+        if kind not in ("song", "album", "artist"):
+            continue
+        key = r.get("videoId") if kind == "song" else r.get("browseId")
+        if kind == "artist":
             names = r.get("artists") or []
             first = names[0] if names and isinstance(names[0], dict) else {}
-            bid = r.get("browseId") or first.get("id") or ""
+            key = key or first.get("id")
             name = (r.get("artist") or r.get("title") or first.get("name") or "").strip()
-            if name and not top_artist:
-                top_artist = name
-            if not bid:
+            if not name:
                 continue
-            reference("artist", bid)
-            if bid not in seen_artists:
-                seen_artists.add(bid)
-                artists.append({
-                    "browseId": bid,
-                    "name": name,
-                    "thumbnails": _thumb_dicts(r.get("thumbnails")),
-                })
-    return _SearchBundle(
-        candidates=videos,
-        albums=albums,
-        top_artist=top_artist,
-        artists=artists,
-        search_order=search_order,
-    )
+            if not bundle.top_artist:
+                bundle.top_artist = name
+        if not isinstance(key, str) or not key or (kind, key) in seen:
+            continue
+        try:
+            if kind == "song":
+                song = _ytmusic_candidate(r, video=result_type == "video")
+                if not song.channel and result_type == "song" and bundle.search_order and bundle.search_order[0].type == "artist":
+                    song.channel = bundle.artists[0].name
+                bundle.candidates.append(song)
+            elif kind == "album":
+                bundle.albums.append(_album_entry(r))
+            else:
+                bundle.artists.append(ArtistResult(browseId=key, name=name,
+                                                   thumbnails=_thumb_dicts(r.get("thumbnails"))))
+        except (ValidationError, ValueError, TypeError, AttributeError):
+            # A malformed optional card must not discard the remaining results.
+            continue
+        seen.add((kind, key))
+        bundle.search_order.append(SearchOrderItem(type=kind, id=key))
+    return bundle
 
 
 def _search_albums(query: str, limit: int = 5) -> list[dict]:
@@ -2072,19 +1999,6 @@ def _search_albums(query: str, limit: int = 5) -> list[dict]:
         seen.add(bid)
         albums.append(_album_entry(r))
     return albums
-
-
-def _search_metadata(query: str, limit: int = 5) -> _SearchBundle:
-    """Unfiltered mixed metadata now; albums-only enrichment runs in parallel."""
-    bundle = _search_unfiltered(query, limit)
-    try:
-        # Unfiltered search ranks the best album first; the albums-only
-        # filter can bury it under lookalikes (e.g. Drake's ICEMAN).
-        # Keep that extra call off the response path and share it.
-        bundle.album_job = search_jobs.lookup(_search_albums, query, limit, slow=True)
-    except Exception as e:
-        log.warning("ytmusicapi album enrichment skipped: %s", e)
-    return bundle
 
 
 # Expansion cache: browseId → (expires_at, tracks). Album tracklists barely
@@ -2332,7 +2246,7 @@ def _search_ytmusic(query: str, limit: int, kind: str = "songs") -> list[Candida
     try:
         results = discovery.ytmusic_call("search", query, filter=kind, limit=limit)
         return [_ytmusic_candidate(r, video=kind == "videos") for r in results or []
-                if r.get("videoId") and (kind != "videos" or r.get("isAvailable", True))]
+                if r.get("videoId") and r.get("isAvailable", True)]
     except Exception as e:
         log.warning("ytmusicapi search failed: %s", e)
         return []

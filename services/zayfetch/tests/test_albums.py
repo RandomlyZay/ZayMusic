@@ -13,9 +13,9 @@ def test_album_candidates_skips_album_not_named_by_query(monkeypatch):
     monkeypatch.setattr(
         main,
         "_search_metadata",
-        lambda q, limit=5: ([], [
+        lambda q, limit=5: main._SearchBundle(albums=[
             {"browseId": "MPREb_kar", "title": "Passionfruit (Karaoke Version)", "artist": "Release"},
-        ], ""),
+        ]),
     )
     called = []
     monkeypatch.setattr(main, "_expand_album", lambda a: called.append(a) or [])
@@ -29,9 +29,9 @@ def test_album_candidates_skips_wrong_artist_same_title(monkeypatch):
     monkeypatch.setattr(
         main,
         "_search_metadata",
-        lambda q, limit=5: ([], [
+        lambda q, limit=5: main._SearchBundle(albums=[
             {"browseId": "MPREb_knock", "title": "4 your Your Eyez Only", "artist": "Sadmethod"},
-        ], ""),
+        ]),
     )
     called = []
     monkeypatch.setattr(main, "_expand_album", lambda a: called.append(a) or [])
@@ -43,9 +43,9 @@ def test_album_candidates_gates_on_weak_match(monkeypatch):
     monkeypatch.setattr(
         main,
         "_search_metadata",
-        lambda q, limit=5: ([], [
+        lambda q, limit=5: main._SearchBundle(albums=[
             {"browseId": "MPREb_xxx", "title": "Unrelated Record", "artist": "Someone Else"},
-        ], ""),
+        ]),
     )
     called = []
     monkeypatch.setattr(main, "_expand_album", lambda a: called.append(a) or [])
@@ -55,7 +55,7 @@ def test_album_candidates_gates_on_weak_match(monkeypatch):
 
 def test_album_candidates_expands_strong_match(monkeypatch):
     album = {"browseId": "MPREb_g9n", "title": "Views", "artist": "Drake"}
-    monkeypatch.setattr(main, "_search_metadata", lambda q, limit=5: ([], [album], "Drake"))
+    monkeypatch.setattr(main, "_search_metadata", lambda q, limit=5: main._SearchBundle(albums=[album], top_artist="Drake"))
     fake = [Candidate(videoId="v1", source="ytmusic", title="9", channel="Drake", album="Views")]
     monkeypatch.setattr(main, "_expand_album", lambda a: fake)
     assert main._album_candidates("Drake Views") == fake
@@ -195,7 +195,7 @@ def test_search_response_includes_albums(monkeypatch):
     monkeypatch.setattr(main, "TOKEN", "")
     album = {"browseId": "MPREb_g9n", "title": "Views", "artist": "Drake",
              "year": 2016, "explicit": True, "thumbnails": []}
-    monkeypatch.setattr(main, "_music_search", lambda q, count, **kw: ([], [album], "Drake"))
+    monkeypatch.setattr(main, "_music_search", lambda q, count, **kw: main._SearchBundle(albums=[album], top_artist="Drake"))
     monkeypatch.setattr(main, "_search_ytmusic", lambda *args: [])
     # hermetic: suggestions must not hit the live network here
     from zayfetch import discovery

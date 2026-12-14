@@ -15,7 +15,7 @@ def test_search_source_selects_one_provider(monkeypatch):
 
     def music_search(query, count):
         calls.append("music")
-        return [Candidate(videoId="track-1", source="ytmusic", title=query, channel="Artist")], [], ""
+        return main._SearchBundle(candidates=[Candidate(videoId="track-1", source="ytmusic", title=query, channel="Artist")])
 
     def videos(query, count, kind):
         calls.append(kind)
@@ -23,7 +23,7 @@ def test_search_source_selects_one_provider(monkeypatch):
 
     def search_metadata(query, limit=5):
         calls.append("search_metadata")
-        return [], [], ""
+        return main._SearchBundle()
 
     monkeypatch.setattr(main, "_music_search", music_search)
     monkeypatch.setattr(main, "_search_ytmusic", videos)
@@ -46,7 +46,7 @@ def test_exact_search_warms_only_the_first_recording(monkeypatch):
     monkeypatch.setattr(main, "TOKEN", "")
     hits = [Candidate(videoId=key, source="ytmusic", title="Love", channel="Musiq Soulchild")
             for key in ["primary1234", "second12345"]]
-    monkeypatch.setattr(main, "_search_providers", lambda *a: (hits, [], ""))
+    monkeypatch.setattr(main, "_search_providers", lambda *a: main._SearchBundle(candidates=hits))
     monkeypatch.setattr(main.discovery, "ytm_suggestions", lambda *a: [])
     monkeypatch.setattr(main.discovery, "lastfm_correction", lambda *a: None)
     calls = []
@@ -89,7 +89,7 @@ def test_playable_match_does_not_wait_for_enrichment_or_videos(monkeypatch):
         return []
 
     monkeypatch.setattr(main, "_search_ytmusic", lambda q, n, kind="songs": [original] if kind == "songs" else slow())
-    monkeypatch.setattr(main, "_search_metadata", lambda q: ([], slow(q), ""))
+    monkeypatch.setattr(main, "_search_metadata", lambda q: main._SearchBundle(albums=slow(q)))
     monkeypatch.setattr(main.discovery, "ytm_suggestions", slow)
     with ThreadPoolExecutor() as pool:
         request = pool.submit(main.search, "Love", 50, "all")
@@ -103,20 +103,20 @@ def test_playable_match_does_not_wait_for_enrichment_or_videos(monkeypatch):
 def test_album_expansion_reuses_metadata(monkeypatch):
     calls = []
     album = {"title": "Views", "artist": "Drake", "browseId": "album"}
-    monkeypatch.setattr(main, "_search_metadata", lambda q: ([], calls.append(q) or [album], "Drake"))
+    monkeypatch.setattr(main, "_search_metadata", lambda q: main._SearchBundle(albums=calls.append(q) or [album], top_artist="Drake"))
     monkeypatch.setattr(main, "_search_ytmusic", lambda *args: [])
     monkeypatch.setattr(main, "_expand_album", lambda a: [
         Candidate(videoId="song", source="ytmusic", title="One Dance", channel="Drake")
     ])
-    songs, albums, _ = main._music_search("Drake Views", 20)
-    assert songs[0].title == "One Dance"
-    assert albums == [album]
+    result = main._music_search("Drake Views", 20)
+    assert result.candidates[0].title == "One Dance"
+    assert result.albums == [album]
     assert calls == ["Drake Views"]
 
 
 def test_cold_music_match_arriving_during_video_wait_is_returned(monkeypatch):
     songs, youtube, meta = Future(), Future(), Future()
-    meta.set_result(([], [], ""))
+    meta.set_result(main._SearchBundle())
     jobs = {main._search_ytmusic: songs, main._search_metadata: meta}
     monkeypatch.setattr(search_jobs, "lookup", lambda fn, *args: jobs[fn])
     real_result = search_jobs.result
@@ -127,7 +127,7 @@ def test_cold_music_match_arriving_during_video_wait_is_returned(monkeypatch):
         songs.set_result([Candidate(videoId="track", source="ytmusic", title="Love", channel="Musiq Soulchild")])
 
     monkeypatch.setattr(main, "wait", complete_music)
-    hits, _, _ = main._music_search("Love Musiq Soulchild", 20, video_search=youtube)
+    hits = main._music_search("Love Musiq Soulchild", 20, video_search=youtube).candidates
     assert hits[0].title == "Love"
     assert not youtube.done()
 
@@ -168,7 +168,7 @@ def test_mixed_search_keeps_top_music_video_while_videos_tab_stalls(monkeypatch)
 def test_partial_music_match_waits_for_videos_within_budget(monkeypatch):
     songs, youtube, meta = Future(), Future(), Future()
     songs.set_result([Candidate(videoId="song", source="ytmusic", title="Midnight", channel="Artist")])
-    meta.set_result(([], [], ""))
+    meta.set_result(main._SearchBundle())
     jobs = {main._search_ytmusic: songs, main._search_metadata: meta}
     monkeypatch.setattr(search_jobs, "lookup", lambda fn, *args: jobs[fn])
     waits = []
@@ -179,7 +179,7 @@ def test_partial_music_match_waits_for_videos_within_budget(monkeypatch):
         youtube.set_result([Candidate(videoId="upload", source="youtube", title="Midnight parody", channel="Fan")])
 
     monkeypatch.setattr(main, "wait", complete_youtube)
-    hits, _, _ = main._music_search("midnight parody", 20, video_search=youtube)
+    hits = main._music_search("midnight parody", 20, video_search=youtube).candidates
     assert len(waits) == 1 and 1 < waits[0] <= 5
     assert [c.videoId for c in hits] == ["song", "upload"]
 
@@ -189,23 +189,22 @@ def test_partial_result_survives_video_timeout(monkeypatch):
 
     songs, youtube, meta = Future(), Future(), Future()
     songs.set_result([Candidate(videoId="song", source="ytmusic", title="Midnight", channel="Artist")])
-    meta.set_result(([], [], ""))
+    meta.set_result(main._SearchBundle())
     jobs = {main._search_ytmusic: songs, main._search_metadata: meta}
     monkeypatch.setattr(search_jobs, "lookup", lambda fn, *args: jobs[fn])
     times = iter([100, 102, 105])
     monkeypatch.setattr(main, "time", SimpleNamespace(monotonic=lambda: next(times)))
     waits = []
     monkeypatch.setattr(main, "wait", lambda pending, **kw: waits.append(kw["timeout"]))
-    hits, _, _ = main._music_search("midnight parody", 20, video_search=youtube)
+    hits = main._music_search("midnight parody", 20, video_search=youtube).candidates
     assert waits == [3]
     assert hits == songs.result() and not youtube.done()
 
 
 def _client(monkeypatch):
-    from fastapi.testclient import TestClient
-
     monkeypatch.setattr(main, "TOKEN", "")
     monkeypatch.setattr(main.discovery, "ytm_suggestions", lambda *args: [])
+    monkeypatch.setattr(main.discovery, "lastfm_correction", lambda *args: None)
     return TestClient(main.app)
 
 
@@ -243,6 +242,7 @@ def test_mixed_search_reports_ytm_artists_order_and_keeps_richer_song(monkeypatc
              "thumbnails": [{"url": "https://thumb/duplicate"}]},
             {"resultType": "video", "videoId": "hidden", "title": "Gone", "isAvailable": False},
             {"resultType": "album", "title": "No ID Album"},
+            {"resultType": "artist", "browseId": "invalid-no-name"},
             {"resultType": "song", "title": "No ID Song"},
             {"resultType": "video", "videoId": "mixedtop", "title": "Duplicate"},
         ]
@@ -301,10 +301,10 @@ def test_late_album_enrichment_does_not_block_mixed_metadata(monkeypatch):
     monkeypatch.setattr(main.discovery, "ytmusic_call", search)
     client = _client(monkeypatch)
     with ThreadPoolExecutor() as pool:
-        first = pool.submit(
-            client.get, "/search", params={"q": "ZayProbeLate", "source": "all"}
-        ).result(timeout=2).json()
+        response = pool.submit(client.get, "/search", params={"q": "ZayProbeLate", "source": "all"})
         try:
+            assert started.wait(2)
+            first = response.result(timeout=2).json()
             assert first["artists"][0]["browseId"] == "UCrank"
             assert first["searchOrder"] == [
                 {"type": "artist", "id": "UCrank"},
@@ -393,6 +393,47 @@ def test_text_search_uses_only_music_catalog_for_videos(monkeypatch):
     monkeypatch.setattr(search_jobs, "lookup", record)
     monkeypatch.setattr(main.discovery, "ytmusic_call", search)
     for source in ("all", "youtube"):
-        rows, _, _ = main._search_providers("midnight parody", 50, source)
+        rows = main._search_providers("midnight parody", 50, source).candidates
         assert [c.videoId for c in rows] == ["upload"]
     assert main._search_yt_dlp not in calls
+
+def test_mixed_order_respects_limits_and_keeps_provider_top_song(monkeypatch):
+    def search(method, query, *, limit, filter=None):
+        if filter == "songs":
+            return [{"videoId": "scored", "title": query, "artists": [{"name": "Artist"}]}]
+        if filter:
+            return []
+        return [
+            {"resultType": "song", "videoId": "featured", "title": "Featured"},
+            {"resultType": "song", "videoId": "other", "title": "Another"},
+            *[{"resultType": "album", "title": f"Record {i}", "browseId": f"album{i}"} for i in range(8)],
+        ]
+
+    monkeypatch.setattr(main.discovery, "ytmusic_call", search)
+    data = _client(monkeypatch).get("/search", params={"q": "Other query", "limit": 1}).json()
+    assert [c["videoId"] for c in data["candidates"]] == ["featured"]
+    assert [item["id"] for item in data["searchOrder"]] == ["featured", *[a["browseId"] for a in data["albums"]]]
+    assert len(data["albums"]) == 6
+
+
+def test_artist_alone_is_a_result_when_both_filtered_tabs_stall(monkeypatch):
+    release = threading.Event()
+
+    def search(method, query, *, limit, filter=None):
+        if not filter:
+            return [{"resultType": "artist", "artists": [{"name": "ZaySolo", "id": "UCsolo"}]}]
+        if filter != "albums":
+            assert release.wait(5)
+        return []
+
+    monkeypatch.setattr(main.discovery, "ytmusic_call", search)
+    client = _client(monkeypatch)
+    with ThreadPoolExecutor() as pool:
+        result = pool.submit(client.get, "/search", params={"q": "ZaySolo"})
+        try:
+            data = result.result(timeout=2).json()
+            assert data["artists"][0]["name"] == "ZaySolo"
+            assert data["searchOrder"] == [{"type": "artist", "id": "UCsolo"}]
+            assert not data["candidates"]
+        finally:
+            release.set()
