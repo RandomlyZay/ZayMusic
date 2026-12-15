@@ -321,7 +321,7 @@ enum CatalogChange {
             if let ref, ref.kind == "artists", !offline {
                 let order = !(value["pendingOrder"] as? [String] ?? []).isEmpty
                 if order || extra["artistReleasesPending"] as? Bool == true {
-                    finishArtist(id: ref.id, core: core, request: request, orderOnly: order)
+                    finishArtist(id: ref.id, core: core, request: request, stage: order ? .order : .releases)
                 }
             }
         } catch {
@@ -348,29 +348,44 @@ enum CatalogChange {
         }
     }
 
+    private enum ArtistCompletion { case order, releases, popular }
+
     /// Release expansion is independent of the initial load and pull-to-refresh.
     /// A newer request always owns the page, even if the old server call is slow.
-    private func finishArtist(id: String, core: NativeCore, request: Int, orderOnly: Bool) {
+    private func finishArtist(id: String, core: NativeCore, request: Int, stage: ArtistCompletion) {
         releaseTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
             let expanded = await Task.detached(priority: .utility) { () -> [String: Any] in
-                if orderOnly {
+                if stage == .order {
                     guard let text = try? core.completeArtistOrder(id: id) else { return [:] }
                     return ["artistSongs": decodeRows(text)]
                 }
-                guard let text = try? core.artistDiscography(id: id) else { return [:] }
+                guard let text = try? (stage == .popular ? core.artistPopular(id: id)
+                                                          : core.artistDiscography(id: id)) else { return [:] }
                 return ArtistPageStage.expanded.collection(decodeJSON(text)) { [] }
             }.value
             guard let self, self.music?.core === core, self.collection?.id == id,
                   ReadRetryPolicy.isCurrent(request: request, generation: self.generation,
                                             cancelled: Task.isCancelled) else { return }
             self.releaseTask = nil
-            if orderOnly {
+            switch stage {
+            case .order:
                 if let songs = expanded["artistSongs"] as? [[String: Any]], !songs.isEmpty {
                     self.extra["artistSongs"] = songs
                 }
-            } else if expanded.isEmpty { self.releaseFailed() }
-            else { self.apply(expanded) }
+            case .releases:
+                guard !expanded.isEmpty else { self.releaseFailed(); return }
+                self.apply(expanded)
+                if ArtistPageStage.needsPopular(expanded) {
+                    self.finishArtist(id: id, core: core, request: request, stage: .popular)
+                }
+            case .popular:
+                // Optional enrichment must never hide working releases or show a release error.
+                if let songs = expanded["rows"] as? [[String: Any]], !songs.isEmpty {
+                    self.rows = songs
+                    self.extra["artistSongs"] = songs
+                }
+            }
         }
     }
 

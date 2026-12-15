@@ -30,7 +30,8 @@ OVERVIEW_TTL = 600.0
 FULL_TTL = 1800.0
 PARTIAL_TTL = 0.0  # a partial page is retried, never cached
 SHELF_DEADLINE = 12.0
-POPULAR_DEADLINE = 2.0
+POPULAR_GRACE = 0.15
+POPULAR_DEADLINE = 4.0
 POPULAR_LIMIT = 50
 MAX_ENTRIES = 64
 MAX_WARMING = 4
@@ -60,8 +61,25 @@ class _Overview:
     playlist: str | None = None
 
 
+@dataclass
+class _Expanded:
+    """Release data is ready even if its accompanying playlist is still running."""
+    page: ArtistResponse
+    late_songs: Future[list[Candidate]] | None = None
+
+    def read(self, timeout: float = 0) -> ArtistResponse:
+        page = self.page.model_copy(deep=True)
+        if self.late_songs is not None:
+            try:
+                tracks = self.late_songs.result(timeout=timeout)
+                page.candidates = [track.model_copy(deep=True) for track in tracks]
+            except TimeoutError:
+                page.popularPending = True
+        return page
+
+
 _overviews = CatalogCache[_Overview](MAX_ENTRIES)
-_fulls = CatalogCache[ArtistResponse](MAX_ENTRIES)
+_fulls = CatalogCache[_Expanded](MAX_ENTRIES)
 # Two warming artists can use four shelf workers. Leave a pair for a foreground
 # open, and never let a slow optional playlist displace an album or single.
 _shelf_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="artist-shelf")
@@ -170,7 +188,9 @@ def overview(browse_id: str, to_candidate: ToCandidate) -> ArtistResponse:
     # visible shelves to the first few releases while a second request runs.
     ready = _fulls.peek(browse_id)
     if ready is not None:
-        return ready.model_copy(deep=True)
+        page = ready.read()
+        page.hasMore = page.hasMore or page.popularPending
+        return page
     found, _ = _overview(browse_id, to_candidate)
     if found.page.hasMore:
         _warm(browse_id, to_candidate)
@@ -224,7 +244,28 @@ def _expand(method: str, *args: str) -> Future:
     return job
 
 
-def _load_full(browse_id: str, to_candidate: ToCandidate) -> ArtistResponse:
+def _popular(first: list[Candidate], job: Future, to_candidate: ToCandidate) -> list[Candidate]:
+    """Keep the visible top songs in place and fill in the playlist's durations."""
+    try:
+        tracks = _tracks(job.result().get("tracks"), to_candidate)
+    except Exception as exc:
+        log.info("artist songs unavailable: %s", type(exc).__name__)
+        return first
+    ordered = {item.videoId: item for item in first}
+    for item in tracks:
+        if prior := ordered.get(item.videoId):
+            item.channel = item.channel or prior.channel
+            item.artistBrowseIds = item.artistBrowseIds or prior.artistBrowseIds
+            item.album = item.album or prior.album
+            item.thumbnails = item.thumbnails or prior.thumbnails
+            item.durationSec = item.durationSec or prior.durationSec
+            if item.explicit is None:
+                item.explicit = prior.explicit
+        ordered[item.videoId] = item
+    return list(ordered.values())[:POPULAR_LIMIT]
+
+
+def _load_full(browse_id: str, to_candidate: ToCandidate) -> _Expanded:
     base, _ = _overview(browse_id, to_candidate)
     page = base.page.model_copy(deep=True)
     start = time.monotonic()
@@ -251,29 +292,32 @@ def _load_full(browse_id: str, to_candidate: ToCandidate) -> ArtistResponse:
         seen = {album.browseId for album in complete}
         # Provider order first; keep any initial row the full list omitted.
         setattr(page, kind, complete + [album for album in initial if album.browseId not in seen])
-    if songs is not None:
-        # Album and single expansion has priority over optional extra tracks.
-        # Keep the artist's visible top five in place and add durations from
-        # the longer playlist. A slow playlist never fails the release list.
-        try:
-            playlist = songs.result(timeout=max(0, POPULAR_DEADLINE - (time.monotonic() - start)))
-            tracks = _tracks(playlist.get("tracks"), to_candidate)
-            ordered = {item.videoId: item for item in page.candidates}
-            ordered.update((item.videoId, item) for item in tracks)
-            page.candidates = list(ordered.values())[:POPULAR_LIMIT]
-        except Exception as exc:
-            songs.cancel()
-            log.info("artist songs unavailable: %s", type(exc).__name__)
     page.hasMore = more
-    return page
+    if songs is None:
+        return _Expanded(page)
+    # Do not hold finished shelves for the whole playlist timeout. A late
+    # job fills only this cache entry, so it cannot replace a newer page.
+    wait([songs], timeout=max(0, min(POPULAR_GRACE, POPULAR_DEADLINE - (time.monotonic() - start))))
+    if songs.done():
+        page.candidates = _popular(page.candidates, songs, to_candidate)
+        return _Expanded(page)
+    if time.monotonic() - start >= POPULAR_DEADLINE and songs.cancel():
+        return _Expanded(page)
+    late: Future[list[Candidate]] = Future()
+    songs.add_done_callback(lambda done: late.set_result(_popular(page.candidates, done, to_candidate)))
+    return _Expanded(page, late)
 
 
-def full(browse_id: str, to_candidate: ToCandidate) -> ArtistResponse:
+def full(browse_id: str, to_candidate: ToCandidate, *, wait_for_songs: bool = False) -> ArtistResponse:
     """The overview plus every album and single/EP. A failed shelf keeps its
     initial rows and reports ``hasMore`` so the client can retry."""
-    page, _ = _fulls.get(browse_id, lambda: _load_full(browse_id, to_candidate),
-                         lambda value: PARTIAL_TTL if value.hasMore else FULL_TTL)
-    return page.model_copy(deep=True)
+    started = time.monotonic()
+    entry, _ = _fulls.get(browse_id, lambda: _load_full(browse_id, to_candidate),
+                         lambda value: PARTIAL_TTL if value.page.hasMore else FULL_TTL)
+    # A repeat read can collect the same running playlist, without redoing
+    # the artist or release browses. Waiting never applies to an overview.
+    remaining = max(0, POPULAR_DEADLINE - (time.monotonic() - started))
+    return entry.read(remaining if wait_for_songs else 0)
 
 
 def reset() -> None:

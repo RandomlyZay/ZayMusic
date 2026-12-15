@@ -5,6 +5,11 @@ import Foundation
 enum ArtistPageStage {
     case cached, overview, expanded
 
+    static func needsPopular(_ page: [String: Any]) -> Bool {
+        page["popularPending"] as? Bool == true && page["hasMore"] as? Bool == false
+            && page["offline"] as? Bool != true
+    }
+
     func collection(_ response: [String: Any], librarySongs: () -> [[String: Any]]) -> [String: Any] {
         guard !response.isEmpty else { return [:] }
         let context = response["context"] as? [String: Any] ?? [:]

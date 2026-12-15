@@ -5,13 +5,21 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 impl NativeCore {
-    pub(super) fn remote_artist_catalog(&self, id: &str, full: bool) -> Result<Value> {
+    pub(super) fn remote_artist_catalog(
+        &self,
+        id: &str,
+        full: bool,
+        wait_for_songs: bool,
+    ) -> Result<Value> {
         if !catalog::is_remote_artist(id) {
             return Err(err("Choose an online artist"));
         }
         let browse = &id["ytartist:".len()..];
-        let data = match self.catalog_get("fetch", "artist", json!({"browseId":browse,"full":full}))
-        {
+        let mut params = json!({"browseId":browse,"full":full});
+        if wait_for_songs {
+            params["waitForSongs"] = json!(true);
+        }
+        let data = match self.catalog_get("fetch", "artist", params) {
             Ok(data) => data,
             // Older gateways don't serve artist pages. Only fall back on a
             // missing route, never repeat a timed-out request by artist name.
@@ -81,7 +89,8 @@ impl NativeCore {
         });
         Ok(json!({"page":{
             "title":name,"context":context,"topSongs":songs,
-            "albums":albums,"singles":singles,"hasMore":data["hasMore"],"offline":false
+            "albums":albums,"singles":singles,"hasMore":data["hasMore"],"offline":false,
+            "popularPending":data["popularPending"] == true
         },"songs":songs}))
     }
 }
@@ -110,6 +119,9 @@ pub(super) fn keep_saved_rows(result: &mut Value, saved: Value) {
         }
     }
     for key in ["albums", "singles", "topSongs"] {
+        if key != "topSongs" && page["hasMore"] != true {
+            continue;
+        }
         if let (Some(rows), Some(old)) = (page[key].as_array_mut(), saved[key].as_array()) {
             rows.extend(
                 old.iter()

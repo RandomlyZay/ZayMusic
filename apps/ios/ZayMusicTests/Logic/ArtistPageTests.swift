@@ -51,6 +51,24 @@ final class ArtistPageTests: XCTestCase {
         }
     }
 
+    func testLatePopularListIsIndependentOfReleaseReadiness() {
+        var page = overview
+        page["popularPending"] = true
+        XCTAssertFalse(ArtistPageStage.needsPopular(page))
+        page["hasMore"] = false
+        let visible = ArtistPageStage.expanded.collection(page) { [] }
+        XCTAssertTrue(ArtistPageStage.needsPopular(visible))
+        let extra = extras(.expanded, page)
+        XCTAssertEqual(extra["artistReleasesFailed"] as? Bool, false)
+        XCTAssertEqual(extra["artistReleasesPending"] as? Bool, false)
+        XCTAssertEqual(extra["artistSongs"] as? [[String: String]], popular)
+        page["offline"] = true
+        XCTAssertFalse(ArtistPageStage.needsPopular(page))
+        page["offline"] = false
+        page["popularPending"] = false
+        XCTAssertFalse(ArtistPageStage.needsPopular(page))
+    }
+
     func testLibraryQueueIsDistinctFromPopularSongs() {
         let library = [["id": "one"], ["id": "two"]]
         let page = ArtistPageStage.overview.collection(["topSongs": [library[1]]]) { library }

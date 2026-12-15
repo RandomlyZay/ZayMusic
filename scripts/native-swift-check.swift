@@ -139,7 +139,12 @@ struct NativeSwiftCheck {
         let tracks = page["topSongs"] as! [[String: Any]]
         precondition(tracks.first?["id"] as? String == "yt:fixtureNew1", "An artist can be opened before following")
         precondition(tracks.count == 5 && page["hasMore"] as? Bool == true)
-        let full = decodeJSON(try core.artistDiscography(id: id))
+        let releases = decodeJSON(try core.artistDiscography(id: id))
+        let visible = ArtistPageStage.expanded.collection(releases) { [] }
+        precondition(ArtistPageStage.needsPopular(visible))
+        precondition((visible["rows"] as! [[String: Any]]).count == 5)
+        precondition((visible["singles"] as! [[String: Any]]).count == 15)
+        let full = decodeJSON(try core.artistPopular(id: id))
         let loaded = ArtistPageStage.expanded.collection(full) { fatalError("Unexpected library read") }
         let extra = loaded["extra"] as! [String: Any]
         precondition(extra["artistReleasesPending"] as? Bool == false)

@@ -48,6 +48,47 @@ fn albums_server() -> Server {
 }
 
 #[test]
+fn late_popular_tracks_keep_saved_songs_but_do_not_restore_a_removed_release() {
+    let root = Root::new("late-popular");
+    let previous = albums_server();
+    {
+        let core = root.core(&previous.url);
+        core.artist_discography(ARTIST.into()).unwrap();
+    }
+    let current = Server::new(|request| {
+        assert_eq!(request.route(), "GET /api/fetch/artist");
+        assert_eq!(request.param("full"), Some("true"));
+        let waiting = request.param("waitForSongs") == Some("true");
+        let mut result = page(false);
+        result["hasMore"] = json!(false);
+        result["popularPending"] = json!(!waiting);
+        if waiting {
+            result["candidates"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"videoId":"abc789","title":"New track","channel":"The Studio"}));
+        }
+        Some(fetch(result))
+    });
+    let core = root.core(&current.url);
+    let pending = parse(&core.artist_discography(ARTIST.into()).unwrap());
+    assert_eq!(pending["popularPending"], true);
+    assert_eq!(ids(&pending["albums"]), ["MPRE_new"]);
+    assert_eq!(ids(&pending["topSongs"]), ["yt:abc123", "yt:abc456"]);
+    let latest = parse(&core.artist_popular(ARTIST.into()).unwrap());
+    assert_eq!(latest["popularPending"], false);
+    assert_eq!(ids(&latest["albums"]), ["MPRE_new"]);
+    assert_eq!(ids(&latest["topSongs"]), ["yt:abc123", "yt:abc789"]);
+    let saved = parse(
+        &core
+            .cached_collection("artistPage".into(), ARTIST.into())
+            .unwrap(),
+    );
+    assert_eq!(saved["topSongs"], latest["topSongs"]);
+    assert_eq!(current.routes().len(), 2);
+}
+
+#[test]
 fn overview_and_complete_pages_use_the_artist_id_and_the_remote_album_route() {
     let server = albums_server();
     let root = Root::new("artist-releases");

@@ -27,6 +27,11 @@ impl NativeCore {
         Ok(self.refresh_artist_catalog(&id, ArtistRead::Discography)?["page"].to_string())
     }
 
+    /// Collect a slow Popular playlist once the completed releases are visible.
+    pub fn artist_popular(&self, id: String) -> Result<String> {
+        Ok(self.refresh_artist_catalog(&id, ArtistRead::Popular)?["page"].to_string())
+    }
+
     /// Return every library track by the artist in album, disc and track order.
     pub fn artist_songs(&self, id: String) -> Result<String> {
         Ok(self.artist_catalog(&id)?["songs"].to_string())
@@ -37,6 +42,7 @@ impl NativeCore {
 enum ArtistRead {
     Overview,
     Discography,
+    Popular,
     Ordered,
 }
 
@@ -79,9 +85,9 @@ impl NativeCore {
                 .map_err(|_| err("Catalog unavailable"))
         };
         requests()?.insert(id.to_owned(), ticket.clone());
-        let full = mode == ArtistRead::Discography;
+        let full = matches!(mode, ArtistRead::Discography | ArtistRead::Popular);
         let response = if full || crate::catalog::is_remote_artist(id) {
-            self.remote_artist_catalog(id, full)
+            self.remote_artist_catalog(id, full, mode == ArtistRead::Popular)
         } else {
             self.fetch_artist_catalog(id, mode)
         };
@@ -100,7 +106,7 @@ impl NativeCore {
         let key = format!("collection:{}", json!(["artistPage", id]));
         let mut db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
         let tx = db.transaction().map_err(|_| err("Cannot save artist"))?;
-        if result["page"]["hasMore"] == true {
+        if result["page"]["hasMore"] == true || result["page"]["popularPending"] == true {
             // Read and merge under the same lock as the write. A slower
             // overview must never discard a concurrent complete page.
             if let Ok(old) = tx.query_row("SELECT value FROM kv WHERE key=?1", [&key], |r| {

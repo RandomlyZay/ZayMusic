@@ -273,6 +273,7 @@ class ArtistResponse(BaseModel):
     albums: list[ArtistRelease] = Field(default_factory=list)
     singles: list[ArtistRelease] = Field(default_factory=list)
     hasMore: bool = False
+    popularPending: bool = False
 
 
 class ResolveResponse(BaseModel):

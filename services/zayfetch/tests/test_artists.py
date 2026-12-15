@@ -222,7 +222,7 @@ def test_endpoint_validates_ids_and_hides_provider_errors(provider, monkeypatch)
     assert client.get("/artist", params={"browseId": "UC123"}).status_code == 422
     ok = client.get("/artist", params={"browseId": ARTIST}).json()
     assert set(ok) == {"browseId", "name", "thumbnails", "monthlyListeners", "candidates",
-                       "albums", "singles", "hasMore"}
+                       "albums", "singles", "hasMore", "popularPending"}
     assert ok["hasMore"] is True and len(ok["albums"]) == 2
     full = client.get("/artist", params={"browseId": ARTIST, "full": "true"}).json()
     assert len(full["albums"]) == 4 and full["hasMore"] is False
@@ -243,6 +243,8 @@ def test_expand_popular_keeps_first_screen_order_and_enriches_durations(provider
     assert len(page.candidates) == artists.POPULAR_LIMIT
     assert [song.videoId for song in page.candidates[:3]] == ["song0000001", "song0000003", "other000000"]
     assert [song.durationSec for song in page.candidates[:2]] == [320, 429]
+    assert page.candidates[0].channel == "Daft Punk"
+    assert page.candidates[0].album == "Discovery"
     assert provider.calls["get_playlist"] == 1
     assert page.hasMore is False
 
@@ -252,6 +254,38 @@ def test_unavailable_popular_playlist_still_returns_all_releases(provider):
     page = artists.full(ARTIST, main._ytmusic_candidate)
     assert len(page.albums) == 4 and len(page.singles) == 2 and not page.hasMore
     assert len(page.candidates) == 2
+
+
+def test_late_songs_fill_the_cached_page_without_delaying_or_refetching_releases(monkeypatch, provider):
+    started, release = threading.Event(), threading.Event()
+    provider.tracks = [{"videoId": "song0000004", "title": "Late track", "duration_seconds": 211}]
+
+    def lookup(method, *args, **kwargs):
+        if method == "get_playlist":
+            started.set()
+            assert release.wait(5)
+        return provider(method, *args, **kwargs)
+
+    monkeypatch.setattr(artists, "_lookup", lookup)
+    monkeypatch.setattr(artists, "POPULAR_GRACE", 0)
+    monkeypatch.setattr(main, "TOKEN", "")
+    client = TestClient(main.app)
+    params = {"browseId": ARTIST, "full": True}
+    try:
+        page = client.get("/artist", params=params).json()
+        assert started.wait(2)
+        assert len(page["albums"]) == 4 and len(page["singles"]) == 2
+        assert not page["hasMore"] and page["popularPending"]
+        assert len(page["candidates"]) == 2
+        assert _overview().hasMore
+    finally:
+        release.set()
+    ready = client.get("/artist", params={**params, "waitForSongs": True}).json()
+    assert not ready["popularPending"] and not ready["hasMore"]
+    assert ready["candidates"][-1]["videoId"] == "song0000004"
+    assert ready["albums"] == page["albums"] and ready["singles"] == page["singles"]
+    assert _overview().model_dump() == ready
+    assert provider.calls == Counter({"get_artist": 1, "get_artist_albums": 2, "get_playlist": 1})
 
 
 def test_malformed_full_shelf_keeps_preview_and_retries(provider):

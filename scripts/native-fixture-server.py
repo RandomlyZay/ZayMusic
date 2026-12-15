@@ -246,6 +246,9 @@ class Handler(BaseHTTPRequestHandler):
                 if url.path.endswith('/artist'):
                     if field('browseId') == 'UCfixture':
                         result = discovery_artist(art, field('full') == 'true')
+                        if field('full') == 'true' and field('waitForSongs') != 'true':
+                            result['candidates'] = result['candidates'][:5]
+                            result['popularPending'] = True
                     else:
                         status, result = 404, {'detail': 'Unknown artist'}
                 else:
