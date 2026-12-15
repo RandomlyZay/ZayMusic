@@ -12,6 +12,8 @@ import Observation
     var shuffleOn = false
     var repeatMode = "off"
     var radioError = ""
+    var loadingStation = false
+    var startingStationID: String?
     var playContext: [String: Any] = [:]
     var storageBytes: UInt64 = 0
     var savedSongs = SavedSongs()

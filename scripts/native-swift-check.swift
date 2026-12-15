@@ -69,7 +69,9 @@ struct NativeSwiftCheck {
         let streamingURL = try core.mediaUrl(songJson: later, download: false)
         precondition(streamingURL.hasPrefix("https:"))
         try core.deleteDownload(id: "offline")
-        let playlists = try NativeCore(server: ProcessInfo.processInfo.environment["NATIVE_FIXTURE_URL"]!, directory: root.appendingPathComponent("playlists").path)
+        let server = ProcessInfo.processInfo.environment["NATIVE_FIXTURE_URL"]!
+        try checkArtistRadio(NativeCore(server: server, directory: root.appendingPathComponent("radio").path))
+        let playlists = try NativeCore(server: server, directory: root.appendingPathComponent("playlists").path)
         try checkSearch(playlists)
         func edit(_ command: [String: Any]) throws -> [String: Any] { decodeJSON(try playlists.playlistCommand(command: encodeJSON(command))) }
         let created = try edit(["op": "create", "name": "Swift fixture", "songs": [["id": "fixture-1"], ["id": "fixture-2"], ["id": "fixture-3"]]])
@@ -111,7 +113,42 @@ struct NativeSwiftCheck {
             Thread.sleep(forTimeInterval: 0.01)
         }
         precondition(recent.first?["id"] as? String == "fixture-1", "Listening history must cross the Swift boundary")
-        print("Swift → UniFFI → Rust queue, playback settings, offline catalog, search, playlist HTTP, artwork and listening history integration passed")
+        print("Swift → UniFFI → Rust queue, artist radio, playback settings, offline catalog, search, playlist HTTP, artwork and listening history integration passed")
+    }
+
+    static func checkArtistRadio(_ core: NativeCore) throws {
+        let context = ["id": "ytartist:UC" + String(repeating: "a", count: 22), "name": "ZayMusic"]
+        func start(_ action: ArtistRadioAction) throws -> [String: Any] {
+            let request = artistRadioRequest(action, context: context, title: "ZayMusic", popular: [], fallback: [])!
+            var selection = request.selection
+            selection["context"] = request.context
+            return decodeJSON(try core.playRequest(request: core.beginPlaybackRequest(), command: encodeJSON(selection)))
+        }
+
+        // A fresh install can start a station before the artist's songs arrive.
+        try core.setAutoplay(enabled: false)
+        let station = try start(.artistRadio)
+        precondition(ArtistRadioAction(context: station["context"] as! [String: Any]) == .artistRadio)
+        precondition((station["current"] as? [String: Any])?["id"] as? String == "yt:fixtureRad1")
+        let empty = try start(.libraryShuffle)
+        precondition(empty["emptyLibrary"] as? Bool == true)
+        let unchanged = decodeJSON(try core.queueCommand(command: "{}"))
+        precondition((unchanged["current"] as? [String: Any])?["id"] as? String == "yt:fixtureRad1")
+
+        try core.cacheLibrary(snapshotJson: encodeJSON([
+            "labels": [], "albums": [], "artists": [], "removed": [],
+            "listenLater": ["streamOnlyIds": ["stream"]],
+            "songs": [["id": "saved", "artist": "ZayMusic", "title": "Owned song"],
+                      ["id": "stream", "artist": "ZayMusic", "title": "Stream only"],
+                      ["id": "other", "artist": "Similar artist", "title": "Other song"]]
+        ] as [String: Any]))
+        try core.setAutoplay(enabled: true)
+        let shuffle = try start(.libraryShuffle)
+        precondition(ArtistRadioAction(context: shuffle["context"] as! [String: Any]) == .libraryShuffle)
+        precondition((shuffle["current"] as? [String: Any])?["id"] as? String == "saved")
+        let extended = try core.ensureRadio()
+        let end = decodeJSON(try core.queueCommand(command: encodeJSON(["op": "next"])))
+        precondition(!extended && end["continue"] as? Bool == false && end["autoplay"] as? Bool == true)
     }
 
     static func checkSearch(_ core: NativeCore) throws {

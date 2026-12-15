@@ -241,6 +241,9 @@ class Handler(BaseHTTPRequestHandler):
                 result = {'ok': True}
             elif url.path == '/api/fetch/home':
                 result = {'topSongs': SONGS[:5], 'rediscover': SONGS[5:]}
+            elif url.path == '/api/fetch/radio' and field('artistBrowseId') == 'UC' + 'a' * 22:
+                result = {'sources': ['ytm-artist-radio'],
+                          'candidates': [dict(candidate('fixtureRad1', 'Fixture radio song'), channel='Similar artist')]}
             elif url.path in ('/api/fetch/artist', '/api/fetch/album'):
                 art = f"http://{self.headers.get('host', '127.0.0.1')}/rest/getCoverArt?size=300&id="
                 if url.path.endswith('/artist'):

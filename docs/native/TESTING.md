@@ -105,6 +105,14 @@ belong in native settings or test command lines.
     tap wins, Next uses the visible order and Edit order uses the original
     label order. Skip several tracks, relaunch and verify the last track is
     restored paused with its upcoming queue intact.
+15. Turn Autoplay off. From a search artist, tap the radio icon beside Follow
+    and choose Artist Radio while Popular is loading. Pause, resume and skip
+    during the first refill. Check the station includes related artists. Switch
+    to an ordinary queue, turn Autoplay on, then choose Shuffle My Library for
+    a library artist. Check guest credits, no streaming-only Listen Later items,
+    and a stop after the last saved track. Repeat on a search artist with no
+    saved songs and check the current queue stays intact. Verify an ordinary
+    queue still has Autoplay on.
 
 ## Local validation
 

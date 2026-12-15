@@ -6,8 +6,18 @@ struct PlayerHeaderText: Equatable {
     var collectionKind: String? = nil
 }
 
+func queueSourceTitle(_ context: [String: Any]) -> String {
+    guard let name = context["name"] as? String, !name.isEmpty else { return "Next up" }
+    switch ArtistRadioAction(context: context) {
+    case .artistRadio: return "From \(name) Radio"
+    case .libraryShuffle: return "Your songs by \(name)"
+    case nil: return "From \(name)"
+    }
+}
+
 func playerHeaderText(context: [String: Any], viaRadio: Bool) -> PlayerHeaderText {
-    if viaRadio { return PlayerHeaderText(caption: "PLAYING FROM", title: "Autoplay") }
+    let mode = ArtistRadioAction(context: context)
+    if viaRadio && mode == nil { return PlayerHeaderText(caption: "PLAYING FROM", title: "Autoplay") }
     guard let kind = context["kind"] as? String else { return PlayerHeaderText(title: "Now playing") }
     if kind == "liked" {
         return PlayerHeaderText(caption: "PLAYING FROM", title: "Liked Songs", collectionKind: kind)
@@ -19,7 +29,12 @@ func playerHeaderText(context: [String: Any], viaRadio: Bool) -> PlayerHeaderTex
     switch kind {
     case "playlists": caption = "PLAYING FROM LABEL"
     case "albums": caption = "PLAYING FROM ALBUM"
-    case "artists": caption = "PLAYING FROM ARTIST"
+    case "artists":
+        switch mode {
+        case .artistRadio: caption = "PLAYING FROM ARTIST RADIO"
+        case .libraryShuffle: caption = "PLAYING FROM YOUR LIBRARY"
+        case nil: caption = "PLAYING FROM ARTIST"
+        }
     default: return PlayerHeaderText(title: "Now playing")
     }
     guard let name = context["name"] as? String,

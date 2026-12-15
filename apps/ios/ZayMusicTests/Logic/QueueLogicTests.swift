@@ -73,6 +73,17 @@ final class QueueLogicTests: XCTestCase {
                                .heading(.nextFrom), .empty, .autoplayToggle, .autoplayFooter])
     }
 
+    func testArtistQueuesKeepAllSongsAndMoveTargetsWithoutAutoplayControls() {
+        let layout = QueueLayout(rows: rows + [row("r0", lane: "main", index: 5, autoplay: true)],
+                                 showsAutoplay: false)
+        XCTAssertFalse(layout.items.contains(.autoplayToggle))
+        XCTAssertFalse(layout.items.contains(.autoplayFooter))
+        XCTAssertEqual(layout.items.compactMap { $0.entry?.songID }, ["p0", "p1", "p2", "m0", "m1", "r0"])
+        XCTAssertEqual(layout.move(from: layout.items.count - 1, to: 7),
+                       QueueMove(fromLane: .main, from: 5, toLane: .main, to: 0))
+        XCTAssertEqual(QueueLayout(rows: [], showsAutoplay: false).items.last, .empty)
+    }
+
     func testRepeatedSongsGetStableDistinctIdentities() {
         let rows = [row("a", lane: "main", index: 1), row("b", lane: "main", index: 2),
                     row("a", lane: "main", index: 3)]

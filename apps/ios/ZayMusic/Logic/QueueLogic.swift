@@ -28,6 +28,7 @@ struct QueueEntry: Equatable {
 
 /// The queue split into the sheet's sections, both lanes in playback order.
 struct QueueLayout: Equatable {
+    let showsAutoplay: Bool
     let priority: [QueueEntry]
     /// Everything after "Next in queue": the context's songs, then radio songs.
     let main: [QueueEntry]
@@ -36,7 +37,8 @@ struct QueueLayout: Equatable {
     let autoplayStart: Int
 
     /// Rows are the queue page's rows: the priority lane first, then the upcoming lane.
-    init(rows: [[String: Any]]) {
+    init(rows: [[String: Any]], showsAutoplay: Bool = true) {
+        self.showsAutoplay = showsAutoplay
         var priority: [QueueEntry] = []
         var main: [QueueEntry] = []
         var counts: [String: Int] = [:]
@@ -122,9 +124,9 @@ extension QueueLayout {
         items.append(.heading(.nextFrom))
         if priority.isEmpty && main.isEmpty { items.append(.empty) }
         items.append(contentsOf: nextUp.map(QueueSheetItem.song))
-        items.append(.autoplayToggle)
+        if showsAutoplay { items.append(.autoplayToggle) }
         items.append(contentsOf: autoplay.map(QueueSheetItem.song))
-        items.append(.autoplayFooter)
+        if showsAutoplay { items.append(.autoplayFooter) }
         return items
     }
 

@@ -8,21 +8,15 @@ final class ArtistRadioTests: XCTestCase {
         (0..<count).map { ["id": "song-\($0)", "title": "Song \($0)"] }
     }
 
-    func testControlsRequireContextAndSeed() {
-        let empty = ArtistRadioControls(context: context, title: "Artist", popular: [], fallback: [])
-        XCTAssertTrue(empty.canShuffleLibrary)
-        XCTAssertFalse(empty.canStartRadio)
-
-        let missing = ArtistRadioControls(context: ["kind": "artists", "id": ""], title: "Artist",
-                                          popular: songs(2), fallback: songs(1))
-        XCTAssertFalse(missing.canShuffleLibrary)
-        XCTAssertFalse(missing.canStartRadio)
-        XCTAssertTrue(missing.seedSongs.isEmpty)
-
-        let fallback = ArtistRadioControls(context: context, title: "Artist", popular: [], fallback: songs(3))
-        XCTAssertTrue(fallback.canShuffleLibrary)
-        XCTAssertTrue(fallback.canStartRadio)
-        XCTAssertEqual(fallback.seedSongs.compactMap { $0["id"] as? String }, ["song-0", "song-1", "song-2"])
+    func testRadioCanStartWhilePopularIsStillLoading() {
+        let early = artistRadioRequest(.artistRadio, context: context, title: "Artist", popular: [], fallback: [])
+        XCTAssertEqual(early?.selection["op"] as? String, "artistRadio")
+        XCTAssertEqual(early?.waitingForStation, true)
+        XCTAssertNil(artistRadioRequest(.artistRadio, context: ["id": ""], title: "Artist", popular: songs(1), fallback: []))
+        let loaded = artistRadioRequest(.artistRadio, context: context, title: "Artist", popular: [], fallback: songs(3))
+        XCTAssertEqual(loaded?.waitingForStation, false)
+        let seeds = loaded?.selection["songs"] as? [[String: Any]] ?? []
+        XCTAssertEqual(seeds.compactMap { $0["id"] as? String }, ["song-0", "song-1", "song-2"])
     }
 
     func testRadioRequestCapsPopularSongsInOrderAndIgnoresNonSongs() {
@@ -44,7 +38,6 @@ final class ArtistRadioTests: XCTestCase {
         let mixed = artistRadioRequest(.artistRadio, context: context, title: "Artist",
                                        popular: [["id": "not-a-song", "browseKind": "albums"]], fallback: fallback)
         XCTAssertEqual((mixed?.selection["songs"] as? [[String: Any]])?.first?["id"] as? String, "song-0")
-        XCTAssertNil(artistRadioRequest(.artistRadio, context: context, title: "Artist", popular: [], fallback: []))
     }
 
     func testLibraryShuffleNeedsOnlyAValidContext() {
@@ -57,11 +50,11 @@ final class ArtistRadioTests: XCTestCase {
     }
 
     func testContextIsNormalizedForArtistPlayback() {
-        let raw: [String: Any] = ["kind": "albums", "browseId": "MPRartist", "name": "  Real Artist  "]
+        let raw: [String: Any] = ["browseId": "UCartist", "name": "  Real Artist  "]
         let request = artistRadioRequest(.libraryShuffle, context: raw, title: "Fallback",
                                          popular: [], fallback: [])
         XCTAssertEqual(request?.context["kind"] as? String, "artists")
-        XCTAssertEqual(request?.context["id"] as? String, "MPRartist")
+        XCTAssertEqual(request?.context["id"] as? String, "ytartist:UCartist")
         XCTAssertEqual(request?.context["name"] as? String, "Real Artist")
 
         let named = artistRadioContext(["id": "local-artist"], title: "Page Title")
@@ -79,5 +72,32 @@ final class ArtistRadioTests: XCTestCase {
                        "Artist Radio for Miles")
         XCTAssertEqual(ArtistRadioAction.libraryShuffle.accessibilityLabel(artist: "Miles"),
                        "Shuffle My Library for Miles")
+    }
+
+    func testArtistSessionsAreSeparateFromAutoplayAndLinkBackToTheArtist() {
+        let radio = ["id": "artist", "kind": "artists", "name": "Waves", "artistMode": "radio"]
+        let library = ["id": "artist", "kind": "artists", "name": "Waves", "artistMode": "libraryShuffle"]
+        for enabled in [true, false] {
+            XCTAssertTrue(ArtistRadioAction.canExtend(radio, autoplay: enabled))
+            XCTAssertFalse(ArtistRadioAction.canExtend(library, autoplay: enabled))
+            XCTAssertEqual(ArtistRadioAction.canExtend(context, autoplay: enabled), enabled)
+        }
+        XCTAssertNil(ArtistRadioAction(context: ["kind": "albums", "artistMode": "radio"]))
+        XCTAssertEqual(playerHeaderText(context: radio, viaRadio: true),
+                       PlayerHeaderText(caption: "PLAYING FROM ARTIST RADIO", title: "Waves", collectionKind: "artists"))
+        XCTAssertEqual(playerHeaderText(context: library, viaRadio: false),
+                       PlayerHeaderText(caption: "PLAYING FROM YOUR LIBRARY", title: "Waves", collectionKind: "artists"))
+        XCTAssertEqual(queueSourceTitle(radio), "From Waves Radio")
+        XCTAssertEqual(queueSourceTitle(library), "Your songs by Waves")
+        XCTAssertEqual(queueSourceTitle([:]), "Next up")
+        XCTAssertEqual(queueSourceTitle(context), "From Artist")
+    }
+
+    func testBadSeedRowsNeverEnterTheQueue() {
+        let seeds: [[String: Any]] = [[:], ["id": "  "], ["id": "album", "browseKind": "albums"]]
+        let early = artistRadioRequest(.artistRadio, context: context, title: "Artist", popular: seeds, fallback: [])
+        XCTAssertEqual(early?.waitingForStation, true)
+        XCTAssertEqual((early?.selection["songs"] as? [[String: Any]])?.count, 0)
+        XCTAssertNil(artistRadioContext(["id": "artist"], title: " "))
     }
 }

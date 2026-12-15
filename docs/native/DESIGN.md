@@ -86,6 +86,11 @@ clients use the same palette.
   Opening the page leaves Follow unchanged. Play uses the ranked songs for a
   YouTube Music artist and the complete library track list for a saved local artist.
   A failed release lookup leaves the loaded shelves usable and offers Retry.
+- The radio button beside Follow offers Artist Radio and Shuffle My Library.
+  Artist Radio plays the artist and similar acts, using a song as the starting
+  point when YouTube Music has no station. Shuffle My Library plays only saved
+  tracks that credit the artist, including guest appearances. An empty selection
+  leaves the current queue playing. Both choices preserve the Autoplay setting.
 - The + button opens labels. Each tap saves immediately, including offline.
   The checkmark and count update while the transfer runs in the background.
   Bulk edits only add labels. A heart is independent and requires a home for the song.

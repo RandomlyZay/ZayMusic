@@ -1,9 +1,28 @@
 import Foundation
 
 /// The two choices in the artist Radio menu.
-enum ArtistRadioAction: Equatable {
-    case artistRadio
+enum ArtistRadioAction: String {
+    case artistRadio = "radio"
     case libraryShuffle
+
+    init?(context: [String: Any]) {
+        guard context["kind"] as? String == "artists",
+              let value = context["artistMode"] as? String else { return nil }
+        self.init(rawValue: value)
+    }
+
+    /// An explicit artist session overrides Autoplay only for this queue.
+    static func canExtend(_ context: [String: Any], autoplay: Bool) -> Bool {
+        guard let mode = Self(context: context) else { return autoplay }
+        return mode == .artistRadio
+    }
+
+    func detail(artist: String) -> String {
+        switch self {
+        case .artistRadio: return "\(artist) and similar artists"
+        case .libraryShuffle: return "Only your saved songs by \(artist)"
+        }
+    }
 
     var title: String {
         switch self {
@@ -39,9 +58,10 @@ private func artistNonemptyText(_ value: Any?) -> String? {
 
 /// Artist actions always carry a `kind: artists` context with a real id and name.
 func artistRadioContext(_ context: [String: Any], title: String) -> [String: Any]? {
-    guard let id = artistNonemptyText(context["id"]) ?? artistNonemptyText(context["browseId"]) else { return nil }
-    let name = artistNonemptyText(context["name"]) ?? artistNonemptyText(context["title"])
-        ?? artistNonemptyText(title) ?? "Artist"
+    let browse = artistNonemptyText(context["browseId"])
+    guard let id = artistNonemptyText(context["id"]) ?? browse.map({ "ytartist:" + $0 }) else { return nil }
+    guard let name = artistNonemptyText(context["name"]) ?? artistNonemptyText(context["title"])
+        ?? artistNonemptyText(title) else { return nil }
     var normalized = context
     normalized["kind"] = "artists"
     normalized["id"] = id
@@ -49,44 +69,34 @@ func artistRadioContext(_ context: [String: Any], title: String) -> [String: Any
     return normalized
 }
 
-/// Radio needs a playable seed; library shuffle only needs a valid artist context
-/// because the core queries saved credits itself.
-struct ArtistRadioControls {
-    let context: [String: Any]?
-    let seedSongs: [[String: Any]]
-
-    init(context: [String: Any], title: String, popular: [[String: Any]], fallback: [[String: Any]]) {
-        let normalized = artistRadioContext(context, title: title)
-        self.context = normalized
-        let rows = playableRows(popular)
-        let pool = rows.isEmpty ? playableRows(fallback) : rows
-        seedSongs = normalized == nil ? [] : Array(pool.prefix(10))
-    }
-
-    var canShuffleLibrary: Bool { context != nil }
-    var canStartRadio: Bool { context != nil && !seedSongs.isEmpty }
+/// Never scan a large collection to prepare the first ten artist songs.
+private func artistRadioSeeds(_ rows: [[String: Any]]) -> [[String: Any]] {
+    Array(rows.lazy.filter { isSongRow($0) && artistNonemptyText($0["id"]) != nil }.prefix(10))
 }
 
 struct ArtistRadioRequest {
-    let action: ArtistRadioAction
     let context: [String: Any]
     let selection: [String: Any]
     let failure: String
+    let waitingForStation: Bool
 }
 
 /// Builds the play request without reading the catalog or encoding on the main actor.
 func artistRadioRequest(_ action: ArtistRadioAction, context: [String: Any], title: String,
                         popular: [[String: Any]], fallback: [[String: Any]]) -> ArtistRadioRequest? {
-    let controls = ArtistRadioControls(context: context, title: title, popular: popular, fallback: fallback)
-    guard let normalized = controls.context else { return nil }
+    guard let normalized = artistRadioContext(context, title: title) else { return nil }
     let selection: [String: Any]
+    let waiting: Bool
     switch action {
     case .artistRadio:
-        guard !controls.seedSongs.isEmpty else { return nil }
-        selection = ["op": "artistRadio", "songs": controls.seedSongs]
+        let ranked = artistRadioSeeds(popular)
+        let songs = ranked.isEmpty ? artistRadioSeeds(fallback) : ranked
+        selection = ["op": "artistRadio", "songs": songs]
+        waiting = songs.isEmpty
     case .libraryShuffle:
         selection = ["op": "artistLibraryShuffle"]
+        waiting = false
     }
-    return ArtistRadioRequest(action: action, context: normalized, selection: selection,
-                              failure: action.failureMessage)
+    return ArtistRadioRequest(context: normalized, selection: selection, failure: action.failureMessage,
+                              waitingForStation: waiting)
 }

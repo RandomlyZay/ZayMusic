@@ -12,7 +12,9 @@ struct NativeQueueSheet: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var catalog = Catalog(page: "Queue")
 
-    private var layout: QueueLayout { QueueLayout(rows: catalog.rows) }
+    private var layout: QueueLayout {
+        QueueLayout(rows: catalog.rows, showsAutoplay: ArtistRadioAction(context: music.playContext) == nil)
+    }
 
     var body: some View {
         NavigationStack {
@@ -46,7 +48,7 @@ struct NativeQueueSheet: View {
         case .heading(.nextInQueue):
             QueueHeadingRow(title: "Next in queue", clear: clearNextInQueue)
         case .heading(.nextFrom):
-            QueueHeadingRow(title: nextFromTitle)
+            QueueHeadingRow(title: queueSourceTitle(music.playContext))
         case .song(let entry):
             if catalog.rows.indices.contains(entry.row) {
                 QueueSongRow(row: catalog.rows[entry.row], entry: entry)
@@ -58,11 +60,6 @@ struct NativeQueueSheet: View {
         case .empty:
             QueueEmptyRow()
         }
-    }
-
-    private var nextFromTitle: String {
-        let name = music.playContext["name"] as? String ?? ""
-        return name.isEmpty ? "Next up" : "From \(name)"
     }
 
     private func move(_ indices: IndexSet, _ destination: Int) {
@@ -202,11 +199,22 @@ private struct QueueAutoplayFooter: View {
 }
 
 private struct QueueEmptyRow: View {
+    @Environment(Music.self) private var music
+
     var body: some View {
-        Text("Nothing queued")
-            .foregroundStyle(.secondary)
-            .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+        let station = ArtistRadioAction(context: music.playContext) == .artistRadio
+        Group {
+            if station && music.loadingStation {
+                HStack { ProgressView(); Text("Loading radio…") }
+            } else if station && !music.radioError.isEmpty {
+                Text("Couldn’t load more radio songs.")
+            } else {
+                Text("Nothing queued")
+            }
+        }
+        .foregroundStyle(.secondary)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
     }
 }
 

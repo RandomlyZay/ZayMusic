@@ -163,6 +163,8 @@ private struct CollectionPlaybackButtons: View {
     private var shuffled: Bool { ["playlists", "liked"].contains(kind) }
     private var current: Bool { music.isPlayingFrom(context) }
     private var shouldPause: Bool { current && music.playing }
+    private var activeArtistSession: Bool { current && ArtistRadioAction(context: music.playContext) != nil }
+    private var canPlay: Bool { !songs.isEmpty || shouldPause || activeArtistSession }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -182,11 +184,11 @@ private struct CollectionPlaybackButtons: View {
                     .foregroundStyle(.black)
                     .frame(width: 56, height: 56)
                     .background(Theme.accent, in: Circle())
-                    .opacity(songs.isEmpty && !shouldPause ? 0.45 : 1)
+                    .opacity(canPlay ? 1 : 0.45)
             }
             .accessibilityLabel(shouldPause ? "Pause \(title)" : (!current && shuffled ? "Shuffle \(title)" : "Play \(title)"))
             .accessibilityIdentifier("collection-play")
-            .disabled(songs.isEmpty && !shouldPause)
+            .disabled(!canPlay)
         }
     }
 
@@ -194,7 +196,7 @@ private struct CollectionPlaybackButtons: View {
         if shouldPause {
             music.pause()
         } else if current, let id = music.currentSong["id"] as? String,
-                  songs.contains(where: { $0["id"] as? String == id }) {
+                  activeArtistSession || songs.contains(where: { $0["id"] as? String == id }) {
             music.resume()
         } else {
             music.playCollection(songs, context: context)

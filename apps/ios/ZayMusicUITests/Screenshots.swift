@@ -120,6 +120,27 @@ final class Screenshots: XCTestCase {
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: bar)
         waitForExpectations(timeout: 10)
     }
+    func testArtistRadioOffersAStationAndALibraryShuffle() {
+        let app = launchFixtures()
+        select("Search", title: "Search", app: app)
+        let field = app.searchFields["Songs, artists or a YouTube link"]
+        field.tap()
+        field.typeText("ZayMusic\n")
+        let artist = app.buttons["row-ytartist:UCfixture"]
+        XCTAssertTrue(artist.waitForExistence(timeout: 10))
+        artist.tap()
+        let menu = app.buttons["artist-radio"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        XCTAssertTrue(menu.isHittable)
+        menu.tap()
+        let station = app.buttons["artist-radio-start"]
+        let saved = app.buttons["artist-library-shuffle"]
+        XCTAssertTrue(station.waitForExistence(timeout: 5))
+        XCTAssertTrue(station.isEnabled)
+        XCTAssertTrue(saved.isEnabled)
+        capture("ArtistRadioMenu", app: app)
+    }
+
     func testArtistReleaseShelvesAndDiscographyNavigation() {
         let app = launchFixtures()
         select("Search", title: "Search", app: app)

@@ -219,6 +219,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     private func beginPlaybackIntent() -> UInt64 {
         playbackTask?.cancel()
         playbackTask = nil
+        if startingStationID != nil { startingStationID = nil }
         playbackIntent = core?.beginPlaybackRequest() ?? (playbackIntent &+ 1)
         return playbackIntent
     }
@@ -310,9 +311,11 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     /// off the main thread. The core checks the ticket again at the queue lock.
     private func startPlayback(context: [String: Any], tapped: TimeInterval? = nil,
                                failure: String = "Could not start playback.",
+                               waitingForStation: Bool = false,
                                selection: @escaping @Sendable () -> [String: Any]) {
         guard let core else { reportPlaybackFailure("Couldn’t open your music."); return }
         let intent = beginPlaybackIntent()
+        if waitingForStation { startingStationID = context["id"] as? String }
         wantsPlayback = true
         recovery.beginExplicitPlayback()
         playbackTask = Task { [weak self] in
@@ -326,19 +329,39 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
                 }.value
                 guard let self, !Task.isCancelled, self.core === core, self.playbackIntent == intent else { return }
                 self.playbackTask = nil
+                if waitingForStation { self.startingStationID = nil }
+                if snapshot["emptyLibrary"] as? Bool == true {
+                    self.continuePreviousQueue()
+                    let artist = context["name"] as? String ?? "this artist"
+                    self.toasts.show("No songs by \(artist) in your library yet.", style: .info)
+                    return
+                }
                 if let warning = snapshot["warning"] as? String, !warning.isEmpty {
                     self.toasts.show(warning, style: .info)
                 }
+                // The core has installed a new queue. A slow previous
+                // station must not occupy the new one's priming slot.
+                self.radioTask?.cancel()
+                self.radioTask = nil
+                if self.loadingStation { self.loadingStation = false }
                 self.applyModes(snapshot)
                 if !context.isEmpty { self.changes.send(.recentContexts) }
                 self.rebuild(start: self.wantsPlayback, tappedAt: tapped, snapshot: snapshot)
+                if ArtistRadioAction(context: self.playContext) == .artistRadio { self.requestRadio() }
             } catch {
                 guard let self, !Task.isCancelled, self.core === core, self.playbackIntent == intent else { return }
                 self.playbackTask = nil
-                self.wantsPlayback = self.playing
+                if waitingForStation { self.startingStationID = nil }
+                self.continuePreviousQueue()
                 self.reportPlaybackFailure(failure)
             }
         }
+    }
+
+    /// An unsuccessful selection can arrive while the old queue is waiting for its next song.
+    private func continuePreviousQueue() {
+        wantsPlayback = playing || resumeAfterRadio
+        if resumeAfterRadio { requestRadio() }
     }
 
     /// A search hit starts its own radio seed and leaves explicit requests intact.
@@ -379,12 +402,21 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         }
     }
 
+    private var canExtendQueue: Bool {
+        ArtistRadioAction.canExtend(playContext, autoplay: autoplay)
+    }
+
     func requestRadio() {
-        guard !fixture, wantsPlayback, radioTask == nil, let core else { return }
+        guard !fixture, wantsPlayback, canExtendQueue, radioTask == nil, let core else { return }
         let intent = playbackIntent
+        if ArtistRadioAction(context: playContext) == .artistRadio && player.items().count <= 1 {
+            loadingStation = true
+        }
         radioTask = Task {
             let extended = await Task.detached { (try? core.ensureRadio()) ?? false }.value
+            guard !Task.isCancelled else { return }
             self.radioTask = nil
+            if self.loadingStation { self.loadingStation = false }
             // A server switch or newer playback action during the request leaves this answering for the old state.
             guard self.core === core, self.playbackIntent == intent else {
                 // A newer track may have tried to prime radio while this
@@ -393,9 +425,13 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
                 return
             }
             // Surface the core's radio error (or clear it) without changing the queue.
-            self.applyModes(decodeJSON((try? core.queueCommand(command: playbackQueueView)) ?? "{}"))
+            let snapshot = decodeJSON((try? core.queueCommand(command: playbackQueueView)) ?? "{}")
+            self.applyModes(snapshot)
             guard self.wantsPlayback else { return }
-            if self.resumeAfterRadio && extended {
+            // A skip during the first station request supersedes its UI
+            // callback. The next request can already have the songs waiting.
+            let ready = (snapshot["upcoming"] as? [[String: Any]])?.isEmpty == false
+            if self.resumeAfterRadio && (extended || ready) {
                 self.resumeAfterRadio = false
                 let snapshot = self.command(["op": "next"])
                 if snapshot["continue"] as? Bool == true { self.rebuild(snapshot: snapshot) }
@@ -487,7 +523,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         guard let request = artistRadioRequest(action, context: context, title: title,
                                                popular: popular, fallback: fallback) else { return }
         startPlayback(context: request.context, tapped: ProcessInfo.processInfo.systemUptime,
-                      failure: request.failure) {
+                      failure: request.failure, waitingForStation: request.waitingForStation) {
             request.selection
         }
     }
@@ -599,7 +635,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             stopAfterFailure()
             // Radio may extend an exhausted queue, but only while the bounded
             // skip run has not already stopped recovery.
-            if wanted, autoplay, recovery.consecutiveSkips < PlaybackRecovery.maxConsecutiveSkips {
+            if wanted, canExtendQueue, recovery.consecutiveSkips < PlaybackRecovery.maxConsecutiveSkips {
                 wantsPlayback = true
                 resumeAfterRadio = true
                 requestRadio()
@@ -669,6 +705,15 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             handleUnavailablePlayback(songID: song["id"] as? String, fallback: nil)
         }
     }
+    private func reachedQueueEnd() {
+        playing = false
+        let libraryShuffle = ArtistRadioAction(context: playContext) == .libraryShuffle
+        if libraryShuffle && playbackTask == nil { wantsPlayback = false }
+        resumeAfterRadio = wantsPlayback && !libraryShuffle
+        updatePlaybackStatus()
+        requestRadio()
+    }
+
     func didFinish(_ item: AVPlayerItem?) {
         guard let item, managedItems.remove(ObjectIdentifier(item)) != nil else { return }
         if explicitStart?.item == ObjectIdentifier(item) { explicitStart = nil }
@@ -679,7 +724,8 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         recovery.noteSongCompleted()
         let advanced = command(["op": "next"])
         if advanced["continue"] as? Bool != true {
-            playing = false; resumeAfterRadio = wantsPlayback; updatePlaybackStatus(); requestRadio(); return
+            reachedQueueEnd()
+            return
         }
         // A dropped preload leaves AVFoundation without a next item; rebuild from the same snapshot.
         if player.currentItem == nil { rebuild(start: wantsPlayback, snapshot: advanced); return }
@@ -729,10 +775,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             rebuild(start: playing, snapshot: snapshot)
         } else {
             player.pause()
-            playing = false
-            resumeAfterRadio = wantsPlayback
-            updatePlaybackStatus()
-            requestRadio()
+            reachedQueueEnd()
         }
     }
     /// Past three seconds the core restarts the song instead of going back (it says `restart`).
