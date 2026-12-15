@@ -34,6 +34,7 @@ def _track(key, title, **extra):
 class FakeProvider:
     def __init__(self):
         self.info = _info()
+        self.matches = []
         self.watch = []
         self.error = None
         self.calls = Counter()
@@ -42,6 +43,8 @@ class FakeProvider:
     def __call__(self, method, *args, **kwargs):
         self.calls[method] += 1
         self.args.append((method, args, kwargs))
+        if method == "search":
+            return self.matches
         if method == "get_artist":
             return self.info
         if method == "get_watch_playlist":
@@ -181,18 +184,52 @@ def test_invalid_artist_browse_id_is_rejected_and_missing_keeps_autoplay(provide
     assert not provider.calls
 
 
-def test_artist_radio_public_lookup_failure_resets_connection(provider):
+def test_artist_radio_public_lookup_failure_resets_connection(provider, monkeypatch):
     provider.error = RuntimeError("provider down")
-    provider.watch = []
-    sentinel = object()
-    monkeypatch = pytest.MonkeyPatch()
-    try:
-        monkeypatch.setattr(discovery._catalog, "client", sentinel, raising=False)
-        artists.reset()
-        with pytest.raises(RuntimeError):
-            artists.artist_radio(ARTIST, main._ytmusic_candidate)
-        assert discovery._catalog.client is None
-        assert provider.calls == Counter({"get_artist": 1, "get_watch_playlist": 1})
-    finally:
-        monkeypatch.undo()
-        artists.reset()
+    monkeypatch.setattr(discovery._catalog, "client", object(), raising=False)
+    with pytest.raises(RuntimeError):
+        artists.artist_radio(ARTIST, main._ytmusic_candidate)
+    assert discovery._catalog.client is None
+    assert provider.calls == Counter({"get_artist": 1, "get_watch_playlist": 1})
+
+
+def test_local_station_uses_only_matching_artist_and_excludes_seed_before_limit(provider):
+    provider.matches = [
+        {"artist": "The Rivers Band", "browseId": "UC" + "b" * 22, "radioId": "RDwrong"},
+        {"artist": "THE RIVERS", "browseId": ARTIST, "radioId": RADIO},
+    ]
+    provider.watch = [
+        _track(SEED, "Seed"), _track("short", "Unplayable"),
+        _track("fresh000001", "One"), _track("fresh000002", "Two"),
+    ]
+    for name in (" The Rivers ", "the rivers"):
+        body = _client().get("/radio", params={
+            "stationArtist": name, "artist": "Featured act", "videoId": SEED, "limit": 1,
+        }).json()
+        assert [c["videoId"] for c in body["candidates"]] == ["fresh000001"]
+        assert body["sources"] == ["ytm-artist-radio"]
+    assert provider.calls == Counter({"search": 1, "get_watch_playlist": 2})
+    assert provider.args[0] == ("search", ("The Rivers",), {"filter": "artists", "limit": 5})
+    assert all(args[2]["playlistId"] == RADIO for args in provider.args[1:])
+
+
+@pytest.mark.parametrize("ambiguous", [True, False])
+def test_ambiguous_or_partial_name_uses_the_known_song_instead(provider, monkeypatch, ambiguous):
+    provider.matches = [
+        {"artist": "The Rivers Band", "browseId": ARTIST, "radioId": "RDwrong"},
+    ]
+    if ambiguous:
+        provider.matches += [
+            {"artist": "The Rivers", "browseId": "UC" + letter * 22, "radioId": "RD" + letter}
+            for letter in ("a", "b")
+        ]
+    calls = []
+
+    def song_radio(video_id, limit):
+        calls.append(video_id)
+        return [discovery.RadioTrack(videoId="fallback001", title="Real", artist="Artist")]
+
+    monkeypatch.setattr(discovery, "ytm_radio", song_radio)
+    body = _client().get("/radio", params={"stationArtist": "The Rivers", "videoId": SEED, "limit": 1}).json()
+    assert calls == [SEED] and body["sources"] == ["ytm-radio"]
+    assert provider.calls == Counter({"search": 1})

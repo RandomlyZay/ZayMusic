@@ -12,6 +12,7 @@ import logging
 import re
 import threading
 import time
+import unicodedata
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -61,7 +62,7 @@ class _Overview:
     # kind -> (shelf browseId, params) for shelves with more pages.
     shelves: dict[str, tuple[str, str]] = field(default_factory=dict)
     playlist: str | None = None
-    radioId: str | None = None
+    radio_id: str | None = None
 
 
 @dataclass
@@ -83,6 +84,7 @@ class _Expanded:
 
 _overviews = CatalogCache[_Overview](MAX_ENTRIES)
 _fulls = CatalogCache[_Expanded](MAX_ENTRIES)
+_stations = CatalogCache[str | None](MAX_ENTRIES)
 # Two warming artists can use four shelf workers. Leave a pair for a foreground
 # open, and never let a slow optional playlist displace an album or single.
 _shelf_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="artist-shelf")
@@ -151,15 +153,16 @@ def _station_rows(rows: Any) -> list[dict]:
             continue
         key = row.get("videoId")
         title = row.get("title")
-        if not isinstance(key, str) or not _RELEASE_ID.fullmatch(key):
+        if not isinstance(key, str) or len(key) != 11 or not _RELEASE_ID.fullmatch(key):
             continue
         if not isinstance(title, str) or not title.strip() or _CONTROL.search(title):
             continue
         item = dict(row)
         if not isinstance(item.get("thumbnails"), list) and isinstance(item.get("thumbnail"), list):
             item["thumbnails"] = item["thumbnail"]
-        if item.get("duration_seconds") is None and item.get("duration") is None and "length" in item:
-            item["duration_seconds"] = item["length"]
+        item["duration_seconds"] = item.get("duration_seconds") or item.get("duration") or item.get("length") or 0
+        if isinstance(item.get("album"), str):
+            item["album"] = {"name": item["album"]}
         out.append(item)
     return out
 
@@ -201,7 +204,7 @@ def _load_overview(browse_id: str, to_candidate: ToCandidate) -> _Overview:
         singles=_releases(_shelf(info, "singles").get("results"), name.strip()),
         hasMore=bool(shelves or playlist),
     )
-    return _Overview(page=page, shelves=shelves, playlist=playlist, radioId=radio)
+    return _Overview(page=page, shelves=shelves, playlist=playlist, radio_id=radio)
 
 
 def _overview(browse_id: str, to_candidate: ToCandidate) -> tuple[_Overview, bool]:
@@ -224,19 +227,45 @@ def overview(browse_id: str, to_candidate: ToCandidate) -> ArtistResponse:
     return found.page.model_copy(deep=True)
 
 
-def artist_radio(browse_id: str, to_candidate: ToCandidate, limit: int = STATION_LIMIT) -> list[Candidate]:
-    """One public watch-playlist fetch from the cached overview's radioId."""
-    if not valid_id(browse_id):
+def _station_key(name: str) -> str:
+    return unicodedata.normalize("NFC", name.strip().casefold())
+
+
+def _station_for_name(name: str) -> str | None:
+    """Navidrome IDs are local. Only trust a unique, exact artist match."""
+    key = _station_key(name)
+
+    def find() -> str | None:
+        results = _lookup("search", name, filter="artists", limit=5)
+        matches = {}
+        for row in results if isinstance(results, list) else []:
+            if (isinstance(row, dict) and valid_id(row.get("browseId"))
+                    and isinstance(row.get("artist"), str) and _station_key(row["artist"]) == key):
+                matches[row["browseId"]] = row.get("radioId")
+        if len(matches) != 1:
+            return None
+        radio = next(iter(matches.values()))
+        return radio if isinstance(radio, str) and _RELEASE_ID.fullmatch(radio) else None
+
+    return _stations.get(key, find, lambda found: OVERVIEW_TTL if found else 0)[0]
+
+
+def artist_radio(browse_id: str, to_candidate: ToCandidate, *, name: str = "") -> list[Candidate]:
+    """Keep the station identity warm, but ask for a fresh mix on every refill."""
+    if valid_id(browse_id):
+        overview, _ = _overview(browse_id, to_candidate)
+        radio = overview.radio_id
+    elif not browse_id and name.strip() and len(name) <= 256 and not _CONTROL.search(name):
+        radio = _station_for_name(name.strip())
+    else:
         return []
-    found, _ = _overview(browse_id, to_candidate)
-    if not found.radioId:
+    if not radio:
         return []
-    data = _lookup("get_watch_playlist", playlistId=found.radioId, limit=STATION_LIMIT)
+    data = _lookup("get_watch_playlist", playlistId=radio, limit=STATION_LIMIT)
     if not isinstance(data, dict):
         return []
     tracks = _tracks(_station_rows(data.get("tracks")), to_candidate)
-    return [track for track in tracks
-            if not _CONTROL.search(track.channel)][:max(0, min(limit, POPULAR_LIMIT))]
+    return [track for track in tracks if not _CONTROL.search(track.channel)]
 
 
 def prefetch(browse_id: str, to_candidate: ToCandidate) -> None:
@@ -366,3 +395,4 @@ def reset() -> None:
     """Forget cached pages (tests)."""
     _overviews.clear()
     _fulls.clear()
+    _stations.clear()

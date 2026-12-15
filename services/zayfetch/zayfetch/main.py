@@ -1237,8 +1237,9 @@ def suggest(q: str = Query(..., min_length=1)) -> SuggestResponse:
 
 @app.get("/radio", response_model=RadioResponse, dependencies=[Depends(require_token)])
 def radio(videoId: str = Query(default=""), songId: str = "", artist: str = Query(default=""),
-          title: str = Query(default=""), durationSec: float = 0, artistBrowseId: str = "",
-          limit: int = Query(20, ge=1, le=50), excludeLibrary: bool = False) -> RadioResponse:
+          title: str = Query(default=""), durationSec: float = 0,
+          limit: int = Query(20, ge=1, le=50), excludeLibrary: bool = False,
+          artistBrowseId: str = "", stationArtist: str = "") -> RadioResponse:
     """Autoplay graph: an explicit artist station when requested, otherwise
     YTM watch-playlist radio first (their similarity graph), Last.fm
     crowd-similar resolved to playable uploads second, artist top-tracks
@@ -1266,9 +1267,9 @@ def radio(videoId: str = Query(default=""), songId: str = "", artist: str = Quer
 
     # An explicit artist station returns its usable tracks right away; any
     # miss falls through to the normal seed-based autoplay graph below.
-    if artistBrowseId:
+    if artistBrowseId or stationArtist:
         try:
-            station = artists.artist_radio(artistBrowseId, _ytmusic_candidate, limit=want)
+            station = artists.artist_radio(artistBrowseId, _ytmusic_candidate, name=stationArtist)
         except Exception as exc:  # noqa: BLE001
             log.info("artist radio unavailable: %s", type(exc).__name__)
             station = []
@@ -2375,7 +2376,7 @@ def _album_tracks(album: AlbumResult, info: dict) -> list[Candidate]:
 
 
 def _ytmusic_candidate(r: dict, *, video: bool = False) -> Candidate:
-    dur = r.get("duration_seconds") or r.get("duration") or r.get("length") or 0
+    dur = r.get("duration_seconds") or r.get("duration") or 0
     if isinstance(dur, str):
         try:
             parts = [int(x) for x in dur.split(":")]
@@ -2392,21 +2393,17 @@ def _ytmusic_candidate(r: dict, *, video: bool = False) -> Candidate:
         and re.fullmatch(r"UC[A-Za-z0-9_-]{22}", artist["id"])
     )) if isinstance(credits, list) else []
     views = parse_views(r.get("views"))
-    alb = r.get("album")
-    album = alb.get("name") if isinstance(alb, dict) else (alb if isinstance(alb, str) else None)
-    thumbs = catalog_thumbnails(r)
-    if not thumbs and isinstance(r.get("thumbnail"), list):
-        thumbs = catalog_thumbnails({"thumbnails": r["thumbnail"]})
+    alb = r.get("album") or {}
     return Candidate(
         videoId=r["videoId"],
         source="youtube" if video else "ytmusic",
         title=r.get("title") or "",
         channel=channel or "",
         artistBrowseIds=browse_ids,
-        album=album or None,
+        album=alb.get("name") or None,
         durationSec=float(dur or 0),
         views=views,
-        thumbnails=thumbs,
+        thumbnails=catalog_thumbnails(r),
         badges=[] if video else ["has-metadata"],
         explicit=r.get("isExplicit") if isinstance(r.get("isExplicit"), bool) else None,
     )
