@@ -6,13 +6,14 @@ simulator evidence from checks that need the owner's iPhone or mypc hardware.
 
 ## iPhone
 
-The IPA is built on Linux: `python3 scripts/native-ios-linux.py ipa` writes
-`build/ZayMusic-unsigned.ipa`. Builds are published as
-https://devbox.tailfc5dc.ts.net:8445/native-downloads/ZayMusic-COMMIT.ipa
+With Tailscale connected, update ZayMusic from its source in LiveContainer.
+For a first install, add `https://fedora-server.tailfc5dc.ts.net:8445/source.json`
+as a source in LiveContainer, then install and launch ZayMusic.
 
-Enable Tailscale, open the [installer](https://devbox.tailfc5dc.ts.net:8445/native-downloads/install),
-and tap **Install in LiveContainer**. Select ZayMusic and launch it inside LiveContainer. No Apple developer account,
-extensions, Live Activities or CarPlay are required.
+On Linux, `python3 scripts/native-ios-linux.py ipa` writes
+`build/ZayMusic-unsigned.ipa`. After publishing, verify that the source lists
+the expected build number and that the published IPA matches the tested
+archive in size and SHA-256.
 
 The app icon is drawn in `apps/ios/AppIcon.svg`. Asset catalogs can't be compiled on
 Linux, so `python3 scripts/native-ios-icon.py` renders it into the loose PNGs in
