@@ -1,18 +1,42 @@
 //! Shared autoplay coordination. Network work never holds the queue mutex.
 mod artist;
+mod song;
 use crate::{
     catalog, err,
     model::{self, Song},
     queue::{ArtistPlayback, Queue, Repeat},
     NativeCore, Result,
 };
-use artist::Station;
 use rand::{seq::SliceRandom, RngExt};
 use serde_json::{json, Value};
+pub(crate) use song::song_selection;
 use std::{
     sync::atomic::Ordering,
     time::{Duration, Instant},
 };
+
+#[derive(Clone)]
+enum Station {
+    BrowseId(String),
+    LibraryArtist(String),
+    Song { after: Option<String> },
+}
+
+impl Station {
+    fn add_to(&self, query: &mut Value) {
+        match self {
+            Self::BrowseId(id) => query["artistBrowseId"] = json!(id),
+            Self::LibraryArtist(name) => query["stationArtist"] = json!(name),
+            Self::Song { after } => {
+                query["songRadio"] = json!(true);
+                if let Some(id) = after {
+                    query["afterVideoId"] = json!(id);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct RadioState {
     pub running: bool,
@@ -27,7 +51,7 @@ fn can_extend(q: &Queue, autoplay: bool) -> bool {
     let enabled = match &q.artist_playback {
         Some(ArtistPlayback::Radio { .. }) => true,
         Some(ArtistPlayback::LibraryShuffle) => false,
-        None => autoplay,
+        None => q.song_station().is_some() || autoplay,
     };
     enabled && q.repeat == Repeat::Off && q.sprinkled.is_none() && q.current().is_some()
 }
@@ -69,17 +93,25 @@ impl NativeCore {
             }
             let (seed, station) = match &q.artist_playback {
                 Some(ArtistPlayback::Radio { seeds }) => (
-                    seeds.first(),
-                    Some(Station::from_context(
+                    seeds.first().cloned(),
+                    Some(Station::from_artist(
                         q.context
                             .as_ref()
                             .ok_or_else(|| err("Missing artist station"))?,
                     )?),
                 ),
-                _ => (q.current(), None),
+                _ => match q.song_station() {
+                    Some(context) => (
+                        Some(song::seed(context)?),
+                        Some(Station::Song {
+                            after: context["afterVideoId"].as_str().map(str::to_owned),
+                        }),
+                    ),
+                    None => (q.current().cloned(), None),
+                },
             };
             (
-                seed.cloned(),
+                seed,
                 station,
                 self.generation.load(Ordering::SeqCst),
                 self.radio_epoch.load(Ordering::SeqCst),
@@ -127,13 +159,18 @@ impl NativeCore {
         self.radio_done.notify_all();
         drop(state);
         let outcome = (|| -> Result<bool> {
-            let mut target = station.as_ref();
+            let mut target = station.clone();
+            let mut skipped_page = false;
             loop {
                 let batch = self.fetch_radio(
                     seed.as_ref(),
-                    if station.is_some() { 30 } else { 15 },
+                    match station {
+                        Some(Station::Song { .. }) => 50,
+                        Some(_) => 30,
+                        None => 15,
+                    },
                     false,
-                    target,
+                    target.as_ref(),
                 )?;
                 let mut q = self.queue.lock().map_err(|_| err("Queue unavailable"))?;
                 if self.generation.load(Ordering::SeqCst) != generation
@@ -147,9 +184,34 @@ impl NativeCore {
                     .iter()
                     .chain(&q.secondary_queue)
                     .chain(&q.active_song);
-                let mut fresh = model::fresh_radio(existing, batch.songs);
+                let last = batch
+                    .songs
+                    .last()
+                    .and_then(|s| s.id.strip_prefix("yt:"))
+                    .map(str::to_owned);
+                let mut fresh = if matches!(station, Some(Station::Song { .. })) {
+                    // Keep distinct YTM titles such as "+" and "÷" intact.
+                    // The fuzzy matching used for mixed providers strips punctuation.
+                    model::unique_radio(existing, batch.songs, |s| s.trim().to_lowercase())
+                } else {
+                    model::fresh_radio(existing, batch.songs)
+                };
+                if let Some(Station::Song { after }) = &mut target {
+                    // The provider may repeat earlier tracks across pages.
+                    // Follow its last row even if we already played that row.
+                    if fresh.is_empty() && !skipped_page && last.is_some() && *after != last {
+                        *after = last;
+                        skipped_page = true;
+                        continue;
+                    }
+                    if !fresh.is_empty() {
+                        if let Some(context) = &mut q.context {
+                            context["afterVideoId"] = json!(last);
+                        }
+                    }
+                }
                 if fresh.is_empty()
-                    && batch.from_station
+                    && batch.from_artist
                     && seed.is_some()
                     && target.take().is_some()
                 {
@@ -318,7 +380,7 @@ impl NativeCore {
 }
 struct RadioBatch {
     songs: Vec<Song>,
-    from_station: bool,
+    from_artist: bool,
 }
 
 impl NativeCore {
@@ -353,11 +415,23 @@ impl NativeCore {
             p.to_string(),
         )?)
         .map_err(|_| err("Invalid recommendations"))?;
-        let from_station = body["sources"]
+        let song_radio = matches!(station, Some(Station::Song { .. }));
+        // An older server may ignore songRadio and return its normal mix
+        // including third-party suggestions. Never pass those off as YTM.
+        if song_radio && body["sources"] != json!(["ytm-song-radio"]) {
+            return Err(err("Song radio unavailable"));
+        }
+        let from_artist = body["sources"]
             .as_array()
             .is_some_and(|sources| sources.iter().any(|s| s == "ytm-artist-radio"));
         let songs = catalog::list(&body["candidates"])
             .iter()
+            .filter(|row| {
+                !song_radio
+                    || (row["videoId"].as_str().is_some_and(song::video_id)
+                        && row["title"].as_str().is_some_and(|s| !s.trim().is_empty())
+                        && row["isAvailable"] != false)
+            })
             .map(|candidate| {
                 let mut song: Song = serde_json::from_value(catalog::preview(candidate))
                     .map_err(|_| err("Invalid recommended song"))?;
@@ -365,10 +439,7 @@ impl NativeCore {
                 Ok(song)
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(RadioBatch {
-            songs,
-            from_station,
-        })
+        Ok(RadioBatch { songs, from_artist })
     }
 }
 

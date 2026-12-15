@@ -69,7 +69,10 @@ fn starts_immediately_with_exact_seed_and_preserves_user_autoplay() {
     core.set_autoplay(true).unwrap();
 
     let started = start(&core, &seed());
-    assert!(server.routes().is_empty(), "starting must not use the network");
+    assert!(
+        server.routes().is_empty(),
+        "starting must not use the network"
+    );
     assert_eq!(started["current"]["id"], REMOTE);
     assert_eq!(started["current"]["title"], "The Song");
     assert_eq!(started["current"]["artist"], "One");
@@ -135,6 +138,31 @@ fn fills_in_provider_order_without_seed_duplicates_or_extra_tracks() {
 }
 
 #[test]
+fn distinct_titles_are_not_collapsed_by_fuzzy_autoplay_matching() {
+    let server = Server::new(|_| {
+        Some(fetch(json!({
+            "sources":["ytm-song-radio"],
+            "candidates":[
+                {"videoId":"00000000001","title":"+","channel":"Group"},
+                {"videoId":"00000000003","title":"+","channel":"Group"},
+                {"videoId":"00000000002","title":"÷","channel":"Group"},
+                {"videoId":"00000000004","title":"Unavailable","channel":"Group","isAvailable":false},
+                {"videoId":"invalid","title":"Invalid","channel":"Group"}
+            ]
+        })))
+    });
+    let root = Root::new("station-titles");
+    let core = root.core(&server.url);
+    start(&core, &seed());
+    assert!(core.ensure_radio().unwrap());
+    assert_eq!(ids(&rows(&core)), ["yt:00000000001", "yt:00000000002"]);
+    assert_eq!(
+        command(&core, "snapshot")["context"]["afterVideoId"],
+        "00000000002"
+    );
+}
+
+#[test]
 fn refills_with_the_original_seed_after_next_restore_and_for_saved_songs() {
     let counter = AtomicUsize::new(0);
     let server = Server::new(move |_| {
@@ -162,20 +190,19 @@ fn refills_with_the_original_seed_after_next_restore_and_for_saved_songs() {
 
     let calls = server.take();
     assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].param("afterVideoId"), None);
+    assert_eq!(calls[1].param("afterVideoId"), Some("fresh000000"));
+    assert_eq!(calls[2].param("afterVideoId"), Some("fresh000001"));
     for call in calls {
         assert_eq!(call.route(), "GET /api/fetch/radio");
         assert_eq!(call.param("songRadio"), Some("true"));
+        assert_eq!(call.param("limit"), Some("50"));
         assert_eq!(call.param("videoId"), Some("abcdefghijk"));
         assert_eq!(call.param("songId"), None);
     }
     assert_eq!(
         ids(&command(&restored, "snapshot")["state"]["queue"]),
-        [
-            REMOTE,
-            "yt:fresh000000",
-            "yt:fresh000001",
-            "yt:fresh000002"
-        ]
+        [REMOTE, "yt:fresh000000", "yt:fresh000001", "yt:fresh000002"]
     );
 
     let saved_server = Server::new(|_| {
@@ -202,6 +229,79 @@ fn refills_with_the_original_seed_after_next_restore_and_for_saved_songs() {
 }
 
 #[test]
+fn skips_one_repeated_page_instead_of_restarting_or_adding_local_picks() {
+    let server = Server::new(|call| {
+        let page = match call.param("afterVideoId") {
+            None => vec![1, 2],
+            Some("00000000002") => vec![1],
+            Some("00000000001") => vec![2, 4, 3],
+            _ => vec![],
+        };
+        let candidates = page
+            .into_iter()
+            .map(|i| {
+                json!({
+                    "videoId":format!("{i:011}"), "title":format!("Song {i}"), "channel":"Act"
+                })
+            })
+            .collect::<Vec<_>>();
+        Some(fetch(
+            json!({"sources":["ytm-song-radio"],"candidates":candidates}),
+        ))
+    });
+    let root = Root::new("station-repeats");
+    let core = root.core(&server.url);
+    start(&core, &seed());
+    assert!(core.ensure_radio().unwrap());
+    assert!(core.ensure_radio().unwrap());
+    assert_eq!(
+        ids(&rows(&core)),
+        [
+            "yt:00000000001",
+            "yt:00000000002",
+            "yt:00000000004",
+            "yt:00000000003"
+        ]
+    );
+    assert_eq!(server.take().len(), 3);
+    let restarted = start(&core, &seed());
+    assert!(restarted["context"]["afterVideoId"].is_null());
+    assert!(core.ensure_radio().unwrap());
+    assert_eq!(server.take()[0].param("afterVideoId"), None);
+}
+
+#[test]
+fn starting_from_now_playing_retains_position_and_rejects_the_old_player_clock() {
+    let root = Root::new("song-station-position");
+    let core = root.core("http://127.0.0.1:9");
+    let mut current = seed();
+    current["viaRadio"] = json!(true);
+    let old = parse(
+        &core
+            .play_rows(json!([current, {"id":"old"}]).to_string(), 0, "{}".into())
+            .unwrap(),
+    );
+    let epoch = old["playbackEpoch"].as_u64().unwrap();
+    core.save_playback_position(epoch, REMOTE.into(), 42.25)
+        .unwrap();
+    let station = start(&core, &current);
+    assert_eq!(station["resumePosition"], 42.25);
+    assert_ne!(station["playbackEpoch"], epoch);
+    assert_eq!(station["current"]["viaRadio"], false);
+    core.save_playback_position(epoch, REMOTE.into(), 99.)
+        .unwrap();
+    drop(core);
+    let core = root.core("http://127.0.0.1:9");
+    let restored = command(&core, "snapshot");
+    assert_eq!(restored["resumePosition"], 42.25);
+    assert_eq!(ids(&restored["state"]["queue"]), [REMOTE]);
+    assert_eq!(
+        start(&core, &json!({"id":"another","title":"New","artist":"Two"}))["resumePosition"],
+        0.
+    );
+}
+
+#[test]
 fn autoplay_setting_never_disables_or_strips_song_station() {
     let counter = AtomicUsize::new(0);
     let server = Server::new(move |_| {
@@ -222,10 +322,7 @@ fn autoplay_setting_never_disables_or_strips_song_station() {
     core.set_autoplay(false).unwrap();
     let snapshot = command(&core, "snapshot");
     assert_eq!(snapshot["context"]["kind"], "songRadio");
-    assert_eq!(
-        ids(&snapshot["state"]["queue"]),
-        [REMOTE, "yt:fresh000000"]
-    );
+    assert_eq!(ids(&snapshot["state"]["queue"]), [REMOTE, "yt:fresh000000"]);
     assert_eq!(ids(&rows(&core)), ["yt:fresh000000"]);
     assert_eq!(command(&core, "next")["current"]["id"], "yt:fresh000000");
     assert!(core.ensure_radio().unwrap());
@@ -248,6 +345,13 @@ fn non_ytm_sources_and_empty_results_cannot_populate_song_station() {
             json!({
                 "sources":["ytm-radio"],
                 "candidates":[{"videoId":"00000000001","title":"Wrong","channel":"Other"}]
+            }),
+        ),
+        (
+            "mixed-sources",
+            json!({
+                "sources":["ytm-song-radio","lastfm"],
+                "candidates":[{"videoId":"00000000001","title":"Mixed","channel":"Other"}]
             }),
         ),
         (
@@ -283,6 +387,9 @@ fn invalid_song_station_requests_preserve_current_queue() {
     let before = command(&core, "snapshot");
     let seed = seed();
     let requests = [
+        json!({"op":"songRadio","context":{"kind":"songRadio","id":"other"},"songs":[seed]}),
+        json!({"op":"songRadio","context":{"kind":"songRadio","id":"yt:bad"},"songs":[{"id":"yt:bad"}]}),
+        json!({"op":"songRadio","context":{"kind":"songRadio","id":"album"},"songs":[{"id":"album","browseKind":"albums"}]}),
         json!({
             "op":"songRadio",
             "context":{"kind":"songRadio","id":REMOTE,"name":"The Song","artist":"One"},

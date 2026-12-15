@@ -77,6 +77,14 @@ pub fn fresh_radio<'a>(
     existing: impl IntoIterator<Item = &'a Song>,
     recommendations: Vec<Song>,
 ) -> Vec<Song> {
+    unique_radio(existing, recommendations, normalize)
+}
+
+pub(crate) fn unique_radio<'a>(
+    existing: impl IntoIterator<Item = &'a Song>,
+    recommendations: Vec<Song>,
+    normalize: fn(&str) -> String,
+) -> Vec<Song> {
     let existing = existing.into_iter();
     let capacity = existing.size_hint().0 + recommendations.len();
     let mut ids = std::collections::HashSet::with_capacity(capacity);

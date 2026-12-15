@@ -1,17 +1,13 @@
 //! Explicit artist sessions belong to the queue, never the global Autoplay
 //! preference or the artist's Home shortcut.
+use super::Station;
 use crate::{err, model::Song, queue::ArtistPlayback, search, NativeCore, Result};
 use rand::{seq::SliceRandom, RngExt};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::HashSet;
 
-pub(super) enum Station {
-    BrowseId(String),
-    LibraryArtist(String),
-}
-
 impl Station {
-    pub(super) fn from_context(context: &Value) -> Result<Self> {
+    pub(super) fn from_artist(context: &Value) -> Result<Self> {
         if let Some(browse_id) = context["id"]
             .as_str()
             .and_then(|id| id.strip_prefix("ytartist:"))
@@ -24,13 +20,6 @@ impl Station {
             .filter(|name| !name.trim().is_empty())
             .map(|name| Self::LibraryArtist(name.to_owned()))
             .ok_or_else(|| err("Missing artist station"))
-    }
-
-    pub(super) fn add_to(&self, query: &mut Value) {
-        match self {
-            Self::BrowseId(id) => query["artistBrowseId"] = json!(id),
-            Self::LibraryArtist(name) => query["stationArtist"] = json!(name),
-        }
     }
 }
 
@@ -90,7 +79,7 @@ impl NativeCore {
         } else {
             // The portrait and controls are usable before Popular arrives.
             // Keep the old queue until the station actually has music.
-            let station = Station::from_context(context)?;
+            let station = Station::from_artist(context)?;
             let batch = self.fetch_radio(None, 30, false, Some(&station))?;
             let songs = crate::model::fresh_radio(&[], batch.songs);
             if songs.is_empty() {

@@ -208,7 +208,9 @@ impl NativeCore {
         // this song and the modes until it asks to prime upcoming items.
         let library_shuffle = v["op"] == "artistLibraryShuffle";
         let artist_start = library_shuffle || v["op"] == "artistRadio";
-        let tap = v["op"] == "tap" || artist_start;
+        let song_radio = v["op"] == "songRadio";
+        let explicit = artist_start || song_radio;
+        let tap = v["op"] == "tap" || explicit;
         let op = if tap {
             "set"
         } else {
@@ -227,7 +229,13 @@ impl NativeCore {
             })
             .unwrap_or(selected);
         let mut artist_playback = None;
+        let mut song_station = None;
         let songs = match op {
+            "set" if song_radio => {
+                let (song, context) = radio::song_selection(&v["context"], rows)?;
+                song_station = Some(context);
+                vec![song]
+            }
             "set" if artist_start => {
                 let Some(selection) =
                     self.artist_selection(&v["context"], rows, library_shuffle)?
@@ -267,8 +275,12 @@ impl NativeCore {
         }
         match op {
             "set" => {
-                let context = queue::play_context(v["context"].clone())?;
-                if artist_start {
+                let context = if song_radio {
+                    song_station
+                } else {
+                    queue::play_context(v["context"].clone())?
+                };
+                if explicit {
                     q.shuffle = library_shuffle;
                     q.repeat = queue::Repeat::Off;
                 } else if v["shuffleMode"] == "off"
@@ -281,11 +293,11 @@ impl NativeCore {
                 {
                     q.shuffle = false;
                 }
-                if let Some(context) = &context {
+                if let Some(context) = context.as_ref().filter(|_| !song_radio) {
                     self.record_context(context.to_string())?;
                 }
                 // Search replaces the previous listening context, never explicit requests.
-                let queued = if !artist_start && v["fromSearch"] == true {
+                let queued = if !explicit && v["fromSearch"] == true {
                     q.repeat = queue::Repeat::Off;
                     std::mem::take(&mut q.secondary_queue)
                 } else {
@@ -423,12 +435,18 @@ impl NativeCore {
         }
         if op != "snapshot" {
             self.queue_revision.fetch_add(1, Ordering::SeqCst);
-            let reset = (["set", "next", "previous", "jump", "jumpSecondary", "weave"]
+            let changed_song = previous_id.as_deref() != q.current().map(|s| s.id.as_str());
+            let new_epoch = (["set", "next", "previous", "jump", "jumpSecondary", "weave"]
                 .contains(&op)
                 && !restart)
-                || previous_id != q.current().map(|s| s.id.clone());
-            if reset {
+                || changed_song;
+            if new_epoch {
                 self.playback_epoch.fetch_add(1, Ordering::SeqCst);
+            }
+            // Older clocks are stale even when turning the current song into
+            // a station. Keep the saved position of that one recording.
+            let reset = new_epoch && (!song_radio || changed_song);
+            if reset {
                 *self
                     .resume_position
                     .lock()

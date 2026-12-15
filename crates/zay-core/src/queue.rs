@@ -591,6 +591,11 @@ pub(crate) fn position(value: &Value) -> Result<usize> {
 }
 
 pub(crate) fn play_context(mut value: Value) -> Result<Option<Value>> {
+    // Only an explicit song-radio request creates a station. A normal play
+    // action can pass back the source shown in the player.
+    if value["kind"] == "songRadio" {
+        return Ok(None);
+    }
     // Opening the artist from the player can feed the displayed context back
     // into a normal Play action. Only the two explicit starts select a mode.
     if let Some(object) = value.as_object_mut() {
