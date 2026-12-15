@@ -25,6 +25,7 @@ impossible. Evidence levels used below:
 | Recent play contexts, up to eight shortcuts | SQLite recency/dedup/bounds; core test | Code audit (shortcut grid with Play) | Code audit (capped at eight) |
 | Saved albums, followed artists, library filters/sort/text | Shared keys, filters, sort; core test | Linux driver (save/follow); filters by code audit | Simulator (Follow/Unfollow); filters by code audit |
 | Artists, albums, genres, recent and all songs pages | Shared browse pages; core test | Sidebar pages, smoke screenshots | Library links, code audit |
+| YouTube Music artist, Popular, albums and singles | Browse-ID lookup, complete shelves, saved pages, synced library index and release order tests | Paused | Swift bridge opens the last release on both shelves. Logic tests cover staged updates, metadata and filtering. Layout and navigation require a device. |
 | Album disc/track order, metadata fallback | Core test | Live album via shared catalog | Shared catalog; simulator album screen |
 | Liked Songs, like/unlike song/album/artist | Core test (metadata survives queue/history) | Linux driver (unlike, save, follow) | Simulator (Liked Songs) and current-song like unit test |
 | Playlist browse/play/create/rename/delete/add/remove/reorder | Seven core tests; live dev CRUD | Linux driver (full CRUD and reorder) | Simulator (full CRUD, restoration) |

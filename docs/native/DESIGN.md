@@ -73,12 +73,19 @@ clients use the same palette.
 
 - Home, Search and Library have independent navigation stacks. Home has recent music,
   quick shuffles and a short set of recommendations. Settings lives on Home.
-- Search shows library matches immediately, then uses YouTube Music’s mixed
-  order for songs, albums and artists. A matching saved recording takes the
+- Search reads library matches and any saved results immediately, then uses
+  YouTube Music’s live order for songs, albums and artists. A matching saved recording takes the
   online result’s position. The top result gets larger artwork and a prominent
   title. Tapping a song starts one recording, keeps the explicit queue and
   lets Autoplay supply related music afterwards. Playback retries silently
   before skipping.
+- An artist opens with its portrait and any saved tracks. The first five
+  popular songs stay visible as the page loads. See more expands the song list.
+  Albums and Singles & EPs each show up to eight covers. See all opens the
+  searchable release list, which continues filling in while it is open.
+  Opening the page leaves Follow unchanged. Play uses the ranked songs for a
+  YouTube Music artist and the complete library track list for a saved local artist.
+  A failed release lookup leaves the loaded shelves usable and offers Retry.
 - The + button opens labels. Each tap saves immediately, including offline.
   The checkmark and count update while the transfer runs in the background.
   Bulk edits only add labels. A heart is independent and requires a home for the song.

@@ -10,8 +10,8 @@ The IPA is built on Linux: `python3 scripts/native-ios-linux.py ipa` writes
 `build/ZayMusic-unsigned.ipa`. Builds are published as
 https://devbox.tailfc5dc.ts.net:8445/native-downloads/ZayMusic-COMMIT.ipa
 
-Enable Tailscale, open the link, then share/import the `.ipa` into LiveContainer.
-Select ZayMusic and launch it inside LiveContainer. No Apple developer account,
+Enable Tailscale, open the [installer](https://devbox.tailfc5dc.ts.net:8445/native-downloads/install),
+and tap **Install in LiveContainer**. Select ZayMusic and launch it inside LiveContainer. No Apple developer account,
 extensions, Live Activities or CarPlay are required.
 
 The app icon is drawn in `apps/ios/AppIcon.svg`. Asset catalogs can't be compiled on
@@ -92,6 +92,19 @@ belong in native settings or test command lines.
     Check the first audible note, seek, skip rapidly and confirm the last selection
     plays with the correct queue. The playback log measures the transition to
     `.playing`. Audio routing and hardware can add time before sound is audible.
+13. Open a YouTube Music artist with many releases, such as Björk. Tap Follow
+    while the page is still loading. Check that the button stays in sync with
+    Your Library. Expand Popular, play a row, then use See all on both release
+    shelves. Search by year, open an older release and go back twice. Check
+    that the list keeps its search and the artist page keeps its scroll position.
+    Try large text, interrupt a first visit and retry, then reopen a previously
+    loaded page in airplane mode. Check that saved covers and releases remain
+    visible. Only tracks downloaded to the phone are guaranteed to play offline.
+14. On a large label, sort by title and quickly change the search text. Play
+    a visible match, then immediately tap a different track. Check the last
+    tap wins, Next uses the visible order and Edit order uses the original
+    label order. Skip several tracks, relaunch and verify the last track is
+    restored paused with its upcoming queue intact.
 
 ## Local validation
 
