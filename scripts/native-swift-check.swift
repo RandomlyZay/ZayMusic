@@ -111,10 +111,30 @@ struct NativeSwiftCheck {
         precondition(rows.compactMap { $0["id"] as? String } == ["ytartist:UCfixture", "MPREfixture", "yt:fixtureNew1"])
         let entries = CatalogRow.entries(rows, kind: "songs")
         precondition(entries.map(\.id.kind) == ["artists", "newAlbums", "songs"])
-        let page = decodeJSON(try core.artistPage(id: entries[0].id.item))
+        let id = entries[0].id.item
+        let cached = decodeJSON(try core.cachedCollection(kind: "artistPage", id: id))
+        precondition(cached["preview"] as? Bool == true)
+        let page = decodeJSON(try core.artistPage(id: id))
         let tracks = page["topSongs"] as! [[String: Any]]
         precondition(tracks.first?["id"] as? String == "yt:fixtureNew1", "An artist can be opened before following")
-        let edit = encodeJSON(["op": "labelAdd", "id": "fixture-playlist", "songs": tracks])
+        precondition(tracks.count == 5 && page["hasMore"] as? Bool == true)
+        let full = decodeJSON(try core.artistDiscography(id: id))
+        let loaded = ArtistPageStage.expanded.collection(full) { fatalError("Unexpected library read") }
+        let extra = loaded["extra"] as! [String: Any]
+        precondition(extra["artistReleasesPending"] as? Bool == false)
+        precondition((extra["artistSongs"] as! [[String: Any]]).count == 9)
+        for (shelf, count, last, tracks) in [("artistAlbums", 12, "MPREalbum12", 3), ("artistSingles", 15, "MPREsingle15", 1)] {
+            let releases = CatalogRow.entries(extra[shelf] as! [[String: Any]], kind: "albums")
+            precondition(releases.count == count && releases.allSatisfy { $0.id.kind == "newAlbums" })
+            let release = releases.last!
+            precondition(release.id.item == last)
+            let opened = decodeJSON(try core.openCollection(kind: release.id.kind, id: release.id.item))
+            precondition(opened["title"] as? String == rowTitle(release.value))
+            precondition((opened["rows"] as! [[String: Any]]).count == tracks)
+        }
+        let reopened = decodeJSON(try core.cachedCollection(kind: "artistPage", id: id))
+        precondition((reopened["singles"] as! [[String: Any]]).count == 15, "The complete page is available offline")
+        let edit = encodeJSON(["op": "labelAdd", "id": "fixture-playlist", "songs": [tracks[0]]])
         let saved = decodeJSON(try core.playlistCommand(command: edit))
         precondition(saved["queued"] as? Int == 1 && saved["added"] as? Int == 0,
                      "Labeling a discovery song still queues a background save")

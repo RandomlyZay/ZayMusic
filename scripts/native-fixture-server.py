@@ -130,6 +130,23 @@ def discovery_album(art):
             'thumbnails': [{'url': art, 'width': 300, 'height': 300}], 'score': 1.0, 'pinned': False}
 
 
+def discovery_artist(art, full):
+    def release(kind, number):
+        key = f'MPRE{kind}{number}'
+        return dict(discovery_album(art + key), browseId=key, title=f'Fixture {kind} {number}', year=2026 - number)
+
+    return {
+        'name': 'ZayMusic', 'browseId': 'UCfixture', 'monthlyListeners': '2.5M',
+        'thumbnails': [{'url': art + 'artist', 'width': 300, 'height': 300}],
+        'candidates': [candidate('fixtureNew1', 'Fixture discovery song', art=art + 'discovery')]
+                      + [candidate(f'fixtureNew{n}', f'Popular song {n}', art=art + f'song{n}')
+                         for n in range(2, 10 if full else 6)],
+        'albums': [discovery_album(art + 'yt-album')] + [release('album', n) for n in range(2, 13 if full else 4)],
+        'singles': [release('single', n) for n in range(1, 16 if full else 4)],
+        'hasMore': not full,
+    }
+
+
 def album_tracks(art):
     return [candidate(f'fixtureAlb{n}', title, n, art=art) for n, title in
             enumerate(['Fixture discovery song', 'Fixture discovery interlude', 'Fixture discovery finale'], 1)]
@@ -224,6 +241,23 @@ class Handler(BaseHTTPRequestHandler):
                 result = {'ok': True}
             elif url.path == '/api/fetch/home':
                 result = {'topSongs': SONGS[:5], 'rediscover': SONGS[5:]}
+            elif url.path in ('/api/fetch/artist', '/api/fetch/album'):
+                art = f"http://{self.headers.get('host', '127.0.0.1')}/rest/getCoverArt?size=300&id="
+                if url.path.endswith('/artist'):
+                    if field('browseId') == 'UCfixture':
+                        result = discovery_artist(art, field('full') == 'true')
+                    else:
+                        status, result = 404, {'detail': 'Unknown artist'}
+                else:
+                    page = discovery_artist(art, True)
+                    album = next((a for a in page['albums'] + page['singles'] if a['browseId'] == field('browseId')), None)
+                    if album:
+                        tracks = album_tracks(art + album['browseId'])
+                        if album in page['singles']:
+                            tracks = tracks[:1]
+                        result = {'album': album, 'candidates': [dict(t, album=album['title']) for t in tracks]}
+                    else:
+                        status, result = 502, {'detail': 'Could not load this album'}
             elif url.path == '/api/fetch/search' and field('q') == 'ZayMusic':
                 result = {
                     'candidates': [candidate('fixtureNew1', 'Fixture discovery song')],
@@ -452,10 +486,6 @@ class Handler(BaseHTTPRequestHandler):
                          'suggestions': ['fixture song', 'fixture album']}
         if path == 'suggest':
             return 200, {'suggestions': ['fixture song', 'fixture album'], 'correction': None}
-        if path == 'album':
-            if field('browseId') != 'MPREfixture':
-                return 502, {'detail': 'Could not load this album'}
-            return 200, {'album': discovery_album(art + 'yt-album'), 'candidates': album_tracks(art + 'yt-album')}
         if path == 'album-saves' and method == 'POST':
             request = json_body()
             STATE['albumSaves'].append({'title': request.get('title'), 'artist': request.get('artist')})

@@ -120,6 +120,44 @@ final class Screenshots: XCTestCase {
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: bar)
         waitForExpectations(timeout: 10)
     }
+    func testArtistReleaseShelvesAndDiscographyNavigation() {
+        let app = launchFixtures()
+        select("Search", title: "Search", app: app)
+        let field = app.searchFields["Songs, artists or a YouTube link"]
+        field.tap()
+        field.typeText("ZayMusic\n")
+        let artist = app.buttons["row-ytartist:UCfixture"]
+        XCTAssertTrue(artist.waitForExistence(timeout: 10))
+        artist.tap()
+        XCTAssertTrue(app.buttons["collection-play"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["artist-meta"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["See more popular songs"].waitForExistence(timeout: 10))
+        capture("RemoteArtist", app: app)
+        let album = app.buttons["card-MPREfixture"]
+        reveal(album, app: app)
+        album.tap()
+        XCTAssertTrue(app.navigationBars["Fixture discovery album"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["row-yt:fixtureAlb3"].waitForExistence(timeout: 10))
+        tapBack(to: "ZayMusic", app: app)
+        for (kind, name, last, title) in [
+            ("albums", "Albums", "MPREalbum12", "Fixture album 12"),
+            ("singles", "Singles & EPs", "MPREsingle15", "Fixture single 15")
+        ] {
+            let all = app.buttons["artist-see-all-\(kind)"]
+            reveal(all, app: app)
+            all.tap()
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 10))
+            let release = app.buttons["row-\(last)"]
+            reveal(release, app: app)
+            capture("Discography-\(kind)", app: app)
+            release.tap()
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["row-yt:fixtureAlb1"].waitForExistence(timeout: 10))
+            tapBack(to: name, app: app)
+            tapBack(to: "ZayMusic", app: app)
+        }
+    }
+
     func testRankedArtistAndPendingLabelSave() {
         let app = launchFixtures()
         select("Search", title: "Search", app: app)
