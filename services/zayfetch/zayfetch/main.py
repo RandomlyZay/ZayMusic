@@ -1200,6 +1200,7 @@ def search(q: str = Query(..., min_length=1), limit: int = Query(10, ge=1, le=50
         albums=album_out,
         artists=outcome.artists if source == "all" else [],
         searchOrder=order,
+        searchOrderPending=source == "all" and outcome.order_pending,
         correction=correction,
         suggestions=suggestions,
     )
@@ -1780,6 +1781,7 @@ class _SearchBundle:
     top_artist: str = ""
     artists: list[ArtistResult] = field(default_factory=list)
     search_order: list[SearchOrderItem] = field(default_factory=list)
+    order_pending: bool = False
     album_job: Future[list[dict]] | None = None
 
     def __bool__(self) -> bool:
@@ -1840,7 +1842,10 @@ def _music_search(query: str, limit: int, *, include_videos: bool = False) -> _S
         budget = max(0, started + 1.75 - time.monotonic()) if not meta.done() else 0
     else:
         budget = 0.15 if hits else 0.5
-    mixed = search_jobs.result(meta, budget, _SearchBundle())
+    # A first search can finish its Songs tab before the public client for
+    # the mixed tab has connected. Return playable rows now and let the app
+    # collect the same in-flight lookup once more for this query.
+    mixed = search_jobs.result(meta, budget, _SearchBundle(order_pending=True))
     albums = mixed.all_albums()
     # Include jobs that completed during the final metadata wait.
     timed_out = any(not job.done() or job.cancelled() for job in jobs)
@@ -1857,7 +1862,8 @@ def _music_search(query: str, limit: int, *, include_videos: bool = False) -> _S
         expanded = search_jobs.lookup(_album_candidates, query, slow=True)
         hits = hits + search_jobs.result(expanded, 0.1, [])
     return _SearchBundle(candidates=hits + videos, albums=albums, top_artist=mixed.top_artist,
-                         artists=mixed.artists, search_order=mixed.search_order)
+                         artists=mixed.artists, search_order=mixed.search_order,
+                         order_pending=mixed.order_pending)
 
 
 def _album_candidates(query: str, max_albums: int = 2) -> list[Candidate]:
@@ -1963,6 +1969,7 @@ def _search_metadata(query: str, limit: int = 5) -> _SearchBundle:
         results = discovery.ytmusic_call("search", query, limit=limit) or []
     except Exception as e:
         log.warning("ytmusicapi unfiltered search failed: %s", type(e).__name__)
+        bundle.order_pending = True
         return bundle
 
     seen: set[tuple[str, str]] = set()

@@ -115,6 +115,14 @@ struct NativeSwiftCheck {
     }
 
     static func checkSearch(_ core: NativeCore) throws {
+        var slow = SearchProgress()
+        let cold = "Late ranking"
+        slow.receive(decodeJSON(try core.browse(page: "New music", query: cold)), local: false)
+        let provisional = slow.snapshot(query: cold)["rows"] as! [[String: Any]]
+        precondition(slow.orderPending && provisional.first?["id"] as? String == "yt:fixtureNew1")
+        let completed = slow.finishOrder(query: cold) { try? core.browse(page: "New music", query: cold) }
+        let ranked = completed?["rows"] as? [[String: Any]]
+        precondition(!slow.orderPending && ranked?.first?["id"] as? String == "ytartist:UCfixture")
         var progress = SearchProgress()
         let query = "ZayMusic"
         for page in ["Search", "New music"] {

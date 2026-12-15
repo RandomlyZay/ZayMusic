@@ -183,7 +183,15 @@ enum CatalogChange {
         }
         guard generation == request, music?.core === core else { return }
         searchDelay = nil
-        if results.online == nil {
+        if results.orderPending && !Task.isCancelled {
+            let completed = await Task.detached(priority: .userInitiated) { [results] in
+                var final = results
+                return final.finishOrder(query: query) { try? core.browse(page: "New music", query: query) }
+            }.value
+            guard music?.core === core, ReadRetryPolicy.isCurrent(request: request,
+                    generation: generation, cancelled: Task.isCancelled) else { return }
+            if let completed { apply(completed) }
+        } else if results.online == nil {
             error = "Couldn’t search online. Check your connection."
         }
     }

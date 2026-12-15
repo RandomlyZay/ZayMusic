@@ -215,6 +215,49 @@ fn search_preview_uses_artist_credits_and_never_guesses_from_substrings() {
 }
 
 #[test]
+fn a_late_mixed_order_preserves_the_ranked_cache_until_the_artist_arrives() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let count = AtomicUsize::new(0);
+    let server = Server::new(move |r| match r.route().as_str() {
+        "GET /api/fetch/search" => {
+            let attempt = count.fetch_add(1, Ordering::SeqCst);
+            if attempt == 1 {
+                return Some(fetch(json!({"searchOrderPending":true,
+                    "candidates":[{"videoId":"track","title":"A song","channel":"Artist"}]})));
+            }
+            let key = if attempt == 0 {
+                "UCprevious"
+            } else {
+                "UCcurrent"
+            };
+            Some(fetch(json!({"artists":[{"browseId":key,"name":"Artist"}],
+                              "searchOrder":[{"id":key,"type":"artist"}]})))
+        }
+        _ => None,
+    });
+    let root = Root::new("late-order");
+    let core = root.core(&server.url);
+    let search = || parse(&core.browse("New music".into(), "Artist".into()).unwrap());
+    let cached = || {
+        parse(
+            &core
+                .cached_page("New music".into(), "Artist".into())
+                .unwrap(),
+        )
+    };
+    assert_eq!(ids(&search()["rows"]), ["ytartist:UCprevious"]);
+    let first = search();
+    assert_eq!(ids(&first["rows"]), ["yt:track"]);
+    assert_eq!(first["extra"]["searchOrderPending"], true);
+    assert_eq!(ids(&cached()["rows"]), ["ytartist:UCprevious"]);
+    let complete = search();
+    assert_ne!(complete["extra"]["searchOrderPending"], true);
+    assert_eq!(row(&complete, "ytartist:UCcurrent")["searchRank"], 0);
+    assert_eq!(ids(&cached()["rows"]), ["ytartist:UCcurrent"]);
+    assert_eq!(server.routes().len(), 3);
+}
+
+#[test]
 fn saved_online_order_uses_the_latest_follow_state_without_a_network_call() {
     let server = artist_server();
     let root = Root::new("artist-cached-follow");

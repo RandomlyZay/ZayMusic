@@ -83,21 +83,35 @@ def test_rapid_repeats_share_only_successful_lookups():
 def test_playable_match_does_not_wait_for_enrichment_or_videos(monkeypatch):
     release = threading.Event()
     original = Candidate(videoId="track", source="ytmusic", title="Love", channel="Musiq Soulchild")
+    mixed_calls = []
 
     def slow(*args):
         assert release.wait(5)
         return []
 
     monkeypatch.setattr(main, "_search_ytmusic", lambda q, n, kind="songs": [original] if kind == "songs" else slow())
-    monkeypatch.setattr(main, "_search_metadata", lambda q: main._SearchBundle(albums=slow(q)))
+    def mixed(q):
+        mixed_calls.append(q)
+        assert release.wait(5)
+        return main._SearchBundle(
+            artists=[main.ArtistResult(browseId="UClove", name="Love")],
+            search_order=[main.SearchOrderItem(type="artist", id="UClove")])
+
+    monkeypatch.setattr(main, "_search_metadata", mixed)
     monkeypatch.setattr(main.discovery, "ytm_suggestions", slow)
     with ThreadPoolExecutor() as pool:
         request = pool.submit(main.search, "Love", 50, "all")
         try:
-            assert request.result(timeout=2).candidates[0].title == "Love"
+            partial = request.result(timeout=2)
+            assert partial.candidates[0].title == "Love"
+            assert partial.searchOrderPending and not partial.searchOrder
             assert original.score == 0
         finally:
             release.set()
+    complete = main.search("Love", 50, "all")
+    assert not complete.searchOrderPending
+    assert complete.searchOrder[0].id == "UClove"
+    assert mixed_calls == ["Love"]
 
 
 def test_album_expansion_reuses_metadata(monkeypatch):
@@ -513,8 +527,10 @@ def test_repeat_query_recovers_mixed_order_after_temporary_provider_error(monkey
     params = {"q": "Transient failure"}
     first = client.get("/search", params=params).json()
     assert first["candidates"][0]["videoId"] == "song" and not first["searchOrder"]
+    assert first["searchOrderPending"]
     second = client.get("/search", params=params).json()
     assert second["searchOrder"] == [{"type": "artist", "id": "UCretry"}]
+    assert not second["searchOrderPending"]
 
 
 def test_cold_mixed_album_can_arrive_after_a_fast_filtered_song(monkeypatch):

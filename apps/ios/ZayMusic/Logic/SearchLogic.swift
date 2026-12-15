@@ -40,15 +40,33 @@ enum SearchChip: String, CaseIterable {
 struct SearchProgress {
     private var library: [String: Any]?
     private(set) var online: [String: Any]?
+    private(set) var orderPending = false
 
     mutating func receive(_ value: [String: Any], local: Bool) {
-        if local { library = value } else { online = value }
+        if local { library = value; return }
+        orderPending = (value["extra"] as? [String: Any])?["searchOrderPending"] as? Bool == true
+        // A provisional Songs tab shouldn't displace the last complete order.
+        if !orderPending || online == nil { online = value }
+    }
+
+    /// Collect a late mixed result once. Keep the visible rows if the provider
+    /// is still unavailable, and never repeat a complete or legacy response.
+    mutating func finishOrder(query: String, read: () -> String?) -> [String: Any]? {
+        guard orderPending else { return nil }
+        orderPending = false
+        guard let text = read() else { return nil }
+        let page = decodeJSON(text)
+        guard let rows = page["rows"] as? [[String: Any]], !rows.isEmpty,
+              (page["extra"] as? [String: Any])?["searchOrderPending"] as? Bool != true,
+              page["offline"] as? Bool != true else { return nil }
+        online = page
+        return snapshot(query: query)
     }
 
     /// A saved page can arrive after the provider response on a warm server.
     /// Never let that older order replace live results, even an empty result.
     mutating func receiveCached(_ value: [String: Any]) -> Bool {
-        guard online == nil, let rows = value["rows"] as? [[String: Any]], !rows.isEmpty else { return false }
+        guard online == nil || orderPending, let rows = value["rows"] as? [[String: Any]], !rows.isEmpty else { return false }
         online = value
         return true
     }

@@ -370,6 +370,9 @@ impl NativeCore {
                     serde_json::from_str(&text).map_err(|_| err("Invalid search response"))?;
                 successes += 1;
                 extra = json!({"correction":v["correction"],"suggestions":v["suggestions"]});
+                if v["searchOrderPending"] == true {
+                    extra["searchOrderPending"] = json!(true);
+                }
                 let ranks = search_ranks(&v["searchOrder"]);
                 let ranked = |kind: &str, key: &Value, mut row: Value| {
                     if let Some(rank) = key.as_str().and_then(|id| ranks.get(&(kind, id))) {

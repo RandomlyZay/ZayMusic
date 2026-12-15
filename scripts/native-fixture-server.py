@@ -258,7 +258,7 @@ class Handler(BaseHTTPRequestHandler):
                         result = {'album': album, 'candidates': [dict(t, album=album['title']) for t in tracks]}
                     else:
                         status, result = 502, {'detail': 'Could not load this album'}
-            elif url.path == '/api/fetch/search' and field('q') == 'ZayMusic':
+            elif url.path == '/api/fetch/search' and field('q') in ('ZayMusic', 'Late ranking'):
                 result = {
                     'candidates': [candidate('fixtureNew1', 'Fixture discovery song')],
                     'albums': [discovery_album('')],
@@ -267,6 +267,9 @@ class Handler(BaseHTTPRequestHandler):
                                     {'type': 'album', 'id': 'MPREfixture'},
                                     {'type': 'song', 'id': 'fixtureNew1'}],
                 }
+                if field('q') == 'Late ranking' and not getattr(self.server, 'mixed_ready', False):
+                    self.server.mixed_ready = True
+                    result = {'candidates': result['candidates'], 'searchOrderPending': True}
             elif endpoint == 'scrobble':
                 result = {}
             elif endpoint == 'getStarred2':

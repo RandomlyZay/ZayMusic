@@ -102,6 +102,33 @@ final class SearchLogicTests: XCTestCase {
 }
 
 extension SearchLogicTests {
+    func testLateMixedOrderOnlyRetriesOnceAndDoesNotDisplaceASavedArtist() throws {
+        let partial: [String: Any] = ["extra": ["searchOrderPending": true],
+                                     "rows": [["id": "yt:one", "title": "One"]]]
+        let artist: [String: Any] = ["id": "ytartist:artist", "name": "Artist",
+                                     "browseKind": "artists", "searchRank": 0]
+        let ranked: [String: Any] = ["rows": [artist, ["id": "yt:one", "title": "One", "searchRank": 1]]]
+        for savedFirst in [true, false] {
+            var progress = SearchProgress()
+            if savedFirst { XCTAssertTrue(progress.receiveCached(ranked)) }
+            progress.receive(partial, local: false)
+            XCTAssertTrue(progress.orderPending)
+            let visible = try XCTUnwrap(progress.snapshot(query: "Artist")["rows"] as? [[String: Any]])
+            XCTAssertEqual(visible.first?["id"] as? String, savedFirst ? "ytartist:artist" : "yt:one")
+            if !savedFirst { XCTAssertTrue(progress.receiveCached(ranked)) }
+            progress.receive(["rows": [["id": "local", "title": "Saved track"]]], local: true)
+            let finished = try XCTUnwrap(progress.finishOrder(query: "Artist") { encodeJSON(ranked) })
+            let rows = try XCTUnwrap(finished["rows"] as? [[String: Any]])
+            XCTAssertEqual(rows.compactMap { $0["id"] as? String }, ["ytartist:artist", "yt:one", "local"])
+            XCTAssertNil(progress.finishOrder(query: "Artist") { XCTFail("Repeated a finished query"); return nil })
+        }
+        var stalled = SearchProgress()
+        stalled.receive(partial, local: false)
+        XCTAssertNil(stalled.finishOrder(query: "Artist") { encodeJSON(partial) })
+        XCTAssertNil(stalled.finishOrder(query: "Artist") { XCTFail("Repeated a stalled lookup"); return nil })
+        XCTAssertEqual((stalled.online?["rows"] as? [[String: Any]])?.first?["id"] as? String, "yt:one")
+    }
+
     func testCachedOrderAppearsFirstAndNeverReplacesNewerResults() throws {
         let cached: [String: Any] = ["rows": [["id": "yt:old", "title": "Old"]]]
         var progress = SearchProgress()

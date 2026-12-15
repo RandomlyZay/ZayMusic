@@ -116,6 +116,7 @@ class SearchResponse(BaseModel):
     albums: list["AlbumResult"] = Field(default_factory=list)
     artists: list[ArtistResult] = Field(default_factory=list)
     searchOrder: list[SearchOrderItem] = Field(default_factory=list)
+    searchOrderPending: bool = False
     correction: "Correction | None" = None
     suggestions: list[str] = Field(default_factory=list)
 

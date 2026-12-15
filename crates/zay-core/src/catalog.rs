@@ -731,7 +731,10 @@ impl NativeCore {
                 let text = value.to_string();
                 // The synchronized search index already works offline. Avoid a
                 // database write for every additional keystroke.
-                if !matches!(page.as_str(), "Settings" | "Search") {
+                // A temporary songs-only result must not erase a complete search.
+                if !matches!(page.as_str(), "Settings" | "Search")
+                    && value["extra"]["searchOrderPending"] != true
+                {
                     self.setting(key, Some(text.clone()))?;
                 }
                 Ok(text)
