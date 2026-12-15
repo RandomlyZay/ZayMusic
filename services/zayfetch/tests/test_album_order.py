@@ -118,3 +118,15 @@ def test_batch_limits_work_before_provider_calls(lookup, ids, monkeypatch):
     response = TestClient(main.app).post("/library/album-orders", json={"albumIds": ids})
     assert response.status_code == 422
     assert lookup[2] == []
+
+
+def test_redacted_public_titles_fall_back_to_complete_track_metadata(lookup, monkeypatch):
+    _, canonical, calls = lookup
+
+    def redacted(method, *args, **kwargs):
+        calls.append("public-" + method)
+        return {**canonical, "tracks": [{"title": "Unavailable", "isAvailable": False}]}
+
+    monkeypatch.setattr(album_order.discovery, "_public_search", redacted)
+    assert album_order.recover("local") == {"b": 1, "a": 3}
+    assert calls == ["search", "public-get_album", "get_album"]

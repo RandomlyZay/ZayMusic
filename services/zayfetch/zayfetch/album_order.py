@@ -38,6 +38,15 @@ def _find_releases(title: str, artist: str, key: tuple[str, str]) -> list[dict]:
                 or not result.get("browseId")):
             continue
         info = discovery.album_info(result["browseId"])
+        # Music sometimes redacts track names on the public edition, while
+        # the library's signed-in view has the titles needed for exact matching.
+        if any(track.get("isAvailable") is False for track in info.get("tracks") or []):
+            try:
+                signed = discovery.ytmusic_call("get_album", result["browseId"])
+                if signed and signed.get("tracks"):
+                    info = signed
+            except Exception:
+                pass  # The public edition may still cover all local songs.
         if (_normalize(info.get("title", "")) == key[0]
                 and any(_normalize(a.get("name", "")) == key[1]
                         for a in info.get("artists") or [])):
