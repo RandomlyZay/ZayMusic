@@ -71,6 +71,42 @@ struct LocalArtistData {
     removed: HashSet<String>,
 }
 
+fn needs_numbers(song: &Value) -> bool {
+    song["track"].as_u64().unwrap_or(0) == 0
+}
+
+/// Use the last verified sequence on a refresh. The row IDs and the fields
+/// used for matching must still agree, and explicit library tags always win.
+fn reuse_order(album: &mut [Value], previous: &[&Value]) {
+    if album.len() != previous.len() {
+        return;
+    }
+    let positions: HashMap<_, _> = previous
+        .iter()
+        .enumerate()
+        .map(|(i, row)| (text(row, "id"), i))
+        .collect();
+    for song in album.iter() {
+        let Some(index) = positions.get(text(song, "id")) else {
+            return;
+        };
+        let old = previous[*index];
+        if ["title", "artist", "album", "duration", "discNumber"]
+            .iter()
+            .any(|key| song[*key] != old[*key])
+            || (!needs_numbers(song) && song["track"] != old["track"])
+        {
+            return;
+        }
+    }
+    album.sort_by_cached_key(|s| positions[text(s, "id")]);
+    for (song, old) in album.iter_mut().zip(previous) {
+        if needs_numbers(song) && !needs_numbers(old) {
+            song["track"] = old["track"].clone();
+        }
+    }
+}
+
 impl NativeCore {
     /// Show the synced artist's tracks even on a first visit without a connection.
     /// Release and popularity metadata arrive separately from getArtist/getTopSongs.
@@ -148,6 +184,23 @@ impl NativeCore {
             contexts,
             removed,
         } = self.local_artist_data(id, title, releases)?;
+        if albums.values().flatten().any(needs_numbers) {
+            let saved = self.setting(format!("artistSongs:{id}"), None)?;
+            if let Ok(previous) = serde_json::from_str::<Vec<Value>>(&saved) {
+                let mut by_album = HashMap::<_, Vec<_>>::new();
+                for song in &previous {
+                    by_album
+                        .entry(text(song, "albumId"))
+                        .or_default()
+                        .push(song);
+                }
+                for (key, tracks) in &mut albums {
+                    if let Some(old) = by_album.get(key.as_str()) {
+                        reuse_order(tracks, old);
+                    }
+                }
+            }
+        }
         let missing: Vec<_> = releases
             .iter()
             .filter(|release| !albums.contains_key(text(release, "id")))
@@ -168,10 +221,7 @@ impl NativeCore {
         for release in releases {
             let key = text(release, "id");
             let mut tracks = if let Some(tracks) = albums.remove(key) {
-                if tracks
-                    .iter()
-                    .any(|track| track["track"].as_u64().unwrap_or(0) == 0)
-                {
+                if tracks.iter().any(needs_numbers) {
                     unnumbered.push(key.to_owned());
                 }
                 let details = contexts.get(key).unwrap_or(&Value::Null);

@@ -422,3 +422,50 @@ fn late_order_lookup_cannot_undo_an_edit() {
         edited
     );
 }
+
+#[test]
+fn refresh_reuses_recovered_album_numbers_only_for_unchanged_tracks() {
+    let server = Server::new(|r| match r.route().as_str() {
+        "GET /rest/getArtist" => Some(rest(json!({"artist":{
+            "id":"artist","name":"The Rivers","album":[{"id":"a","name":"Alpha","songCount":2}]
+        }}))),
+        "GET /rest/getTopSongs" => Some(rest(json!({"topSongs":{"song":[]}}))),
+        "POST /api/fetch/library/album-orders" => Some(common::fetch(json!({
+            "albums":{"a":{"ids":["a1","a2"],"tracks":{"a1":2,"a2":1}}}
+        }))),
+        _ => None,
+    });
+    let root = Root::new("artist-order-refresh");
+    let core = root.core(&server.url);
+    let mut songs = alpha_songs();
+    songs.truncate(2);
+    for track in &mut songs {
+        track["track"] = Value::Null;
+    }
+    let snapshot = |songs: &[Value]| {
+        json!({"labels":[],"artists":[],"albums":[],"songs":songs,"removed":[]}).to_string()
+    };
+    core.cache_library(snapshot(&songs)).unwrap();
+    core.artist_overview("artist".into()).unwrap();
+    let first = parse(&core.complete_artist_order("artist".into()).unwrap());
+    assert_eq!(ids(&first), ["a2", "a1"]);
+    server.take();
+    let refresh = parse(&core.artist_overview("artist".into()).unwrap());
+    assert!(refresh.get("pendingOrder").is_none());
+    assert_eq!(
+        parse(
+            &core
+                .cached_collection("artistSongs".into(), "artist".into())
+                .unwrap()
+        ),
+        first
+    );
+    assert_eq!(
+        server.routes(),
+        ["GET /rest/getArtist", "GET /rest/getTopSongs"]
+    );
+    songs[0]["title"] = json!("Different title");
+    core.cache_library(snapshot(&songs)).unwrap();
+    let edited = parse(&core.artist_overview("artist".into()).unwrap());
+    assert_eq!(edited["pendingOrder"], json!(["a"]));
+}
