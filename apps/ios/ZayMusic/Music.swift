@@ -322,7 +322,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     /// off the main thread. The core checks the ticket again at the queue lock.
     private func startPlayback(context: [String: Any], tapped: TimeInterval? = nil,
                                failure: String = "Could not start playback.",
-                               selection: @escaping () -> [String: Any]) {
+                               selection: @escaping @Sendable () -> [String: Any]) {
         guard let core else { reportPlaybackFailure("Couldn’t open your music."); return }
         let intent = beginPlaybackIntent()
         wantsPlayback = true
@@ -398,7 +398,12 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             let extended = await Task.detached { (try? core.ensureRadio()) ?? false }.value
             self.radioTask = nil
             // A server switch or newer playback action during the request leaves this answering for the old state.
-            guard self.core === core, self.playbackIntent == intent else { return }
+            guard self.core === core, self.playbackIntent == intent else {
+                // A newer track may have tried to prime radio while this
+                // task occupied the slot. An in-progress start primes itself.
+                if self.playbackTask == nil { self.requestRadio() }
+                return
+            }
             // Surface the core's radio error (or clear it) without changing the queue.
             self.applyModes(decodeJSON((try? core.queueCommand(command: playbackQueueView)) ?? "{}"))
             guard self.wantsPlayback else { return }
