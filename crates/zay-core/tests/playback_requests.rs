@@ -259,3 +259,99 @@ fn background_starts_preserve_search_priority_album_order_and_playlist_shuffle()
         "priority"
     );
 }
+
+#[test]
+fn consecutive_skips_save_only_the_cursor_and_restore_the_full_state() {
+    for shuffled in [false, true] {
+        let root = Root::new("queue-linear-restore");
+        let core = root.core("http://127.0.0.1:9");
+        let mut snapshot = command(
+            &core,
+            json!({
+                "op":"set","index":3,"songs":synthetic_songs(100),
+                "context":{"kind":"albums","id":"record"}
+            }),
+        );
+        if shuffled {
+            snapshot = command(&core, json!({"op":"shuffle"}));
+        }
+        let base = core.setting("queue".into(), None).unwrap();
+        for _ in 0..48 {
+            let predicted = snapshot["upcoming"][0].clone();
+            snapshot = command(&core, json!({"op":"next"}));
+            assert_eq!(snapshot["current"], predicted);
+        }
+        assert_eq!(core.setting("queue".into(), None).unwrap(), base);
+        let cursor = core.setting("queueCursor".into(), None).unwrap();
+        assert_ne!(cursor, "null");
+        assert!(cursor.len() < 64);
+        let current = snapshot["current"]["id"].as_str().unwrap().to_owned();
+        core.save_playback_position(snapshot["playbackEpoch"].as_u64().unwrap(), current, 13.5)
+            .unwrap();
+        let expected = queue(&core, json!({}));
+        drop(core);
+
+        let core = root.core("http://127.0.0.1:9");
+        let actual = queue(&core, json!({}));
+        assert_eq!(actual["state"], expected["state"]);
+        assert_eq!(actual["upcoming"], expected["upcoming"]);
+        assert_eq!(actual["resumePosition"], 13.5);
+        let previous = queue(&core, json!({"op":"previous"}));
+        assert_eq!(previous["current"], expected["state"]["history"][47]);
+        assert_eq!(core.setting("queueCursor".into(), None).unwrap(), "null");
+        drop(core);
+        let core = root.core("http://127.0.0.1:9");
+        assert_eq!(queue(&core, json!({}))["state"], previous["state"]);
+    }
+}
+
+#[test]
+fn planned_priority_and_shuffle_wraps_match_all_three_predictions_across_relaunch() {
+    for length in [1, 2, 3, 6] {
+        let root = Root::new("queue-wrap-restore");
+        let core = root.core("http://127.0.0.1:9");
+        command(&core, json!({"op":"set","songs":synthetic_songs(length)}));
+        command(&core, json!({"op":"shuffle"}));
+        command(&core, json!({"op":"repeat"}));
+        let mut state = queue(
+            &core,
+            json!({"op":"playNext","songs":[
+                {"id":"p1","title":"One"},{"id":"p2","title":"Two"},{"id":"p3","title":"Three"},{"id":"p4","title":"Four"}
+            ]}),
+        );
+        for _ in 0..5 {
+            let expected = state["upcoming"].as_array().unwrap().clone();
+            assert_eq!(expected.len(), 3);
+            for row in expected {
+                state = queue(&core, json!({"op":"next"}));
+                assert_eq!(state["current"], row);
+                let reloaded = root.core("http://127.0.0.1:9");
+                assert_eq!(queue(&reloaded, json!({}))["state"], state["state"]);
+            }
+        }
+        let held = queue(&core, json!({"op":"repeat"}));
+        assert_eq!(held["state"]["repeat"], "one");
+        for song in held["upcoming"].as_array().unwrap() {
+            assert_eq!(song, &held["current"]);
+        }
+        assert_eq!(queue(&core, json!({"op":"next"}))["state"], held["state"]);
+    }
+}
+
+#[test]
+fn invalid_or_stale_cursor_preserves_the_last_complete_queue() {
+    let root = Root::new("queue-bad-cursor");
+    let core = root.core("http://127.0.0.1:9");
+    let initial = queue(&core, json!({"op":"set","songs":synthetic_songs(6)}));
+    for value in [
+        "[4200000000,\"missing\"]",
+        "[4,\"another-song\"]",
+        "invalid",
+        "null",
+    ] {
+        core.setting("queueCursor".into(), Some(value.into()))
+            .unwrap();
+        let reopened = root.core("http://127.0.0.1:9");
+        assert_eq!(queue(&reopened, json!({}))["state"], initial["state"]);
+    }
+}

@@ -25,6 +25,18 @@ pub struct Queue {
     pub sprinkled: Option<String>,
     pub context: Option<Value>,
 }
+/// A future transition, without copying the queue, song metadata or history.
+/// A shuffled wrap keeps its permutation so playback matches the preview.
+pub(crate) enum Advance {
+    Repeat,
+    Priority,
+    Main {
+        index: usize,
+        shuffle_pos: isize,
+        reshuffle: Option<Vec<usize>>,
+    },
+}
+
 impl Default for Queue {
     fn default() -> Self {
         Self {
@@ -102,18 +114,21 @@ impl Queue {
         self.shuffle_pos = if self.queue.is_empty() { -1 } else { 0 };
         self.sprinkled = has_fresh.then(|| if dense { "dense" } else { "sparse" }.into());
     }
-    pub fn rebuild(&mut self) {
-        self.shuffle_order = (0..self.queue.len()).collect();
-        self.shuffle_order.shuffle(&mut rand::rng());
-        self.shuffle_pos = -1;
-        if let Some(p) = self
-            .shuffle_order
-            .iter()
-            .position(|i| *i as isize == self.index)
-        {
-            self.shuffle_order.swap(0, p);
-            self.shuffle_pos = 0;
+    fn shuffled(&self, current: isize) -> Vec<usize> {
+        let mut order: Vec<_> = (0..self.queue.len()).collect();
+        order.shuffle(&mut rand::rng());
+        if let Some(p) = order.iter().position(|i| *i as isize == current) {
+            order.swap(0, p);
         }
+        order
+    }
+    pub fn rebuild(&mut self) {
+        self.shuffle_order = self.shuffled(self.index);
+        self.shuffle_pos = if (0..self.queue.len() as isize).contains(&self.index) {
+            0
+        } else {
+            -1
+        };
     }
     pub fn toggle_shuffle(&mut self) {
         self.sprinkled = None;
@@ -125,51 +140,158 @@ impl Queue {
             self.shuffle_pos = -1;
         }
     }
-    pub fn advance(&mut self) -> bool {
+    /// Between queue edits, advancing through a saved main order is deterministic.
+    /// Priority playback, repeat-one, and crossing a shuffle wrap require a full save.
+    pub(crate) fn linear_position(&self) -> Option<usize> {
+        if self.active_song.is_some()
+            || !self.secondary_queue.is_empty()
+            || self.repeat == Repeat::One
+        {
+            return None;
+        }
+        let index = usize::try_from(self.index)
+            .ok()
+            .filter(|i| *i < self.queue.len())?;
+        if self.shuffle {
+            let pos = usize::try_from(self.shuffle_pos).ok()?;
+            (self.shuffle_order.len() == self.queue.len()
+                && self.shuffle_order.get(pos) == Some(&index))
+            .then_some(pos)
+        } else {
+            Some(index)
+        }
+    }
+
+    /// Replay only steps inside the saved order. A missing, corrupt, or stale
+    /// cursor leaves the last complete queue intact.
+    pub(crate) fn restore_cursor(&mut self, position: usize, id: &str) {
+        let Some(start) = self.linear_position() else {
+            return;
+        };
+        if position <= start || position >= self.queue.len() {
+            return;
+        }
+        let index = if self.shuffle {
+            self.shuffle_order[position]
+        } else {
+            position
+        };
+        if self.queue.get(index).is_none_or(|song| song.id != id) {
+            return;
+        }
+        for _ in start..position {
+            self.advance();
+        }
+    }
+
+    fn next_step(&self, plan: &[Advance]) -> Option<Advance> {
         if self.queue.is_empty() && self.secondary_queue.is_empty() {
-            return false;
+            return None;
         }
         if self.repeat == Repeat::One {
-            return self.current().is_some();
+            return self.current().map(|_| Advance::Repeat);
+        }
+        // Priority items always form a prefix of the plan.
+        if plan.len() < self.secondary_queue.len() {
+            return Some(Advance::Priority);
+        }
+        if self.queue.is_empty() {
+            return None;
+        }
+        let (current, pos) = match plan.last() {
+            Some(Advance::Main {
+                index, shuffle_pos, ..
+            }) => (*index as isize, *shuffle_pos),
+            _ => (self.index, self.shuffle_pos),
+        };
+        if self.shuffle && self.shuffle_order.len() == self.queue.len() {
+            let mut next = pos + 1;
+            let mut reshuffle = None;
+            if next as usize >= self.queue.len() {
+                if self.repeat != Repeat::All {
+                    return None;
+                }
+                reshuffle = Some(self.shuffled(current));
+                next = 0;
+            }
+            let order = reshuffle
+                .as_ref()
+                .or_else(|| {
+                    plan.iter().rev().find_map(|step| match step {
+                        Advance::Main { reshuffle, .. } => reshuffle.as_ref(),
+                        _ => None,
+                    })
+                })
+                .unwrap_or(&self.shuffle_order);
+            let index = *order.get(next as usize)?;
+            Some(Advance::Main {
+                index,
+                shuffle_pos: next,
+                reshuffle,
+            })
+        } else {
+            let mut index = (current + 1) as usize;
+            if index >= self.queue.len() {
+                if self.repeat != Repeat::All {
+                    return None;
+                }
+                index = 0;
+            }
+            Some(Advance::Main {
+                index,
+                shuffle_pos: pos,
+                reshuffle: None,
+            })
+        }
+    }
+
+    pub(crate) fn upcoming<'a>(&'a self, plan: &mut Vec<Advance>) -> Vec<&'a Song> {
+        while plan.len() < 3 {
+            let Some(step) = self.next_step(plan) else {
+                break;
+            };
+            plan.push(step);
+        }
+        plan.iter()
+            .enumerate()
+            .filter_map(|(i, step)| match step {
+                Advance::Repeat => self.current(),
+                Advance::Priority => self.secondary_queue.get(i),
+                Advance::Main { index, .. } => self.queue.get(*index),
+            })
+            .collect()
+    }
+
+    pub(crate) fn apply_advance(&mut self, step: Advance) {
+        if matches!(step, Advance::Repeat) {
+            return;
         }
         let previous = self.current().cloned();
-        if !self.secondary_queue.is_empty() {
-            self.history.extend(previous);
-            self.active_song = Some(self.secondary_queue.remove(0));
-            return true;
+        self.history.extend(previous);
+        match step {
+            Advance::Priority => self.active_song = Some(self.secondary_queue.remove(0)),
+            Advance::Main {
+                index,
+                shuffle_pos,
+                reshuffle,
+            } => {
+                self.index = index as isize;
+                self.shuffle_pos = shuffle_pos;
+                self.active_song = None;
+                if let Some(order) = reshuffle {
+                    self.shuffle_order = order;
+                }
+            }
+            Advance::Repeat => {}
         }
-        let index = if self.shuffle && self.shuffle_order.len() == self.queue.len() {
-            let mut pos = self.shuffle_pos + 1;
-            if pos as usize >= self.shuffle_order.len() {
-                if self.repeat != Repeat::All {
-                    return false;
-                }
-                self.rebuild();
-                pos = 0;
-            }
-            self.shuffle_pos = pos;
-            self.shuffle_order
-                .get(pos as usize)
-                .copied()
-                .map(|i| i as isize)
-        } else {
-            let mut i = self.index + 1;
-            if i as usize >= self.queue.len() {
-                if self.repeat != Repeat::All {
-                    return false;
-                }
-                i = 0;
-            }
-            Some(i)
+    }
+
+    pub fn advance(&mut self) -> bool {
+        let Some(next) = self.next_step(&[]) else {
+            return false;
         };
-        if let Some(i) = index {
-            self.history.extend(previous);
-            self.index = i;
-            self.active_song = None;
-            true
-        } else {
-            false
-        }
+        self.apply_advance(next);
+        true
     }
     pub fn previous(&mut self) {
         if let Some(last) = self.history.pop() {

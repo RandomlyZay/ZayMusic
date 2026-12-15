@@ -50,7 +50,7 @@ impl NativeCore {
                     .map_err(|_| err("Playback plan unavailable"))?
                     .clear();
                 self.queue_revision.fetch_add(1, Ordering::SeqCst);
-                self.persist_native_queue(&q)?;
+                self.persist_native_queue(&q, false)?;
             }
         }
         self.notify("queue");
@@ -126,7 +126,7 @@ impl NativeCore {
                 .lock()
                 .map_err(|_| err("Playback plan unavailable"))?
                 .clear();
-            self.persist_native_queue(&q)?;
+            self.persist_native_queue(&q, false)?;
             Ok(true)
         })();
         let mut state = self.radio.lock().map_err(|_| err("Radio unavailable"))?;
@@ -196,12 +196,11 @@ impl NativeCore {
                 .resume_position
                 .lock()
                 .map_err(|_| err("Playback unavailable"))? = Value::Null;
-            self.setting("playbackPosition".into(), Some("null".into()))?;
             self.prepared
                 .lock()
                 .map_err(|_| err("Playback plan unavailable"))?
                 .clear();
-            self.persist_native_queue(&q)?;
+            self.persist_native_queue(&q, true)?;
             let revision = self.queue_revision.fetch_add(1, Ordering::SeqCst) + 1;
             (generation, revision)
         };
@@ -252,30 +251,18 @@ impl NativeCore {
                     .resume_position
                     .lock()
                     .map_err(|_| err("Playback unavailable"))? = Value::Null;
-                self.setting("playbackPosition".into(), Some("null".into()))?;
+                self.prepared
+                    .lock()
+                    .map_err(|_| err("Playback plan unavailable"))?
+                    .clear();
+                self.persist_native_queue(&q, true)?;
             }
-            self.prepared
-                .lock()
-                .map_err(|_| err("Playback plan unavailable"))?
-                .clear();
-            self.persist_native_queue(&q)?;
         }
         self.notify("queue");
         Ok(json!({"applied":true,"generation":generation,"warning":warning}))
     }
 }
 impl NativeCore {
-    fn persist_native_queue(&self, q: &Queue) -> Result<()> {
-        self.db
-            .lock()
-            .map_err(|_| err("Catalog unavailable"))?
-            .execute(
-                "INSERT OR REPLACE INTO kv VALUES('queue',?1)",
-                [serde_json::to_string(q).map_err(|_| err("Invalid queue"))?],
-            )
-            .map_err(|_| err("Cannot save queue"))?;
-        Ok(())
-    }
     fn fetch_radio(&self, seed: &Song, limit: usize, exclude: bool) -> Result<Vec<Song>> {
         let mut p = json!({"artist":seed.artist,"title":seed.title,"durationSec":seed.duration.round(),"limit":limit});
         if let Some(id) = seed.id.strip_prefix("yt:") {

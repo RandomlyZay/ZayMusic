@@ -54,7 +54,7 @@ fn apply_track_order(songs: &mut [Value], tracks: &Value) {
 #[derive(uniffi::Object)]
 pub struct NativeCore {
     queue: Mutex<Queue>,
-    prepared: Mutex<Vec<Queue>>,
+    prepared: Mutex<Vec<queue::Advance>>,
     observer: Mutex<Option<Arc<dyn CoreObserver>>>,
     download_event_at: Mutex<Option<std::time::Instant>>,
     queue_revision: AtomicU64,
@@ -101,13 +101,20 @@ impl NativeCore {
         db.execute_batch("CREATE TABLE IF NOT EXISTS recent_songs(id TEXT PRIMARY KEY, played_at INTEGER NOT NULL, song TEXT NOT NULL);").map_err(|_| err("Cannot migrate listening history"))?;
         downloads::migrate(&db)?;
         downloads::clean_partial_files(&root)?;
-        let queue = db
+        let mut queue: Queue = db
             .query_row("SELECT value FROM kv WHERE key='queue'", [], |r| {
                 r.get::<_, String>(0)
             })
             .ok()
             .and_then(|v| serde_json::from_str(&v).ok())
             .unwrap_or_default();
+        if let Ok(text) = db.query_row("SELECT value FROM kv WHERE key='queueCursor'", [], |row| {
+            row.get::<_, String>(0)
+        }) {
+            if let Ok((position, id)) = serde_json::from_str::<(usize, String)>(&text) {
+                queue.restore_cursor(position, &id);
+            }
+        }
         let resume_position = db
             .query_row(
                 "SELECT value FROM kv WHERE key='playbackPosition'",
@@ -175,6 +182,23 @@ impl NativeCore {
 }
 
 impl NativeCore {
+    /// Every full save replaces the linear cursor atomically, including radio
+    /// edits made outside queue_command. A new track also resets its position.
+    fn persist_native_queue(&self, queue: &Queue, reset: bool) -> Result<()> {
+        let encoded = serde_json::to_string(queue).map_err(|_| err("Cannot serialize queue"))?;
+        let sql = if reset {
+            "INSERT OR REPLACE INTO kv VALUES('queue',?1),('queueCursor','null'),('playbackPosition','null')"
+        } else {
+            "INSERT OR REPLACE INTO kv VALUES('queue',?1),('queueCursor','null')"
+        };
+        self.db
+            .lock()
+            .map_err(|_| err("Catalog unavailable"))?
+            .execute(sql, [encoded])
+            .map_err(|_| err("Cannot save queue"))?;
+        Ok(())
+    }
+
     fn apply_queue_command(&self, mut v: Value, request: Option<u64>) -> Result<String> {
         let rows = v.get_mut("songs").map(Value::take).unwrap_or_default();
         let index = |key: &str| v[key].as_u64().unwrap_or(0) as usize;
@@ -211,6 +235,11 @@ impl NativeCore {
         }
         let mut q = self.queue.lock().map_err(|_| err("Queue unavailable"))?;
         self.check_playback_request(request)?;
+        let before = if op == "next" {
+            q.linear_position()
+        } else {
+            None
+        };
         let previous_id = q.current().map(|s| s.id.clone());
         let mut prepared = self
             .prepared
@@ -253,7 +282,7 @@ impl NativeCore {
                 if prepared.is_empty() {
                     playing = q.advance();
                 } else {
-                    *q = prepared.remove(0);
+                    q.apply_advance(prepared.remove(0));
                 }
             }
             "previous" => {
@@ -264,7 +293,6 @@ impl NativeCore {
                         .resume_position
                         .lock()
                         .map_err(|_| err("Playback unavailable"))? = Value::Null;
-                    self.setting("playbackPosition".into(), Some("null".into()))?;
                 }
             }
             "shuffle" => q.toggle_shuffle(),
@@ -388,32 +416,28 @@ impl NativeCore {
                     .lock()
                     .map_err(|_| err("Playback unavailable"))? = Value::Null;
             }
-            let encoded = serde_json::to_string(&*q).map_err(|_| err("Cannot serialize queue"))?;
-            // Keep a new track and its position reset in the same commit.
-            let sql = if reset {
-                "INSERT OR REPLACE INTO kv VALUES('queue',?1),('playbackPosition','null')"
+            if restart || (op == "next" && (!playing || q.repeat == queue::Repeat::One)) {
+                // Restarting or stopping at the end doesn't move the queue.
+                self.setting("playbackPosition".into(), Some("null".into()))?;
+            } else if let Some(position) = before
+                .map(|pos| pos + 1)
+                .filter(|pos| q.linear_position() == Some(*pos))
+            {
+                // The original queue already contains the entire remaining
+                // sequence. Save just the position and verify its ID on launch.
+                let cursor = json!([position, q.current().map(|song| &song.id)]).to_string();
+                self.db.lock().map_err(|_| err("Catalog unavailable"))?
+                    .execute("INSERT OR REPLACE INTO kv VALUES('queueCursor',?1),('playbackPosition','null')", [cursor])
+                    .map_err(|_| err("Cannot save queue position"))?;
             } else {
-                "INSERT OR REPLACE INTO kv VALUES('queue',?1)"
-            };
-            self.db
-                .lock()
-                .map_err(|_| err("Catalog unavailable"))?
-                .execute(sql, [encoded])
-                .map_err(|_| err("Cannot save queue"))?;
-        }
-        if !tap && prepared.len() < 3 {
-            let mut lookahead = prepared.last().cloned().unwrap_or_else(|| q.clone());
-            while prepared.len() < 3 {
-                if !lookahead.advance() {
-                    break;
-                }
-                prepared.push(lookahead.clone());
+                self.persist_native_queue(&q, reset)?;
             }
         }
-        let upcoming: Vec<Song> = prepared
-            .iter()
-            .filter_map(|q| q.current().cloned())
-            .collect();
+        let upcoming = if tap {
+            vec![]
+        } else {
+            q.upcoming(&mut prepared)
+        };
         let radio = self.radio.lock().map_err(|_| err("Radio unavailable"))?;
         let resume = self
             .resume_position
