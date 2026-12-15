@@ -2,7 +2,7 @@ import SwiftUI
 
 struct CollectionHero: View {
     @ObservedObject var catalog: Catalog
-    let entries: [CatalogRow]
+    let songs: [[String: Any]]
     let editOrder: () -> Void
 
     private var metadata: String {
@@ -29,7 +29,7 @@ struct CollectionHero: View {
                     Text(metadata).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
-            CollectionHeroActions(catalog: catalog, entries: entries, editOrder: editOrder)
+            CollectionHeroActions(catalog: catalog, songs: songs, editOrder: editOrder)
         }
         .padding(.top, 8)
         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
@@ -39,7 +39,7 @@ struct CollectionHero: View {
 
 struct CollectionHeroActions: View {
     @ObservedObject var catalog: Catalog
-    let entries: [CatalogRow]
+    let songs: [[String: Any]]
     let editOrder: () -> Void
 
     var body: some View {
@@ -71,7 +71,7 @@ struct CollectionHeroActions: View {
 
     private var playback: some View {
         CollectionPlaybackButtons(title: catalog.title, kind: catalog.collectionKind, context: catalog.playContext,
-                                  songs: catalog.collectionKind == "artists" ? catalog.collectionTracks : entries.map(\.value))
+                                  songs: songs)
     }
 }
 

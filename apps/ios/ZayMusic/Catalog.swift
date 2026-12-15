@@ -12,7 +12,10 @@ enum CatalogChange {
 }
 
 @MainActor final class Catalog: ObservableObject {
-    @Published private(set) var rows: [[String: Any]] = []
+    @Published private(set) var rows: [[String: Any]] = [] {
+        didSet { rowsRevision &+= 1 }
+    }
+    private(set) var rowsRevision = 0
     @Published private(set) var kind = "songs"
     @Published private(set) var title: String
     @Published private(set) var context: [String: Any] = [:]

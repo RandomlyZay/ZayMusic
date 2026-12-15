@@ -5,6 +5,8 @@ struct CollectionScreen: View {
     @AppStorage private var sort: CollectionSongSort
     @State private var query = ""
     @State private var editMode = EditMode.inactive
+    @State private var worker = CollectionSongWorker()
+    @State private var prepared: OrderedSongs?
 
     init(collection: CollectionRef? = nil) {
         _catalog = StateObject(wrappedValue: collection.map { Catalog(collection: $0) } ?? Catalog(page: "Liked Songs"))
@@ -20,13 +22,25 @@ struct CollectionScreen: View {
         }
     }
 
-    private var entries: [CatalogRow] {
-        let order: CollectionSongSort = editMode.isEditing || sortOptions.isEmpty ? .custom : sort
-        return order.entries(catalog.playable, matching: editMode.isEditing ? "" : query, liked: catalog.collectionKind == "liked")
+    private var order: CollectionOrder {
+        CollectionOrder(revision: catalog.rowsRevision,
+                        sort: editMode.isEditing || sortOptions.isEmpty ? .custom : sort,
+                        query: editMode.isEditing ? "" : query, liked: catalog.collectionKind == "liked")
     }
 
     var body: some View {
-        CollectionPageList(catalog: catalog, entries: entries, editingOrder: editMode.isEditing, editOrder: beginEditing)
+        let rows = catalog.kind == "songs" ? catalog.rows : []
+        // SwiftUI moves require the new order in the same update as the drag.
+        let background = !editMode.isEditing && rows.count >= 150 ? order : nil
+        let current = prepared?.order.revision == catalog.rowsRevision ? prepared : nil
+        let list = background == nil ? order.prepare(rows) : current
+        CollectionPageList(catalog: catalog, list: list, editingOrder: editMode.isEditing, editOrder: beginEditing)
+            .task(id: background) {
+                guard let background, prepared?.order != background,
+                      let next = await worker.prepare(background, rows: rows),
+                      !Task.isCancelled, next.order == order else { return }
+                prepared = next
+            }
             .modifier(CollectionSearch(query: $query, enabled: !sortOptions.isEmpty && !editMode.isEditing))
             .environment(\.editMode, $editMode)
             .navigationTitle(catalog.title)
@@ -85,7 +99,7 @@ private struct CollectionSortMenu: View {
 private struct CollectionPageList: View {
     @Environment(Music.self) private var music
     @ObservedObject var catalog: Catalog
-    let entries: [CatalogRow]
+    let list: OrderedSongs?
     let editingOrder: Bool
     let editOrder: () -> Void
 
@@ -93,13 +107,13 @@ private struct CollectionPageList: View {
         if !catalog.hasCollectionCopy && catalog.error != nil {
             CatalogPlaceholder(catalog: catalog)
         } else {
-            let warmIDs = previewWarmIDs(entries.lazy.map(\.value))
+            let warmIDs = list?.warmIDs ?? []
             List {
                 if !editingOrder {
                     if catalog.collectionKind == "artists" {
-                        ArtistHero(catalog: catalog, entries: entries, editOrder: editOrder)
+                        ArtistHero(catalog: catalog, editOrder: editOrder)
                     } else {
-                        CollectionHero(catalog: catalog, entries: entries, editOrder: editOrder)
+                        CollectionHero(catalog: catalog, songs: list?.songs ?? [], editOrder: editOrder)
                     }
                 }
                 CatalogStatusRows(catalog: catalog, hasContent: catalog.hasCollectionCopy)
@@ -113,16 +127,16 @@ private struct CollectionPageList: View {
     }
 
     @ViewBuilder private var contentRows: some View {
-        if !catalog.hasCollectionCopy {
+        if !catalog.hasCollectionCopy || list == nil {
             ProgressView().frame(maxWidth: .infinity, minHeight: 56)
                 .listRowSeparator(.hidden)
                 .accessibilityLabel("Loading songs")
         } else if catalog.collectionKind == "artists" {
             ArtistCollectionSections(catalog: catalog)
-        } else if entries.isEmpty {
-            CollectionEmptyRows(kind: catalog.collectionKind, noMatches: !catalog.rows.isEmpty)
+        } else if let list, !list.entries.isEmpty {
+            CollectionTrackRows(catalog: catalog, entries: list.entries, songs: list.songs, editingOrder: editingOrder)
         } else {
-            CollectionTrackRows(catalog: catalog, entries: entries, editingOrder: editingOrder)
+            CollectionEmptyRows(kind: catalog.collectionKind, noMatches: !catalog.rows.isEmpty)
         }
     }
 }
@@ -163,11 +177,11 @@ private struct CollectionTrackRows: View {
     @Environment(Music.self) private var music
     @ObservedObject var catalog: Catalog
     let entries: [CatalogRow]
+    let songs: [[String: Any]]
     var editingOrder = false
     @State private var pendingRemoval: [String: Any]?
 
     var body: some View {
-        let songs = catalog.collectionKind == "artists" ? catalog.rows : entries.map(\.value)
         let editing = editingOrder && catalog.ownsPlaylist && !catalog.offline
         ForEach(entries) { entry in
             row(entry, songs: songs)
@@ -230,7 +244,8 @@ private struct ArtistCollectionSections: View {
         if !catalog.rows.isEmpty {
             Section {
                 let songs = showMoreSongs ? catalog.rows : Array(catalog.rows.prefix(5))
-                CollectionTrackRows(catalog: catalog, entries: CatalogRow.entries(songs, kind: "songs"))
+                CollectionTrackRows(catalog: catalog, entries: CatalogRow.entries(songs, kind: "songs"),
+                                    songs: catalog.rows)
                 if catalog.rows.count > 5 {
                     Button { showMoreSongs.toggle() } label: {
                         Text(showMoreSongs ? "See less" : "See more")

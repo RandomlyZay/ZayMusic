@@ -40,6 +40,40 @@ final class CollectionSongSortTests: XCTestCase {
         XCTAssertEqual(sort.entries(dated, matching: "", liked: true).map(\.id.item), ["a", "b", "c", "d"])
     }
 
+    func testLargeListUsesTheSameOrderForDisplayWarmupAndPlayback() async throws {
+        let worker = CollectionSongWorker()
+        var rows: [[String: Any]] = (0..<900).map {
+            ["id": "yt:\($0 % 300)", "title": "Track \(900 - $0)", "artist": $0 % 2 == 0 ? "Even" : "Odd",
+             "playlistIndex": $0]
+        }
+        rows.insert(["browseKind": "albums", "id": "album", "title": "Even"], at: 10)
+        let order = CollectionOrder(revision: 4, sort: .title, query: "Even", liked: false)
+        let result = await worker.prepare(order, rows: rows)
+        let list = try XCTUnwrap(result)
+        XCTAssertEqual(list.entries.count, 450)
+        XCTAssertEqual(list.entries.map(\.index), Array(0..<450))
+        XCTAssertEqual(list.entries.map(\.id.item), list.songs.compactMap { $0["id"] as? String })
+        XCTAssertEqual(list.warmIDs, ["yt:298", "yt:296"])
+        XCTAssertEqual(list.entries.first?.id.occurrence, 2)
+        XCTAssertEqual(list.songs.first?["playlistIndex"] as? Int, 898)
+        let changed = CollectionOrder(revision: 5, sort: .title, query: "Even", liked: false)
+        XCTAssertNotEqual(changed, list.order)
+        rows[0]["title"] = "First"
+        let updated = await worker.prepare(changed, rows: rows)
+        XCTAssertEqual(updated?.songs.first?["playlistIndex"] as? Int, 0)
+    }
+
+    func testCancelledSortDoesNotDeliverRows() async {
+        let worker = CollectionSongWorker()
+        let order = CollectionOrder(revision: 1, sort: .title, query: "", liked: false)
+        let task = Task { [songs] in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await worker.prepare(order, rows: songs)
+        }
+        let result = await task.value
+        XCTAssertNil(result)
+    }
+
 
     private func legacyEntries(_ sort: CollectionSongSort, _ songs: [[String: Any]], matching query: String, liked: Bool) -> [CatalogRow] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)

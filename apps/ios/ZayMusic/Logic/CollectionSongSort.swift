@@ -1,5 +1,39 @@
 import Foundation
 
+/// A refresh can replace an entire list without changing its length or IDs.
+/// Only the revision, sort and search fields determine the visible ordering.
+struct CollectionOrder: Equatable {
+    let revision: Int
+    let sort: CollectionSongSort
+    let query: String
+    let liked: Bool
+
+    func prepare(_ rows: [[String: Any]]) -> OrderedSongs {
+        let entries = sort.entries(playableRows(rows), matching: query, liked: liked)
+        let songs = entries.map(\.value)
+        return OrderedSongs(order: self, entries: entries, songs: songs, warmIDs: previewWarmIDs(songs))
+    }
+}
+
+/// A row tap, the header play button and preview preparation must all use
+/// the exact list displayed, even while the next search is being prepared.
+struct OrderedSongs {
+    let order: CollectionOrder
+    let entries: [CatalogRow]
+    let songs: [[String: Any]]
+    let warmIDs: [String]
+}
+
+/// One worker per open list bounds the work when the user types quickly.
+/// Cancelled requests waiting for a previous sort never start another sort.
+actor CollectionSongWorker {
+    func prepare(_ order: CollectionOrder, rows: [[String: Any]]) -> OrderedSongs? {
+        guard !Task.isCancelled else { return nil }
+        let list = order.prepare(rows)
+        return Task.isCancelled ? nil : list
+    }
+}
+
 enum CollectionSongSort: String, CaseIterable, Identifiable {
     case custom, recentlyAdded, title, artist, album
 

@@ -3,7 +3,6 @@ import SwiftUI
 /// Show the portrait from the tapped row while the catalog loads.
 struct ArtistHero: View {
     @ObservedObject var catalog: Catalog
-    let entries: [CatalogRow]
     let editOrder: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -17,7 +16,7 @@ struct ArtistHero: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             portraitAndTitle
-            CollectionHeroActions(catalog: catalog, entries: entries, editOrder: editOrder)
+            CollectionHeroActions(catalog: catalog, songs: catalog.collectionTracks, editOrder: editOrder)
         }
         .padding(.top, 8)
         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
