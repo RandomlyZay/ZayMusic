@@ -24,7 +24,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from . import catalog, discovery, downloader, importer, loudness, mover, ranking, session, store, tagger
-from . import album_order, artists, followed_artists, library, labels
+from . import album_order, artists, followed_artists, library, labels, song_radio
 from . import search_jobs
 from . import iphone_audio, preview as previews, preview_audio
 from .catalog_cache import CatalogCache
@@ -1239,17 +1239,29 @@ def suggest(q: str = Query(..., min_length=1)) -> SuggestResponse:
 def radio(videoId: str = Query(default=""), songId: str = "", artist: str = Query(default=""),
           title: str = Query(default=""), durationSec: float = 0,
           limit: int = Query(20, ge=1, le=50), excludeLibrary: bool = False,
-          artistBrowseId: str = "", stationArtist: str = "") -> RadioResponse:
+          artistBrowseId: str = "", stationArtist: str = "",
+          songRadio: bool = False) -> RadioResponse:
     """Autoplay graph: an explicit artist station when requested, otherwise
     YTM watch-playlist radio first (their similarity graph), Last.fm
     crowd-similar resolved to playable uploads second, artist top-tracks
     third. Never empty when anything is known.
 
-    With excludeLibrary, candidates already owned as library songs are
-    skipped so only new music is returned."""
+    With songRadio, return only YTM's ordered station for the exact seed song,
+    with no fallback. With excludeLibrary, candidates already owned as library
+    songs are skipped so only new music is returned."""
+    if songRadio and (artistBrowseId or stationArtist):
+        raise HTTPException(status_code=400, detail="cannot mix artist and song radio")
     if artistBrowseId and not artists.valid_id(artistBrowseId):
         raise HTTPException(status_code=400, detail="invalid artist id")
     want = max(min(limit, 50), 1)
+    if songRadio:
+        candidates = song_radio.station(
+            video_id=videoId, song_id=songId, artist=artist, title=title,
+            duration_sec=durationSec, want=want, exclude_library=excludeLibrary,
+            to_candidate=_ytmusic_candidate,
+        )
+        return RadioResponse(candidates=candidates,
+                             sources=[song_radio.SOURCE] if candidates else [])
     owned = library.known_recordings() if excludeLibrary else set()
     out: list[Candidate] = []
     sources: list[str] = []
