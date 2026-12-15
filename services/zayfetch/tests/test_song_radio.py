@@ -6,7 +6,7 @@ import logging
 import pytest
 from fastapi.testclient import TestClient
 
-from zayfetch import artists, discovery, main
+from zayfetch import artists, discovery, main, watch_queue
 
 ARTIST = "UC" + "a" * 22
 SEED = "seed0000001"
@@ -49,7 +49,13 @@ class FakeProvider:
 
 @pytest.fixture
 def provider(monkeypatch):
+    # Exercise the high-level watch API when the panel format isn't
+    # available. test_watch_queue covers raw YTM responses and pagination.
+    def unsupported_renderer(*args):
+        raise KeyError("unknown queue renderer")
+
     fake = FakeProvider()
+    monkeypatch.setattr(watch_queue, "_next", unsupported_renderer)
     monkeypatch.setattr(discovery, "_public_search", fake)
     monkeypatch.setattr(discovery._catalog, "client", None, raising=False)
     monkeypatch.setattr(main, "TOKEN", "")

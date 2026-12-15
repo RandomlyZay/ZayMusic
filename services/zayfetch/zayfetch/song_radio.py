@@ -11,7 +11,7 @@ import math
 import re
 from typing import Callable
 
-from . import artists, importer, library, store
+from . import artists, importer, library, store, watch_queue
 from .models import Candidate
 
 SOURCE = "ytm-song-radio"
@@ -139,7 +139,7 @@ def _resolve_video(video_id: object, song_id: object, artist: object, title: obj
 
 def station(*, video_id: str = "", song_id: str = "", artist: str = "",
             title: str = "", duration_sec: float = 0, want: int = 30,
-            exclude_library: bool = False,
+            exclude_library: bool = False, after: str = "",
             to_candidate: ToCandidate) -> list[Candidate]:
     """Ordered upcoming tracks for a song station, or [] without fallback."""
     want = max(1, min(int(want), 50))
@@ -150,11 +150,9 @@ def station(*, video_id: str = "", song_id: str = "", artist: str = "",
 
     provider_limit = min(MAX_PROVIDER_LIMIT, want + 1)
     try:
-        data = artists._lookup("get_watch_playlist", videoId=source_video,
-                               radio=True, limit=provider_limit)
+        rows, cursor = watch_queue.page(source_video, after, provider_limit)
     except Exception:
         return []
-    rows = data.get("tracks") if isinstance(data, dict) else None
     if not isinstance(rows, list):
         return []
 
@@ -170,27 +168,30 @@ def station(*, video_id: str = "", song_id: str = "", artist: str = "",
 
     owned = library.known_recordings() if exclude_library else set()
     out: list[Candidate] = []
-    seen_videos: set[str] = set()
+    seen_videos = {source_video, after}
     seen_recordings: set[tuple[str, str]] = set()
     for row in artists._station_rows(rows):
         try:
             candidate = to_candidate(row)
         except Exception:
             continue
-        if not _valid_video(candidate.videoId) or candidate.videoId == source_video:
+        if not _valid_video(candidate.videoId) or candidate.videoId in seen_videos:
             continue
         if not isinstance(candidate.title, str) or not candidate.title.strip():
             continue
         if _CONTROL.search(candidate.title) or _CONTROL.search(candidate.channel or ""):
             continue
-        if candidate.videoId in seen_videos:
-            continue
         key = _recording_key(candidate.channel, candidate.title)
         if not key[1] or key in source_keys or key in seen_recordings or key in owned:
             continue
+        if len(out) == want:
+            # A smaller client limit stopped inside this page. Resume from
+            # its last track rather than skipping the rest of the page.
+            cursor = ""
+            break
         seen_videos.add(candidate.videoId)
         seen_recordings.add(key)
         out.append(candidate)
-        if len(out) >= want:
-            break
+    if out:
+        watch_queue.remember(source_video, out[-1].videoId, cursor)
     return out

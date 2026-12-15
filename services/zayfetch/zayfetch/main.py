@@ -1240,7 +1240,7 @@ def radio(videoId: str = Query(default=""), songId: str = "", artist: str = Quer
           title: str = Query(default=""), durationSec: float = 0,
           limit: int = Query(20, ge=1, le=50), excludeLibrary: bool = False,
           artistBrowseId: str = "", stationArtist: str = "",
-          songRadio: bool = False) -> RadioResponse:
+          songRadio: bool = False, afterVideoId: str = "") -> RadioResponse:
     """Autoplay graph: an explicit artist station when requested, otherwise
     YTM watch-playlist radio first (their similarity graph), Last.fm
     crowd-similar resolved to playable uploads second, artist top-tracks
@@ -1251,6 +1251,8 @@ def radio(videoId: str = Query(default=""), songId: str = "", artist: str = Quer
     songs are skipped so only new music is returned."""
     if songRadio and (artistBrowseId or stationArtist):
         raise HTTPException(status_code=400, detail="cannot mix artist and song radio")
+    if afterVideoId and (not songRadio or not re.fullmatch(r"[A-Za-z0-9_-]{11}", afterVideoId)):
+        raise HTTPException(status_code=400, detail="invalid radio position")
     if artistBrowseId and not artists.valid_id(artistBrowseId):
         raise HTTPException(status_code=400, detail="invalid artist id")
     want = max(min(limit, 50), 1)
@@ -1258,7 +1260,7 @@ def radio(videoId: str = Query(default=""), songId: str = "", artist: str = Quer
         candidates = song_radio.station(
             video_id=videoId, song_id=songId, artist=artist, title=title,
             duration_sec=durationSec, want=want, exclude_library=excludeLibrary,
-            to_candidate=_ytmusic_candidate,
+            to_candidate=_ytmusic_candidate, after=afterVideoId,
         )
         return RadioResponse(candidates=candidates,
                              sources=[song_radio.SOURCE] if candidates else [])
