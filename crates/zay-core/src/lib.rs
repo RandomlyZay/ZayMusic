@@ -37,6 +37,20 @@ fn err(message: &str) -> CoreError {
         message: message.into(),
     }
 }
+fn apply_track_order(songs: &mut [Value], tracks: &Value) {
+    for song in songs {
+        if song["track"].as_u64().unwrap_or(0) == 0 {
+            if let Some(number) = song["id"]
+                .as_str()
+                .and_then(|id| tracks[id].as_u64())
+                .filter(|n| *n > 0)
+            {
+                song["track"] = json!(number);
+            }
+        }
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct NativeCore {
     queue: Mutex<Queue>,
@@ -57,6 +71,7 @@ pub struct NativeCore {
     radio: Mutex<radio::RadioState>,
     radio_done: Condvar,
     db: Mutex<Connection>,
+    artist_requests: Mutex<std::collections::HashMap<String, Arc<()>>>,
     download_commit: Mutex<()>,
     playlist_mutations: Mutex<()>,
     art_misses: Mutex<std::collections::HashSet<String>>,
@@ -142,6 +157,7 @@ impl NativeCore {
             radio: Mutex::new(radio::RadioState::default()),
             radio_done: Condvar::new(),
             db: Mutex::new(db),
+            artist_requests: Mutex::new(Default::default()),
             download_commit: Mutex::new(()),
             playlist_mutations: Mutex::new(()),
             art_misses: Mutex::new(Default::default()),
@@ -533,14 +549,7 @@ impl NativeCore {
                         "{}".into(),
                     ) {
                         if let Ok(order) = serde_json::from_str::<Value>(&order) {
-                            for song in songs.iter_mut() {
-                                if song["track"].as_u64().unwrap_or(0) == 0 {
-                                    let id = song["id"].as_str().unwrap_or("").to_string();
-                                    if let Some(track) = order["tracks"][&id].as_u64() {
-                                        song["track"] = json!(track);
-                                    }
-                                }
-                            }
+                            apply_track_order(songs, &order["tracks"]);
                         }
                     }
                 }

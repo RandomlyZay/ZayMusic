@@ -284,8 +284,11 @@ enum CatalogChange {
             }.value
             guard generation == request, music.core === core else { return }
             apply(value, keepRecentContexts: recentRequest != contextsGeneration)
-            if let ref, ref.kind == "artists", extra["artistReleasesPending"] as? Bool == true {
-                expandReleases(id: ref.id, core: core, request: request)
+            if let ref, ref.kind == "artists", !offline {
+                let order = !(value["pendingOrder"] as? [String] ?? []).isEmpty
+                if order || extra["artistReleasesPending"] as? Bool == true {
+                    finishArtist(id: ref.id, core: core, request: request, orderOnly: order)
+                }
             }
         } catch {
             guard generation == request else { return }
@@ -304,7 +307,7 @@ enum CatalogChange {
         }
         let response = decodeJSON(cached
             ? try core.cachedCollection(kind: "artistPage", id: ref.id)
-            : try core.artistPage(id: ref.id))
+            : try core.artistOverview(id: ref.id))
         let stage: ArtistPageStage = cached ? .cached : .overview
         return stage.collection(response) {
             decodeRows((try? core.cachedCollection(kind: "artistSongs", id: ref.id)) ?? "[]")
@@ -313,17 +316,26 @@ enum CatalogChange {
 
     /// Release expansion is independent of the initial load and pull-to-refresh.
     /// A newer request always owns the page, even if the old server call is slow.
-    private func expandReleases(id: String, core: NativeCore, request: Int) {
+    private func finishArtist(id: String, core: NativeCore, request: Int, orderOnly: Bool) {
         releaseTask = Task { [weak self] in
-            let expanded = await Task.detached(priority: .utility) {
-                guard let text = try? core.artistDiscography(id: id) else { return [String: Any]() }
+            guard !Task.isCancelled else { return }
+            let expanded = await Task.detached(priority: .utility) { () -> [String: Any] in
+                if orderOnly {
+                    guard let text = try? core.completeArtistOrder(id: id) else { return [:] }
+                    return ["artistSongs": decodeRows(text)]
+                }
+                guard let text = try? core.artistDiscography(id: id) else { return [:] }
                 return ArtistPageStage.expanded.collection(decodeJSON(text)) { [] }
             }.value
             guard let self, self.music?.core === core, self.collection?.id == id,
                   ReadRetryPolicy.isCurrent(request: request, generation: self.generation,
                                             cancelled: Task.isCancelled) else { return }
             self.releaseTask = nil
-            if expanded.isEmpty { self.releaseFailed() }
+            if orderOnly {
+                if let songs = expanded["artistSongs"] as? [[String: Any]], !songs.isEmpty {
+                    self.extra["artistSongs"] = songs
+                }
+            } else if expanded.isEmpty { self.releaseFailed() }
             else { self.apply(expanded) }
         }
     }

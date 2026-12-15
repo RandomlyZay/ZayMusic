@@ -487,6 +487,10 @@ impl NativeCore {
                     .map(|row| row["starred"].clone())
                     .unwrap_or(Value::Null);
             }
+        } else if kind == "artistPage" && value.is_null() {
+            if let Some(preview) = self.local_artist_preview(&id)? {
+                value = preview;
+            }
         }
         if value.is_object() {
             value["cached"] = json!(true);

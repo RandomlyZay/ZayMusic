@@ -190,3 +190,66 @@ fn a_mismatched_artist_never_gets_saved_over_the_requested_one() {
     assert_eq!(full["albums"], cached["albums"]);
     assert_eq!(full["context"], cached["context"]);
 }
+
+#[test]
+fn older_expansion_cannot_replace_newer_cached_page_or_queue() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        sync::mpsc,
+        time::Duration,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let root = Root::new("artist-overlap");
+    let core = root.core(&format!("http://{}", listener.local_addr().unwrap()));
+    let (start, started) = mpsc::channel();
+    let (resume, gate) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let request = || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut lines = BufReader::new(&stream).lines();
+            assert!(lines
+                .next()
+                .unwrap()
+                .unwrap()
+                .starts_with("GET /api/fetch/artist?"));
+            assert!(lines.any(|line| line.unwrap().is_empty()));
+            stream
+        };
+        let write = |mut stream: std::net::TcpStream, data: Value| {
+            let body = data.to_string();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        };
+        let old = request();
+        start.send(()).unwrap();
+        let new = request();
+        let mut fresh = page(true);
+        fresh["name"] = json!("New name");
+        fresh["candidates"][0]["videoId"] = json!("newTrack");
+        write(new, fresh);
+        gate.recv_timeout(Duration::from_secs(5)).unwrap();
+        write(old, page(true));
+    });
+    let first = core.clone();
+    let slow = std::thread::spawn(move || first.artist_discography(ARTIST.into()));
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let new = parse(&core.artist_discography(ARTIST.into()).unwrap());
+    resume.send(()).unwrap();
+    slow.join().unwrap().unwrap();
+    server.join().unwrap();
+    let cached = parse(
+        &core
+            .cached_collection("artistPage".into(), ARTIST.into())
+            .unwrap(),
+    );
+    assert_eq!(cached["title"], "New name");
+    let songs = parse(
+        &core
+            .cached_collection("artistSongs".into(), ARTIST.into())
+            .unwrap(),
+    );
+    assert_eq!(songs, new["topSongs"]);
+}

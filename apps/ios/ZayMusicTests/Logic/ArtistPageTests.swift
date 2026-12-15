@@ -59,4 +59,17 @@ final class ArtistPageTests: XCTestCase {
         XCTAssertEqual(extra?["artistSongs"] as? [[String: String]], library)
         XCTAssertEqual(extra?["artistReleasesPending"] as? Bool, false)
     }
+
+    func testFirstVisitUsesSyncWithoutASecondCacheReadAndCanRecoverOffline() {
+        let songs = [["id": "first"], ["id": "hit"]]
+        var preview: [String: Any] = ["topSongs": [songs[1]], "preview": true, "previewSongs": songs]
+        let saved = extras(.cached, preview)
+        XCTAssertEqual(saved["artistSongs"] as? [[String: String]], songs)
+        XCTAssertEqual(saved["artistReleasesPending"] as? Bool, true)
+        preview["offline"] = true
+        let offline = extras(.overview, preview)
+        XCTAssertEqual(offline["artistSongs"] as? [[String: String]], songs)
+        XCTAssertEqual(offline["artistReleasesPending"] as? Bool, false)
+        XCTAssertEqual(offline["artistReleasesFailed"] as? Bool, true)
+    }
 }

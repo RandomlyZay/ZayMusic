@@ -291,3 +291,134 @@ fn synced_artist_keeps_release_classification_from_stored_album_metadata() {
     assert_eq!(after["albums"][0]["year"], 2023);
     assert_eq!(after["albums"][0]["releaseTypes"], json!(["album"]));
 }
+
+#[test]
+fn first_synced_preview_also_works_for_stream_only_artists_offline() {
+    let root = Root::new("artist-stream-preview");
+    let server = Server::new(|_| None);
+    let core = root.core(&server.url);
+    let mut songs = alpha_songs();
+    songs.extend(bravo_songs());
+    core.cache_library(
+        json!({
+            "labels":[], "artists":[], "albums":[], "songs":songs, "removed":["a1"],
+            "listenLater":{"streamOnlyIds":["a1", "a2", "b1", "guest"]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let seed = parse(
+        &core
+            .cached_collection("artistPage".into(), "artist".into())
+            .unwrap(),
+    );
+    assert_eq!(seed["title"], "The Rivers");
+    assert_eq!(seed["preview"], true);
+    assert_eq!(ids(&seed["previewSongs"]), ["a2", "b1"]);
+    assert_eq!(ids(&seed["topSongs"]), ["b1", "a2"]);
+    assert!(server.routes().is_empty());
+    let offline = parse(&core.artist_page("artist".into()).unwrap());
+    assert_eq!(offline["offline"], true);
+    assert_eq!(offline["topSongs"], seed["topSongs"]);
+    assert_eq!(
+        ids(&parse(&core.artist_songs("artist".into()).unwrap())),
+        ["a2", "b1"]
+    );
+}
+
+#[test]
+fn duplicate_releases_and_unnumbered_tracks_keep_their_real_order_without_delaying_the_page() {
+    let root = Root::new("artist-order");
+    let server = Server::new(|r| match r.route().as_str() {
+        "GET /rest/getArtist" => Some(rest(json!({"artist":{
+            "id":"artist","name":"The Rivers","album":[
+                {"id":"a","name":"Alpha","songCount":3},
+                {"id":"a","name":"Alpha","songCount":3},
+                {"id":"b","name":"Beta","songCount":2}]
+        }}))),
+        "GET /rest/getTopSongs" => Some(rest(json!({"topSongs":{"song":[
+            {"id":"a1"},{"id":"removed","artistId":"artist"}
+        ]}}))),
+        "POST /api/fetch/library/album-orders" => {
+            assert_eq!(r.json()["albumIds"], json!(["a", "b"]));
+            Some(common::fetch(json!({"albums":{
+                "a":{"ids":["a1","a2","a3"],"tracks":{"a1":5,"a2":3,"a3":22}},
+                "b":{"ids":["b2","b1"],"tracks":{}}
+            }})))
+        }
+        _ => None,
+    });
+    let core = root.core(&server.url);
+    let songs = [("a","a1",0),("a","a2",0),("a","a3",1),("b","b1",0),("b","b2",0)].map(|(album,id,track)| {
+        json!({"id":id,"title":id,"artistId":"artist","artist":"The Rivers","albumId":album,"track":track})
+    });
+    core.cache_library(
+        json!({"labels":[],"artists":[],"albums":[],"songs":songs,"removed":["removed"]})
+            .to_string(),
+    )
+    .unwrap();
+    let page = parse(&core.artist_overview("artist".into()).unwrap());
+    assert_eq!(page["context"]["songCount"], 5);
+    assert_eq!(ids(&page["topSongs"]), ["a1"]);
+    assert_eq!(page["context"]["albumCount"], 2);
+    assert_eq!(page["pendingOrder"], json!(["a", "b"]));
+    assert_eq!(
+        server.routes(),
+        ["GET /rest/getArtist", "GET /rest/getTopSongs"]
+    );
+    server.take();
+    let ordered = parse(&core.complete_artist_order("artist".into()).unwrap());
+    assert_eq!(ids(&ordered), ["a3", "a2", "a1", "b2", "b1"]);
+    assert_eq!(ordered[0]["track"], 1);
+    assert_eq!(ordered[1]["track"], 3);
+    assert_eq!(ordered[2]["track"], 5);
+    assert_eq!(
+        parse(&core.complete_artist_order("artist".into()).unwrap()),
+        ordered
+    );
+    assert_eq!(server.routes(), ["POST /api/fetch/library/album-orders"]);
+    assert_eq!(parse(&core.artist_songs("artist".into()).unwrap()), ordered);
+}
+
+#[test]
+fn late_order_lookup_cannot_undo_an_edit() {
+    use std::{sync::mpsc, time::Duration};
+    let root = Root::new("artist-late-order");
+    let (send, started) = mpsc::channel();
+    let (resume, gate) = mpsc::channel();
+    let server = Server::new(move |r| {
+        assert_eq!(r.route(), "POST /api/fetch/library/album-orders");
+        send.send(()).unwrap();
+        gate.recv_timeout(Duration::from_secs(5)).unwrap();
+        Some(common::fetch(
+            json!({"albums":{"a":{"ids":["a1"],"tracks":{"a1":6}}}}),
+        ))
+    });
+    let core = root.core(&server.url);
+    core.setting(
+        "artistSongs:artist".into(),
+        Some(json!([{"id":"a1","albumId":"a","title":"Old"}]).to_string()),
+    )
+    .unwrap();
+    core.setting(
+        format!("collection:{}", json!(["artistPage", "artist"])),
+        Some(json!({"pendingOrder":["a"]}).to_string()),
+    )
+    .unwrap();
+    let loading = core.clone();
+    let old = std::thread::spawn(move || loading.complete_artist_order("artist".into()));
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let edited = json!([{"id":"a1","albumId":"a","title":"Edited"}]);
+    core.setting("artistSongs:artist".into(), Some(edited.to_string()))
+        .unwrap();
+    resume.send(()).unwrap();
+    assert!(old.join().unwrap().is_err());
+    assert_eq!(
+        parse(
+            &core
+                .cached_collection("artistSongs".into(), "artist".into())
+                .unwrap()
+        ),
+        edited
+    );
+}
