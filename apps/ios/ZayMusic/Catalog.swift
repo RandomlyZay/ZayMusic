@@ -294,7 +294,7 @@ enum CatalogChange {
                 if generation == request, error != nil { scheduleReadRetry(request: request) }
                 return
             }
-            let needsFixture = music.fixture && page == "Queue"
+            let needsFixture = music.fixture && page == "Queue" && music.playbackMode == .standard
                 && Self.seededFixturePages.insert(page).inserted
             let ref = collection
             if !loaded && rows.isEmpty && Self.showsSavedCopy(page), !music.fixture {

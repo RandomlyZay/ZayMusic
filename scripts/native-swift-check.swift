@@ -70,6 +70,7 @@ struct NativeSwiftCheck {
         precondition(streamingURL.hasPrefix("https:"))
         try core.deleteDownload(id: "offline")
         let server = ProcessInfo.processInfo.environment["NATIVE_FIXTURE_URL"]!
+        try checkSongRadio(NativeCore(server: server, directory: root.appendingPathComponent("song-radio").path))
         try checkArtistRadio(NativeCore(server: server, directory: root.appendingPathComponent("radio").path))
         let playlists = try NativeCore(server: server, directory: root.appendingPathComponent("playlists").path)
         try checkSearch(playlists)
@@ -113,7 +114,37 @@ struct NativeSwiftCheck {
             Thread.sleep(forTimeInterval: 0.01)
         }
         precondition(recent.first?["id"] as? String == "fixture-1", "Listening history must cross the Swift boundary")
-        print("Swift → UniFFI → Rust queue, artist radio, playback settings, offline catalog, search, playlist HTTP, artwork and listening history integration passed")
+        print("Swift → UniFFI → Rust queue, song and artist radio, playback settings, offline catalog, search, playlist HTTP, artwork and listening history integration passed")
+    }
+
+    static func checkSongRadio(_ core: NativeCore) throws {
+        try core.setAutoplay(enabled: false)
+        for id in ["fixture-1", "yt:fixtureNew1"] {
+            let seed = ["id": id, "title": "Fixture song 1", "artist": "ZayMusic"]
+            let before = decodeJSON(try core.queueCommand(command: encodeJSON([
+                "op": "set", "songs": [seed, ["id": "old", "title": "Previous queue"]]
+            ])))
+            let epoch = (before["playbackEpoch"] as! NSNumber).uint64Value
+            try core.savePlaybackPosition(epoch: epoch, songId: id, position: 42)
+            let request = songRadioRequest(seed)!
+            var command = request.selection
+            command["context"] = request.context
+            let snapshot = decodeJSON(try core.playRequest(request: core.beginPlaybackRequest(), command: encodeJSON(command)))
+            precondition(PlaybackMode(snapshot["context"] as! [String: Any]) == .songRadio)
+            precondition((snapshot["current"] as? [String: Any])?["id"] as? String == id)
+            precondition(snapshot["resumePosition"] as? Double == 42)
+            let loaded = try core.ensureRadio()
+            let queue = decodeJSON(try core.browse(page: "Queue", query: ""))["rows"] as! [[String: Any]]
+            precondition(loaded && queue.compactMap { $0["id"] as? String } ==
+                         ["yt:fixtureRad3", "yt:fixtureRad1", "yt:fixtureRad2"])
+            let next = decodeJSON(try core.queueCommand(command: encodeJSON(["op": "next"])))
+            precondition((next["current"] as? [String: Any])?["id"] as? String == "yt:fixtureRad3")
+            precondition(next["resumePosition"] as? Double == 0 && next["autoplay"] as? Bool == false)
+            let refilled = try core.ensureRadio()
+            let upcoming = decodeJSON(try core.browse(page: "Queue", query: ""))["rows"] as! [[String: Any]]
+            precondition(refilled && upcoming.compactMap { $0["id"] as? String } ==
+                         ["yt:fixtureRad1", "yt:fixtureRad2", "yt:fixtureRad5", "yt:fixtureRad4"])
+        }
     }
 
     static func checkArtistRadio(_ core: NativeCore) throws {

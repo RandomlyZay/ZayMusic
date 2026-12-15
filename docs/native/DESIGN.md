@@ -91,6 +91,11 @@ clients use the same palette.
   point when YouTube Music has no station. Shuffle My Library plays only saved
   tracks that credit the artist, including guest appearances. An empty selection
   leaves the current queue playing. Both choices preserve the Autoplay setting.
+- Start Radio in a song menu or Now Playing starts the selected song and
+  replaces the queue with YouTube Music’s station for that recording. The
+  current song keeps its position when selected. YouTube Music supplies the
+  order and refills, even with Autoplay off. If the station is unavailable,
+  the song keeps playing and the queue shows the error.
 - The + button opens labels. Each tap saves immediately, including offline.
   The checkmark and count update while the transfer runs in the background.
   Bulk edits only add labels. A heart is independent and requires a home for the song.

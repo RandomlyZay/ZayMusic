@@ -31,25 +31,26 @@ final class SongRadioTests: XCTestCase {
 
     func testRequestAcceptsStreamingSongAndStripsQueueBookkeeping() {
         let song: [String: Any] = [
-            "id": "yt:abc123",
+            "id": "yt:abc123_4-56",
             "browseKind": "songs",
             "title": "Stream",
             "artist": "Artist",
             "viaRadio": true,
+            "autoplay": true,
             "queueLane": "radio",
             "queueIndex": 4,
             "playlistId": "label",
             "playlistIndex": 9,
         ]
         let request = songRadioRequest(song)
-        XCTAssertEqual(request?.context["id"] as? String, "yt:abc123")
+        XCTAssertEqual(request?.context["id"] as? String, "yt:abc123_4-56")
         XCTAssertEqual(request?.context["name"] as? String, "Stream")
         let seeds = request?.selection["songs"] as? [[String: Any]] ?? []
         XCTAssertEqual(seeds.count, 1)
         let seed = seeds.first ?? [:]
-        XCTAssertEqual(seed["id"] as? String, "yt:abc123")
+        XCTAssertEqual(seed["id"] as? String, "yt:abc123_4-56")
         XCTAssertEqual(seed["browseKind"] as? String, "songs")
-        for key in ["viaRadio", "queueLane", "queueIndex", "playlistId", "playlistIndex"] {
+        for key in ["viaRadio", "autoplay", "queueLane", "queueIndex", "playlistId", "playlistIndex"] {
             XCTAssertNil(seed[key], "\(key) should not travel with the seed")
         }
     }
@@ -66,8 +67,22 @@ final class SongRadioTests: XCTestCase {
         XCTAssertNil(songRadioRequest([:]))
         XCTAssertNil(songRadioRequest(["id": ""]))
         XCTAssertNil(songRadioRequest(["id": "   "]))
+        XCTAssertNil(songRadioRequest(["id": "yt:short"]))
+        XCTAssertNil(songRadioRequest(["id": "yt:abc123/4-56"]))
         XCTAssertNil(songRadioRequest(["id": "album-1", "browseKind": "albums", "title": "Album"]))
         XCTAssertNil(songRadioRequest(["id": "artist-1", "browseKind": "artists", "title": "Artist"]))
+    }
+
+    func testSongRadioWorksWithAutoplayOffWithoutChangingNormalPlayback() {
+        let mode = PlaybackMode(["kind": "songRadio", "id": "song"])
+        XCTAssertEqual(mode, .songRadio)
+        XCTAssertTrue(mode.isStation)
+        XCTAssertTrue(mode.canExtend(autoplay: false))
+        XCTAssertTrue(mode.canExtend(autoplay: true))
+        XCTAssertFalse(PlaybackMode([:]).isStation)
+        XCTAssertFalse(PlaybackMode(["kind": "playlists"]).canExtend(autoplay: false))
+        XCTAssertTrue(PlaybackMode(["kind": "artists", "artistMode": "radio"]).isStation)
+        XCTAssertFalse(PlaybackMode(["kind": "artists", "artistMode": "libraryShuffle"]).isStation)
     }
 
     func testSongRadioSourceAndHeaderLabels() {

@@ -113,6 +113,14 @@ belong in native settings or test command lines.
     and a stop after the last saved track. Repeat on a search artist with no
     saved songs and check the current queue stays intact. Verify an ordinary
     queue still has Autoplay on.
+16. With Autoplay off, long-press a saved song and choose Start Radio. Verify the
+    selected song plays immediately and the queue fills with YouTube Music
+    tracks. Choose Start Radio from Now Playing partway through a song and
+    listen for uninterrupted playback at the same position. Pause and resume
+    while the queue loads. Repeat from an online search result, skip near the
+    end of the queue and verify the station refills after relaunch. Start a
+    different album while a station loads and check that the album keeps its
+    track order and Autoplay is still off.
 
 ## Local validation
 

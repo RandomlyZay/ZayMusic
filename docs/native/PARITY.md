@@ -38,6 +38,7 @@ impossible. Evidence levels used below:
 | Woven fresh-song shuffle sparse/dense | Weave order, cancellation, fallback; core test | Code audit (Fresh shuffle menu) | Code audit (collection menu) |
 | Autoplay/radio fetch, dedup, refill, cancellation | Core test | Code audit (toggle, refill) | Code audit (toggle, refill) |
 | Artist Radio and Shuffle My Library | Station refill, saved credits, restore and cancellation tests | Paused | Swift logic and bridge tests, menu taps pending on iPhone |
+| Start Radio from a song | YouTube Music order, continuation, restore and late response tests | Paused | Swift logic and bridge tests, uninterrupted playback pending on iPhone |
 | YouTube preview playback, warm next URLs | Next-two warming; core test | Code audit | Code audit |
 | Gapless native playback | Stable shared lookahead | Handoff driver (three offline items advance); audible gaps need listening | Unit test (AVQueuePlayer prepared items); audible gaps need listening |
 | ReplayGain attenuation only | Core test | Handoff driver (per-track gain) | Per-item gain with a +4 dB target adjustment capped at unity (Swift logic tests) |

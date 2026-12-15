@@ -15,6 +15,7 @@ import Observation
     var loadingStation = false
     var startingStationID: String?
     var playContext: [String: Any] = [:]
+    var playbackMode: PlaybackMode { PlaybackMode(playContext) }
     var storageBytes: UInt64 = 0
     var savedSongs = SavedSongs()
     var listenLater = ListenLaterState()

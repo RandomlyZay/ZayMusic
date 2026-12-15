@@ -45,7 +45,7 @@ struct SongMenu: View {
             Button { music.action("playLast", song) } label: {
                 Label("Add to queue", systemImage: "text.append")
             }
-            if songRadioRequest(song) != nil {
+            if canStartSongRadio(song) {
                 Button { music.startSongRadio(song) } label: {
                     Label("Start Radio", systemImage: "dot.radiowaves.left.and.right")
                         .frame(minHeight: 44)

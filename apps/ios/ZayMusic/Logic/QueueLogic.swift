@@ -1,5 +1,21 @@
 import Foundation
 
+/// A station or a saved-only shuffle overrides Autoplay for just this queue.
+enum PlaybackMode: Equatable {
+    case standard, songRadio, artistRadio, libraryShuffle
+
+    init(_ context: [String: Any]) {
+        switch ArtistRadioAction(context: context) {
+        case .artistRadio: self = .artistRadio
+        case .libraryShuffle: self = .libraryShuffle
+        case nil: self = context["kind"] as? String == "songRadio" ? .songRadio : .standard
+        }
+    }
+
+    var isStation: Bool { self == .songRadio || self == .artistRadio }
+    func canExtend(autoplay: Bool) -> Bool { self == .standard ? autoplay : isStation }
+}
+
 /// The two lanes the core's queue page names.
 enum QueueLane: String, Equatable {
     case priority

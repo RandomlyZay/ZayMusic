@@ -345,9 +345,11 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
                 self.radioTask = nil
                 if self.loadingStation { self.loadingStation = false }
                 self.applyModes(snapshot)
-                if !context.isEmpty { self.changes.send(.recentContexts) }
-                self.rebuild(start: self.wantsPlayback, tappedAt: tapped, snapshot: snapshot)
-                if ArtistRadioAction(context: self.playContext) == .artistRadio { self.requestRadio() }
+                if !context.isEmpty && self.playbackMode != .songRadio { self.changes.send(.recentContexts) }
+                if self.playbackMode != .songRadio || !self.keepRadioSeedPlaying(snapshot) {
+                    self.rebuild(start: self.wantsPlayback, tappedAt: tapped, snapshot: snapshot)
+                }
+                if self.playbackMode.isStation { self.requestRadio() }
             } catch {
                 guard let self, !Task.isCancelled, self.core === core, self.playbackIntent == intent else { return }
                 self.playbackTask = nil
@@ -356,6 +358,27 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
                 self.reportPlaybackFailure(failure)
             }
         }
+    }
+
+    /// Starting radio from Now Playing only replaces the upcoming tracks.
+    /// Leave the current item and its audio buffer in place.
+    private func keepRadioSeedPlaying(_ snapshot: [String: Any]) -> Bool {
+        guard let song = snapshot["current"] as? [String: Any], let id = song["id"] as? String,
+              currentSong["id"] as? String == id, let item = player.currentItem,
+              activeItemID == ObjectIdentifier(item), item.status != .failed else { return false }
+        resumeAfterRadio = false
+        primeTask?.cancel()
+        primeTask = nil
+        primedItemID = ObjectIdentifier(item)
+        for queued in player.items() where queued !== item { player.remove(queued) }
+        forgetItems(except: item)
+        currentSong = song
+        current = song["title"] as? String ?? current
+        applyGain(snapshot)
+        savePosition()
+        if wantsPlayback && !playing { resume() }
+        else { updatePlaybackStatus() }
+        return true
     }
 
     /// An unsuccessful selection can arrive while the old queue is waiting for its next song.
@@ -403,13 +426,14 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     }
 
     private var canExtendQueue: Bool {
-        ArtistRadioAction.canExtend(playContext, autoplay: autoplay)
+        playbackMode.canExtend(autoplay: autoplay)
     }
 
     func requestRadio() {
-        guard !fixture, wantsPlayback, canExtendQueue, radioTask == nil, let core else { return }
+        guard !fixture || playbackMode == .songRadio,
+              wantsPlayback, canExtendQueue, radioTask == nil, let core else { return }
         let intent = playbackIntent
-        if ArtistRadioAction(context: playContext) == .artistRadio && player.items().count <= 1 {
+        if playbackMode.isStation && radioError.isEmpty && player.items().count <= 1 {
             loadingStation = true
         }
         radioTask = Task {
@@ -426,6 +450,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             }
             // Surface the core's radio error (or clear it) without changing the queue.
             let snapshot = decodeJSON((try? core.queueCommand(command: playbackQueueView)) ?? "{}")
+            let hadError = !self.radioError.isEmpty
             self.applyModes(snapshot)
             guard self.wantsPlayback else { return }
             // A skip during the first station request supersedes its UI
@@ -435,7 +460,11 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
                 self.resumeAfterRadio = false
                 let snapshot = self.command(["op": "next"])
                 if snapshot["continue"] as? Bool == true { self.rebuild(snapshot: snapshot) }
-            } else if extended { self.topUpUpcoming() }
+            } else if extended || (ready && self.playbackMode.isStation && self.player.items().count <= 1) {
+                self.topUpUpcoming()
+            } else if !ready && !hadError && !self.radioError.isEmpty && self.playbackMode == .songRadio {
+                self.toasts.show("YouTube Music couldn’t load more songs for this station.", style: .info)
+            }
         }
     }
     func setAutoplay(_ enabled: Bool) {
@@ -715,7 +744,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     }
     private func reachedQueueEnd() {
         playing = false
-        let libraryShuffle = ArtistRadioAction(context: playContext) == .libraryShuffle
+        let libraryShuffle = playbackMode == .libraryShuffle
         if libraryShuffle && playbackTask == nil { wantsPlayback = false }
         resumeAfterRadio = wantsPlayback && !libraryShuffle
         updatePlaybackStatus()
@@ -761,6 +790,9 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         player.playImmediately(atRate: 1)
         updatePlaybackStatus()
         if let item = player.currentItem { scheduleUpcomingPriming(item) }
+        // A station can finish loading in the core while paused, after this
+        // item was already marked as primed. Attach those songs on resume.
+        if playbackMode.isStation && player.items().count <= 1 { requestRadio() }
     }
     func pause() {
         _ = beginPlaybackIntent()

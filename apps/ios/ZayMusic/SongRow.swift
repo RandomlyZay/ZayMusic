@@ -58,6 +58,9 @@ struct SongRow: View {
         .accessibilityActions {
             Button("Play next") { music.action("playNext", song) }
             Button("Add to queue") { music.action("playLast", song) }
+            if canStartSongRadio(song) {
+                Button("Start Radio") { music.startSongRadio(song) }
+            }
             SongLikeButton(song: song, context: context)
             SongListenLaterButton(song: song)
         }

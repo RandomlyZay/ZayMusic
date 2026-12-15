@@ -13,7 +13,7 @@ struct NativeQueueSheet: View {
     @StateObject private var catalog = Catalog(page: "Queue")
 
     private var layout: QueueLayout {
-        QueueLayout(rows: catalog.rows, showsAutoplay: ArtistRadioAction(context: music.playContext) == nil)
+        QueueLayout(rows: catalog.rows, showsAutoplay: music.playbackMode == .standard)
     }
 
     var body: some View {
@@ -202,7 +202,7 @@ private struct QueueEmptyRow: View {
     @Environment(Music.self) private var music
 
     var body: some View {
-        let station = ArtistRadioAction(context: music.playContext) == .artistRadio
+        let station = music.playbackMode.isStation
         Group {
             if station && music.loadingStation {
                 HStack { ProgressView(); Text("Loading radio…") }

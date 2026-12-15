@@ -11,12 +11,6 @@ enum ArtistRadioAction: String {
         self.init(rawValue: value)
     }
 
-    /// An explicit artist session overrides Autoplay only for this queue.
-    static func canExtend(_ context: [String: Any], autoplay: Bool) -> Bool {
-        guard let mode = Self(context: context) else { return autoplay }
-        return mode == .artistRadio
-    }
-
     func detail(artist: String) -> String {
         switch self {
         case .artistRadio: return "\(artist) and similar artists"

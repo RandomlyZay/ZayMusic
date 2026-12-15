@@ -120,6 +120,37 @@ final class Screenshots: XCTestCase {
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: bar)
         waitForExpectations(timeout: 10)
     }
+    func testStartRadioFromSongMenuPreservesProviderOrder() {
+        let app = launchFixtures()
+        selectHome(app)
+        let album = app.buttons["shortcut-fixture-album-1"]
+        XCTAssertTrue(album.waitForExistence(timeout: 10))
+        album.tap()
+        let song = app.buttons["row-fixture-1"]
+        XCTAssertTrue(song.waitForExistence(timeout: 10))
+        song.press(forDuration: 0.8)
+        let radio = app.buttons["song-start-radio"]
+        XCTAssertTrue(radio.waitForExistence(timeout: 5))
+        capture("StartSongRadio", app: app)
+        radio.tap()
+        openQueueSheet(app: app)
+        let first = app.buttons["queue-row-yt:fixtureRad3"]
+        let second = app.buttons["queue-row-yt:fixtureRad1"]
+        let third = app.buttons["queue-row-yt:fixtureRad2"]
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertTrue(second.exists && third.exists)
+        XCTAssertLessThan(first.frame.minY, second.frame.minY)
+        XCTAssertLessThan(second.frame.minY, third.frame.minY)
+        XCTAssertFalse(app.switches["queue-autoplay"].exists)
+        XCTAssertFalse(app.buttons["queue-row-fixture-2"].exists)
+        capture("SongRadioQueue", app: app)
+        app.navigationBars["Play queue"].buttons["Done"].tap()
+        let actions = app.buttons["now-playing-actions"]
+        XCTAssertTrue(actions.waitForExistence(timeout: 10))
+        actions.tap()
+        XCTAssertTrue(radio.waitForExistence(timeout: 5))
+    }
+
     func testArtistRadioOffersAStationAndALibraryShuffle() {
         let app = launchFixtures()
         select("Search", title: "Search", app: app)

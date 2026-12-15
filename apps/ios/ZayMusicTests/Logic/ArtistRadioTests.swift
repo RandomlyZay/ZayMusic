@@ -78,9 +78,9 @@ final class ArtistRadioTests: XCTestCase {
         let radio = ["id": "artist", "kind": "artists", "name": "Waves", "artistMode": "radio"]
         let library = ["id": "artist", "kind": "artists", "name": "Waves", "artistMode": "libraryShuffle"]
         for enabled in [true, false] {
-            XCTAssertTrue(ArtistRadioAction.canExtend(radio, autoplay: enabled))
-            XCTAssertFalse(ArtistRadioAction.canExtend(library, autoplay: enabled))
-            XCTAssertEqual(ArtistRadioAction.canExtend(context, autoplay: enabled), enabled)
+            XCTAssertTrue(PlaybackMode(radio).canExtend(autoplay: enabled))
+            XCTAssertFalse(PlaybackMode(library).canExtend(autoplay: enabled))
+            XCTAssertEqual(PlaybackMode(context).canExtend(autoplay: enabled), enabled)
         }
         XCTAssertNil(ArtistRadioAction(context: ["kind": "albums", "artistMode": "radio"]))
         XCTAssertEqual(playerHeaderText(context: radio, viaRadio: true),

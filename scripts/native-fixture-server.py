@@ -125,6 +125,20 @@ def candidate(video, title, track=None, album='Fixture discovery album', art='')
             'url': f'https://www.youtube.com/watch?v={video}'}
 
 
+def song_radio(field):
+    if field('songId') != 'fixture-1' and field('videoId') != 'fixtureNew1':
+        return {'sources': [], 'candidates': []}
+    if field('afterVideoId') == 'fixtureRad2':
+        more = [candidate(f'fixtureRad{i}', f'Radio track {i}') for i in (1, 5, 4)]
+        return {'sources': ['ytm-song-radio'], 'candidates': more}
+    if field('afterVideoId'):
+        return {'sources': [], 'candidates': []}
+    # Deliberately non-alphabetical, with a repeated row and the original seed.
+    tracks = [candidate('fixtureNew1', 'Fixture song 1')]
+    tracks.extend(candidate(f'fixtureRad{i}', f'Radio track {i}') for i in (3, 1, 3, 2))
+    return {'sources': ['ytm-song-radio'], 'candidates': tracks}
+
+
 def discovery_album(art):
     return {'browseId': 'MPREfixture', 'title': 'Fixture discovery album', 'artist': 'ZayMusic', 'year': 2026,
             'thumbnails': [{'url': art, 'width': 300, 'height': 300}], 'score': 1.0, 'pinned': False}
@@ -188,7 +202,12 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             endpoint = url.path.removeprefix('/rest/').removesuffix('.view')
             playlist_id = field('playlistId') or field('id')
-            handled = self.management(url, endpoint, params, field, body) if MANAGEMENT else None
+            if url.path == '/api/fetch/radio' and field('songRadio') == 'true':
+                handled = (200, song_radio(field))
+            elif (endpoint == 'stream' and field('id') == 'fixture-1') or url.path.startswith('/api/fetch/preview/fixtureRad'):
+                handled = silent_wav()
+            else:
+                handled = self.management(url, endpoint, params, field, body) if MANAGEMENT else None
             if isinstance(handled, bytes):
                 self.send_response(200)
                 self.send_header('content-type', 'audio/wav')
