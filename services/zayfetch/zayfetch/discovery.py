@@ -393,6 +393,20 @@ def _public_search(method, *args, **kwargs):
     return getattr(_catalog.client, method)(*args, **kwargs)
 
 
+def album_info(browse_id: str) -> dict:
+    """Use the warm public catalog client, then the signed-in fallback."""
+    try:
+        info = _public_search("get_album", browse_id)
+        if isinstance(info, dict) and info:
+            return info
+    except Exception as e:
+        log.info("public album lookup failed (%s), trying authenticated fallback", type(e).__name__)
+    info = ytmusic_call("get_album", browse_id)
+    if not isinstance(info, dict):
+        raise ValueError("Invalid album response")
+    return info
+
+
 def ytmusic_call(method: str, *args, **kwargs):
     """Prefer Music's richer metadata. OAuth can fail on Music's browse
     endpoint while the same client still has access to YouTube Data API v3.

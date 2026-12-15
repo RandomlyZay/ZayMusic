@@ -279,3 +279,59 @@ def test_prefetch_is_nonblocking_and_only_expands_when_opened(provider):
     _settle()
     assert not _overview().hasMore
     assert provider.calls == Counter({"get_artist": 1, "get_artist_albums": 2, "get_playlist": 1})
+
+
+def test_slow_expansions_are_shared_across_retries_and_leave_room_for_another_artist(monkeypatch, provider):
+    blocked = ["UC" + letter * 22 for letter in "xy"]
+    started = threading.Event()
+    release = threading.Event()
+    seen = Counter()
+    lock = threading.Lock()
+
+    def lookup(method, key, *args, **kwargs):
+        if method == "get_artist":
+            info = _info(songs=None)
+            for kind in ("albums", "singles"):
+                info[kind]["browseId"] = key
+            return info
+        if key in blocked:
+            with lock:
+                seen[key] += 1
+                if sum(seen.values()) >= 4:
+                    started.set()
+            release.wait(5)
+        return provider(method, key, *args, **kwargs)
+
+    monkeypatch.setattr(artists, "_lookup", lookup)
+    monkeypatch.setattr(artists, "SHELF_DEADLINE", 0.1)
+    try:
+        for key in blocked:
+            assert artists.full(key, main._ytmusic_candidate).hasMore
+        assert started.wait(2)
+        assert artists.full(blocked[0], main._ytmusic_candidate).hasMore
+        assert not artists.full(ARTIST, main._ytmusic_candidate).hasMore
+        assert seen == {key: 2 for key in blocked}
+    finally:
+        release.set()
+        with artists._expanding_lock:
+            jobs = list(artists._expanding.values())
+        for job in jobs:
+            job.result(timeout=5)
+
+
+def test_shelf_timeout_cancels_queued_provider_calls(monkeypatch, provider):
+    from concurrent.futures import ThreadPoolExecutor
+    gate = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        holding = pool.submit(gate.wait, 5)
+        monkeypatch.setattr(artists, "_shelf_pool", pool)
+        monkeypatch.setattr(artists, "_songs_pool", pool)
+        monkeypatch.setattr(artists, "SHELF_DEADLINE", 0)
+        monkeypatch.setattr(artists, "POPULAR_DEADLINE", 0)
+        try:
+            page = artists.full(ARTIST, main._ytmusic_candidate)
+            assert page.hasMore and page.albums and page.singles
+        finally:
+            gate.set()
+            holding.result(timeout=5)
+    assert provider.calls == {"get_artist": 1}

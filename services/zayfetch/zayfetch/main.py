@@ -45,6 +45,7 @@ from .models import (
     Overrides,
     PreviewWarmRequest,
     AlbumSaveRequest,
+    AlbumOrdersRequest,
     RadioResponse,
     ResolveResponse,
     SearchResponse,
@@ -1643,6 +1644,12 @@ def album_save(body: AlbumSaveRequest) -> dict[str, Any]:
     return {"albumId": row.get("album_id")}
 
 
+@app.post("/library/album-orders", dependencies=[Depends(require_token)])
+def library_album_orders(body: AlbumOrdersRequest) -> dict[str, Any]:
+    """One compact response for the unnumbered releases of a synced artist."""
+    return {"albums": album_order.recover_batch(body.albumIds)}
+
+
 @app.get("/library/albums/{album_id}/order", dependencies=[Depends(require_token)])
 def library_album_order(album_id: str) -> dict[str, Any]:
     try:
@@ -2078,20 +2085,6 @@ def _track_duration(track: dict) -> float:
         return 0.0
 
 
-def _album_info(browse_id: str) -> dict:
-    """Use the warm public catalog client, then the signed-in fallback."""
-    try:
-        info = discovery._public_search("get_album", browse_id)
-        if isinstance(info, dict) and info:
-            return info
-    except Exception as e:
-        log.info("public album lookup failed (%s), trying authenticated fallback", type(e).__name__)
-    info = discovery.ytmusic_call("get_album", browse_id)
-    if not isinstance(info, dict):
-        raise ValueError("Invalid album response")
-    return info
-
-
 def _album_result(browse_id: str, info: dict) -> AlbumResult:
     explicit = info.get("isExplicit")
     return AlbumResult(
@@ -2158,7 +2151,7 @@ def _direct_album_candidates(
 def _open_album(browse_id: str, seed: dict | None = None) -> AlbumResponse:
     def load() -> AlbumResponse:
         try:
-            info = _album_info(browse_id)
+            info = discovery.album_info(browse_id)
             album = _album_result(browse_id, info)
             if seed:
                 album.title = album.title or seed.get("title") or ""

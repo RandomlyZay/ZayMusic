@@ -5,7 +5,7 @@ from zayfetch import album_order, main
 
 @pytest.fixture
 def lookup(monkeypatch):
-    monkeypatch.setattr(album_order, "_cache", {})
+    monkeypatch.setattr(album_order, "_cache", album_order.CatalogCache())
     songs = [
         {"id": "a", "title": "Bitrate", "duration": 88},
         {"id": "b", "title": "Fusion Core", "duration": 153},
@@ -26,6 +26,7 @@ def lookup(monkeypatch):
 
     monkeypatch.setattr(album_order, "_navidrome_get", lambda *a, **k: {"album": album})
     monkeypatch.setattr(album_order.discovery, "ytmusic_call", ytm)
+    monkeypatch.setattr(album_order.discovery, "_public_search", ytm)
     return album, canonical, calls
 
 
@@ -76,3 +77,44 @@ def test_endpoint_returns_order(lookup, monkeypatch):
     response = TestClient(main.app).get("/library/albums/local/order")
     assert response.status_code == 200
     assert response.json() == {"tracks": {"a": 3, "b": 1}}
+
+
+def test_batch_returns_only_order_with_stable_unsorted_ids_and_skips_failures(lookup, monkeypatch):
+    from fastapi.testclient import TestClient
+    album, _, calls = lookup
+    reads = []
+
+    def get(endpoint, id):
+        assert endpoint == "getAlbum"
+        reads.append(id)
+        if id == "missing":
+            raise RuntimeError("album missing")
+        return {"album": album}
+
+    monkeypatch.setattr(main, "TOKEN", "")
+    monkeypatch.setattr(album_order, "_navidrome_get", get)
+    client = TestClient(main.app)
+    response = client.post("/library/album-orders", json={"albumIds": ["local", "local", "missing", "dup"]})
+    assert response.status_code == 200
+    expected = {"tracks": {"a": 3, "b": 1}, "ids": ["a", "b"]}
+    assert response.json() == {"albums": {"local": expected, "dup": expected}}
+    assert sorted(reads) == ["dup", "local", "missing"]
+    assert calls == ["search", "get_album"]
+    assert "track" not in album["song"][0]
+    assert album_order.recover("local") == expected["tracks"]
+    assert calls == ["search", "get_album"]
+
+
+def test_batch_keeps_navidrome_order_when_the_edition_is_ambiguous(lookup):
+    _, canonical, _ = lookup
+    canonical["tracks"].append(canonical["tracks"][0].copy())
+    assert album_order.recover_batch(["one"]) == {"one": {"ids": ["a", "b"], "tracks": {}}}
+
+
+@pytest.mark.parametrize("ids", [[], ["a"] * 33, [""], ["a" * 129], ["ok", {}]])
+def test_batch_limits_work_before_provider_calls(lookup, ids, monkeypatch):
+    from fastapi.testclient import TestClient
+    monkeypatch.setattr(main, "TOKEN", "")
+    response = TestClient(main.app).post("/library/album-orders", json={"albumIds": ids})
+    assert response.status_code == 422
+    assert lookup[2] == []

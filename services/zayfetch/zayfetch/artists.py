@@ -62,11 +62,15 @@ class _Overview:
 
 _overviews = CatalogCache[_Overview](MAX_ENTRIES)
 _fulls = CatalogCache[ArtistResponse](MAX_ENTRIES)
-# Separate pools: a warm-up waits on shelf lookups and must never starve them.
-_shelf_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="artist-shelf")
+# Two warming artists can use four shelf workers. Leave a pair for a foreground
+# open, and never let a slow optional playlist displace an album or single.
+_shelf_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="artist-shelf")
+_songs_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="artist-songs")
 _warm_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="artist-warm")
 _warming: dict[str, Future] = {}
 _warming_lock = threading.Lock()
+_expanding: dict[tuple[str, ...], Future] = {}
+_expanding_lock = threading.Lock()
 
 
 def _release(row: Any, artist: str) -> ArtistRelease | None:
@@ -202,22 +206,41 @@ def _warm_page(browse_id: str, to_candidate: ToCandidate, preview: bool) -> None
         log.info("artist warm-up failed: %s", type(exc).__name__)
 
 
+def _expand(method: str, *args: str) -> Future:
+    """Reuse a slow in-flight browse even if its first caller has timed out."""
+    key = (method, *args)
+    pool, limit = (_songs_pool, POPULAR_LIMIT) if method == "get_playlist" else (_shelf_pool, None)
+    with _expanding_lock:
+        if (job := _expanding.get(key)) is not None and not job.done():
+            return job
+        job = _expanding[key] = pool.submit(_lookup, method, *args, limit=limit)
+
+    def done(finished: Future) -> None:
+        with _expanding_lock:
+            if _expanding.get(key) is finished:
+                del _expanding[key]
+
+    job.add_done_callback(done)
+    return job
+
+
 def _load_full(browse_id: str, to_candidate: ToCandidate) -> ArtistResponse:
     base, _ = _overview(browse_id, to_candidate)
     page = base.page.model_copy(deep=True)
     start = time.monotonic()
-    jobs = {kind: _shelf_pool.submit(_lookup, "get_artist_albums", key, params, limit=None)
+    jobs = {kind: _expand("get_artist_albums", key, params)
             for kind, (key, params) in base.shelves.items()}
-    songs = (_shelf_pool.submit(_lookup, "get_playlist", base.playlist, limit=POPULAR_LIMIT)
-             if base.playlist else None)
-    wait(jobs.values(), timeout=SHELF_DEADLINE)
+    songs = _expand("get_playlist", base.playlist) if base.playlist else None
+    _, pending = wait(jobs.values(), timeout=SHELF_DEADLINE)
+    for job in pending:
+        job.cancel()  # Drop queued work. Running requests have a transport timeout.
     more = False
     for kind, job in jobs.items():
         initial: list[ArtistRelease] = getattr(page, kind)
-        if not job.done() or job.exception() is not None:
+        if job in pending or job.cancelled() or job.exception() is not None:
             more = True
             log.info("artist %s shelf unavailable: %s", kind,
-                     "timeout" if not job.done() else type(job.exception()).__name__)
+                     "timeout" if job in pending or job.cancelled() else type(job.exception()).__name__)
             continue
         complete = _releases(job.result(), page.name)
         if not complete:

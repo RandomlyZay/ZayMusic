@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import logging
 import re
-import threading
-import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor, wait
 
 from . import discovery
+from .catalog_cache import CatalogCache
 from .importer import _navidrome_get
 
 log = logging.getLogger("zayfetch.album_order")
-_cache: dict[tuple[str, str], tuple[float, list[dict]]] = {}
-_lock = threading.Lock()
+_cache = CatalogCache[list[dict]]()
+_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="album-order")
+_BATCH_TIMEOUT = 12.0
 
 
 def _normalize(text: str) -> str:
@@ -22,10 +23,12 @@ def _normalize(text: str) -> str:
 
 def _tracklists(title: str, artist: str) -> list[dict]:
     key = (_normalize(title), _normalize(artist))
-    with _lock:
-        hit = _cache.get(key)
-        if hit and hit[0] > time.monotonic():
-            return hit[1]
+    matches, _ = _cache.get("\0".join(key), lambda: _find_releases(title, artist, key),
+                            lambda rows: 3600 if rows else 60)
+    return matches
+
+
+def _find_releases(title: str, artist: str, key: tuple[str, str]) -> list[dict]:
     matches = []
     results = discovery.ytmusic_call("search", f"{artist} {title}", filter="albums", limit=5)
     for result in results or []:
@@ -34,15 +37,11 @@ def _tracklists(title: str, artist: str) -> list[dict]:
                 or not any(_normalize(name) == key[1] for name in names)
                 or not result.get("browseId")):
             continue
-        info = discovery.ytmusic_call("get_album", result["browseId"])
+        info = discovery.album_info(result["browseId"])
         if (_normalize(info.get("title", "")) == key[0]
                 and any(_normalize(a.get("name", "")) == key[1]
                         for a in info.get("artists") or [])):
             matches.append(info)
-    with _lock:
-        if len(_cache) >= 64:
-            _cache.pop(next(iter(_cache)))
-        _cache[key] = (time.monotonic() + (3600 if matches else 60), matches)
     return matches
 
 
@@ -85,11 +84,19 @@ def match_order(songs: list[dict], tracks: list[dict]) -> dict[str, int]:
     return order
 
 
-def recover(album_id: str) -> dict[str, int]:
+def _album(album_id: str) -> tuple[dict, list[dict]]:
     album = _navidrome_get("getAlbum", id=album_id).get("album") or {}
     songs = album.get("song") or []
     if isinstance(songs, dict):
         songs = [songs]
+    return album, songs
+
+
+def recover(album_id: str) -> dict[str, int]:
+    return _recover(*_album(album_id))
+
+
+def _recover(album: dict, songs: list[dict]) -> dict[str, int]:
     if not songs or all((s.get("track") or 0) > 0 for s in songs):
         return {}
     # YTM exposes a flat album tracklist, not per-disc positions.
@@ -105,5 +112,20 @@ def recover(album_id: str) -> dict[str, int]:
         if orders and all(order == orders[0] for order in orders):
             return orders[0]
     except Exception as exc:
-        log.info("album order lookup unavailable for %r: %s", title, exc)
+        log.info("album order lookup unavailable: %s", type(exc).__name__)
     return {}
+
+
+def _release_order(album_id: str) -> dict:
+    album, songs = _album(album_id)
+    # Unmatched tracks still follow Navidrome's stable order within a disc.
+    return {"ids": [s["id"] for s in songs], "tracks": _recover(album, songs)}
+
+
+def recover_batch(album_ids: list[str]) -> dict[str, dict]:
+    """Return only ordering hints. The device already has the track metadata."""
+    jobs = {key: _pool.submit(_release_order, key) for key in dict.fromkeys(album_ids)}
+    done, pending = wait(jobs.values(), timeout=_BATCH_TIMEOUT)
+    for job in pending:
+        job.cancel()
+    return {key: job.result() for key, job in jobs.items() if job in done and job.exception() is None}

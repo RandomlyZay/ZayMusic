@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
@@ -369,3 +369,7 @@ class PreviewWarmRequest(BaseModel):
 class AlbumSaveRequest(BaseModel):
     title: str = Field(min_length=1, max_length=300)
     artist: str = Field(default="", max_length=300)
+
+
+class AlbumOrdersRequest(BaseModel):
+    albumIds: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(min_length=1, max_length=32)
