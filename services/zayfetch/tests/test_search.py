@@ -533,3 +533,26 @@ def test_cold_mixed_album_can_arrive_after_a_fast_filtered_song(monkeypatch):
     result = main._music_search(query, 20, include_videos=True)
     assert [ref.id for ref in result.search_order] == ["MPRErecord"]
     assert result.albums == [album] and result.candidates == [song]
+
+
+def test_only_an_exact_top_artist_prefetches_an_overview(monkeypatch):
+    key = "UC" + "c" * 22
+
+    def search(method, query, *, limit, filter=None):
+        if filter:
+            return []
+        artist = {"resultType": "artist", "artists": [{"name": "Zay Artist", "id": key}]}
+        if query == "zay artist":
+            return [{"resultType": "song", "videoId": "leadingSong", "title": "Top Track"}, artist]
+        return [artist]
+
+    calls = []
+    monkeypatch.setattr(main.discovery, "ytmusic_call", search)
+    monkeypatch.setattr(main.artists, "prefetch", lambda artist, _: calls.append(artist))
+    client = _client(monkeypatch)
+    for query in ["Zay Arti", "zay artist", "Different name"]:
+        assert client.get("/search", params={"q": query}).status_code == 200
+    assert not calls
+    # Use a distinct search job even when provider requests are shared by case.
+    assert client.get("/search", params={"q": '"Zay Artist"'}).status_code == 200
+    assert calls == [key]

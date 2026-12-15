@@ -167,17 +167,23 @@ def overview(browse_id: str, to_candidate: ToCandidate) -> ArtistResponse:
     ready = _fulls.peek(browse_id)
     if ready is not None:
         return ready.model_copy(deep=True)
-    found, fresh = _overview(browse_id, to_candidate)
-    if fresh and found.page.hasMore:
+    found, _ = _overview(browse_id, to_candidate)
+    if found.page.hasMore:
         _warm(browse_id, to_candidate)
     return found.page.model_copy(deep=True)
 
 
-def _warm(browse_id: str, to_candidate: ToCandidate) -> None:
+def prefetch(browse_id: str, to_candidate: ToCandidate) -> None:
+    """Prepare just the overview of an exact top artist hit, without delaying search."""
+    if valid_id(browse_id) and _fulls.peek(browse_id) is None and _overviews.peek(browse_id) is None:
+        _warm(browse_id, to_candidate, preview=True)
+
+
+def _warm(browse_id: str, to_candidate: ToCandidate, *, preview: bool = False) -> None:
     with _warming_lock:
         if browse_id in _warming or len(_warming) >= MAX_WARMING:
             return
-        job = _warming[browse_id] = _warm_pool.submit(_warm_full, browse_id, to_candidate)
+        job = _warming[browse_id] = _warm_pool.submit(_warm_page, browse_id, to_candidate, preview)
 
     def done(_: Future) -> None:
         with _warming_lock:
@@ -186,9 +192,12 @@ def _warm(browse_id: str, to_candidate: ToCandidate) -> None:
     job.add_done_callback(done)
 
 
-def _warm_full(browse_id: str, to_candidate: ToCandidate) -> None:
+def _warm_page(browse_id: str, to_candidate: ToCandidate, preview: bool) -> None:
     try:
-        full(browse_id, to_candidate)
+        if preview:
+            _overview(browse_id, to_candidate)
+        else:
+            full(browse_id, to_candidate)
     except Exception as exc:
         log.info("artist warm-up failed: %s", type(exc).__name__)
 

@@ -1177,8 +1177,12 @@ def search(q: str = Query(..., min_length=1), limit: int = Query(10, ge=1, le=50
     order = [hit for hit in order if hit.type == "artist"
              or (hit.type == "album" and hit.id in albums)
              or (hit.type == "song" and hit.id in keep)]
-    # Prepare just one exact song match. Partial keystrokes, albums and
-    # other results should not compete with actual playback.
+    # Speculate only on an exact match in first place. In particular, a
+    # partial artist name must never launch a discography crawl while typing.
+    if order and order[0].type == "artist" and len(q.strip()) >= 3:
+        hit = next((a for a in outcome.artists if a.browseId == order[0].id), None)
+        if hit and ranking._normalize(q) == ranking._normalize(hit.name):
+            artists.prefetch(hit.browseId, _ytmusic_candidate)
     first = seen.get(order[0].id) if order and order[0].type == "song" else None
     if not order and out:
         first = out[0]

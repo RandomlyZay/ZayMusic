@@ -261,3 +261,21 @@ def test_malformed_full_shelf_keeps_preview_and_retries(provider):
     provider.shelves["singles-params"] = [_album("MPREb_other", "Other")]
     recovered = artists.full(ARTIST, main._ytmusic_candidate)
     assert len(recovered.singles) == 2 and not recovered.hasMore
+
+
+def test_prefetch_is_nonblocking_and_only_expands_when_opened(provider):
+    provider.gate = threading.Event()
+    try:
+        artists.prefetch(ARTIST, main._ytmusic_candidate)
+        artists.prefetch(ARTIST, main._ytmusic_candidate)
+        assert len(artists._warming) == 1
+    finally:
+        provider.gate.set()
+    _settle()
+    assert provider.calls == Counter({"get_artist": 1})
+    artists.prefetch(ARTIST, main._ytmusic_candidate)
+    assert not artists._warming
+    assert _overview().hasMore
+    _settle()
+    assert not _overview().hasMore
+    assert provider.calls == Counter({"get_artist": 1, "get_artist_albums": 2, "get_playlist": 1})
