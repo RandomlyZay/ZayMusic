@@ -401,39 +401,80 @@ impl NativeCore {
         unsave: bool,
     ) -> Result<()> {
         let id = item["id"].as_str().unwrap_or("");
-        let patch = |value: &mut Value| {
+        let patch = |value: &mut Value| -> bool {
+            let mut changed = false;
             if let Some(edits) = edits.as_object() {
                 for (key, item) in edits {
+                    if value.get(key) != Some(item) {
+                        changed = true;
+                    }
                     value[key] = item.clone();
                 }
             }
+            changed
         };
-        let update_rows = |rows: &mut Vec<Value>, remove: bool| {
+        let update_rows = |rows: &mut Vec<Value>, remove: bool| -> (bool, bool) {
+            let matched = rows.iter().any(|row| row["id"] == id);
+            let mut changed = false;
             if remove {
+                let before = rows.len();
                 rows.retain(|row| row["id"] != id);
+                changed |= rows.len() != before;
             }
-            rows.iter_mut()
-                .filter(|row| row["id"] == id)
-                .for_each(&patch);
+            for row in rows.iter_mut().filter(|row| row["id"] == id) {
+                changed |= patch(row);
+            }
+            (changed, matched)
+        };
+        let owned_title = match kind {
+            "songs" => Some("Liked Songs"),
+            "albums" => Some("Albums"),
+            "artists" => Some("Artists"),
+            _ => None,
         };
         let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
-        let cached = {
-            let mut stmt = db
-                .prepare(
-                    "SELECT key,value FROM kv WHERE key LIKE 'browse:%' OR key LIKE 'collection:%' OR key LIKE 'artistSongs:%'",
-                )
-                .map_err(|_| err("Cannot read cache"))?;
+        db.execute(
+            "DELETE FROM kv WHERE (key LIKE 'browse:%' OR key LIKE 'collection:%' OR key LIKE 'artistSongs:%') AND NOT json_valid(value)",
+            [],
+        )
+        .map_err(|_| err("Cannot update cache"))?;
+        // Only read blobs that mention this ID, plus the owned library list when
+        // a save/edit may need to insert a missing row. Unrelated search pages
+        // stay untouched on disk.
+        let mut filters: Vec<&str> = Vec::new();
+        let mut params: Vec<String> = Vec::new();
+        if !id.is_empty() {
+            filters.push("instr(value, ?) > 0");
+            params.push(Value::String(id.to_owned()).to_string());
+        }
+        if let Some(title) = owned_title.filter(|_| !unsave && !deleting) {
+            let title = Value::String(title.to_owned()).to_string();
+            filters.push("(key LIKE ? OR instr(value, ?) > 0)");
+            params.push(format!("browse:[{title},%"));
+            params.push(format!("\"title\":{title}"));
+        }
+        let mut cached = Vec::new();
+        if !filters.is_empty() {
+            let sql = format!(
+                "SELECT key,value FROM kv WHERE (key LIKE 'browse:%' OR key LIKE 'collection:%' OR key LIKE 'artistSongs:%') AND ({})",
+                filters.join(" OR ")
+            );
+            let mut stmt = db.prepare(&sql).map_err(|_| err("Cannot read cache"))?;
             let rows = stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .query_map(rusqlite::params_from_iter(params.iter()), |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
                 .map_err(|_| err("Cannot read cache"))?;
-            rows.filter_map(|r| r.ok()).collect::<Vec<_>>()
-        };
+            cached.extend(rows.filter_map(|r| r.ok()));
+        }
         for (key, text) in cached {
             let Ok(mut value) = serde_json::from_str::<Value>(&text) else {
                 db.execute("DELETE FROM kv WHERE key=?1", [key])
                     .map_err(|_| err("Cannot update cache"))?;
                 continue;
             };
+            let mut changed = false;
+            let mut affected = false;
             let owned = matches!(
                 (value["title"].as_str().unwrap_or(""), kind),
                 ("Liked Songs", "songs") | ("Albums", "albums") | ("Artists", "artists")
@@ -444,22 +485,31 @@ impl NativeCore {
                 && catalog::is_remote_artist(id)
                 && value["title"] == "Library";
             if let Some(rows) = value.get_mut("rows").and_then(Value::as_array_mut) {
-                update_rows(rows, deleting || (owned && unsave) || remove_remote);
+                let (rows_changed, rows_matched) =
+                    update_rows(rows, deleting || (owned && unsave) || remove_remote);
+                changed |= rows_changed;
+                affected |= rows_matched;
                 if owned && !unsave && !deleting && !rows.iter().any(|row| row["id"] == id) {
                     let mut row = item.clone();
                     patch(&mut row);
                     rows.insert(0, row);
+                    changed = true;
                 }
             }
             if value["context"]["id"] == id {
-                patch(&mut value["context"]);
+                affected = true;
+                changed |= patch(&mut value["context"]);
             }
             if kind == "songs" {
                 if let Some(songs) = value.as_array_mut() {
-                    update_rows(songs, deleting);
+                    let (songs_changed, songs_matched) = update_rows(songs, deleting);
+                    changed |= songs_changed;
+                    affected |= songs_matched;
                 }
                 if let Some(top) = value.get_mut("topSongs").and_then(Value::as_array_mut) {
-                    update_rows(top, deleting);
+                    let (top_changed, top_matched) = update_rows(top, deleting);
+                    changed |= top_changed;
+                    affected |= top_matched;
                 }
             }
             if let Some(shelves) = value
@@ -469,30 +519,41 @@ impl NativeCore {
                 for shelf in shelves {
                     if shelf["kind"] == "songs" && kind == "songs" {
                         if let Some(rows) = shelf["items"].as_array_mut() {
-                            update_rows(rows, deleting);
+                            let (shelf_changed, shelf_matched) = update_rows(rows, deleting);
+                            changed |= shelf_changed;
+                            affected |= shelf_matched;
                         }
                     }
                 }
             }
-            if deleting && value.is_object() {
-                value["extra"]["sections"] = json!([]);
+            if deleting && value.is_object() && affected {
+                let empty = json!([]);
+                if value.pointer("/extra/sections") != Some(&empty) {
+                    value["extra"]["sections"] = empty;
+                    changed = true;
+                }
             }
-            db.execute(
-                "UPDATE kv SET value=?1 WHERE key=?2",
-                rusqlite::params![value.to_string(), key],
-            )
-            .map_err(|_| err("Cannot update cache"))?;
+            if changed {
+                db.execute(
+                    "UPDATE kv SET value=?1 WHERE key=?2",
+                    rusqlite::params![value.to_string(), key],
+                )
+                .map_err(|_| err("Cannot update cache"))?;
+            }
         }
-        for (table, column) in [("recent_songs", "song"), ("downloads", "meta")] {
-            let sql = format!("SELECT {column} FROM {table} WHERE id=?1");
-            if let Ok(text) = db.query_row(&sql, [id], |r| r.get::<_, String>(0)) {
-                if let Ok(mut value) = serde_json::from_str::<Value>(&text) {
-                    patch(&mut value);
-                    db.execute(
-                        &format!("UPDATE {table} SET {column}=?1 WHERE id=?2"),
-                        rusqlite::params![value.to_string(), id],
-                    )
-                    .map_err(|_| err("Cannot update local metadata"))?;
+        if !id.is_empty() && edits.as_object().is_some_and(|e| !e.is_empty()) {
+            for (table, column) in [("recent_songs", "song"), ("downloads", "meta")] {
+                let sql = format!("SELECT {column} FROM {table} WHERE id=?1");
+                if let Ok(text) = db.query_row(&sql, [id], |r| r.get::<_, String>(0)) {
+                    if let Ok(mut value) = serde_json::from_str::<Value>(&text) {
+                        if patch(&mut value) {
+                            db.execute(
+                                &format!("UPDATE {table} SET {column}=?1 WHERE id=?2"),
+                                rusqlite::params![value.to_string(), id],
+                            )
+                            .map_err(|_| err("Cannot update local metadata"))?;
+                        }
+                    }
                 }
             }
         }
