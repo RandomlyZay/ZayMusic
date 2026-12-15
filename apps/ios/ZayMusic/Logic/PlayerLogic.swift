@@ -8,6 +8,7 @@ struct PlayerHeaderText: Equatable {
 
 func queueSourceTitle(_ context: [String: Any]) -> String {
     guard let name = context["name"] as? String, !name.isEmpty else { return "Next up" }
+    if context["kind"] as? String == "songRadio" { return "From \(name) Radio" }
     switch ArtistRadioAction(context: context) {
     case .artistRadio: return "From \(name) Radio"
     case .libraryShuffle: return "Your songs by \(name)"
@@ -16,6 +17,13 @@ func queueSourceTitle(_ context: [String: Any]) -> String {
 }
 
 func playerHeaderText(context: [String: Any], viaRadio: Bool) -> PlayerHeaderText {
+    if context["kind"] as? String == "songRadio" {
+        guard let name = context["name"] as? String,
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return PlayerHeaderText(title: "Now playing")
+        }
+        return PlayerHeaderText(caption: "PLAYING FROM SONG RADIO", title: name)
+    }
     let mode = ArtistRadioAction(context: context)
     if viaRadio && mode == nil { return PlayerHeaderText(caption: "PLAYING FROM", title: "Autoplay") }
     guard let kind = context["kind"] as? String else { return PlayerHeaderText(title: "Now playing") }

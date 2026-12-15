@@ -528,6 +528,14 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         }
     }
 
+    func startSongRadio(_ song: [String: Any]) {
+        guard let request = songRadioRequest(song) else { return }
+        startPlayback(context: request.context, tapped: ProcessInfo.processInfo.systemUptime,
+                      failure: "Couldn’t start song radio.") {
+            request.selection
+        }
+    }
+
     func refreshUpcoming() {
         guard let core, let currentItem = player.currentItem else { return }
         for item in player.items() where item !== currentItem { player.remove(item) }
