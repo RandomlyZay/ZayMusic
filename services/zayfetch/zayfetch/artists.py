@@ -35,6 +35,8 @@ POPULAR_DEADLINE = 4.0
 POPULAR_LIMIT = 50
 MAX_ENTRIES = 64
 MAX_WARMING = 4
+STATION_LIMIT = 35
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 ToCandidate = Callable[[dict], Candidate]
 
@@ -59,6 +61,7 @@ class _Overview:
     # kind -> (shelf browseId, params) for shelves with more pages.
     shelves: dict[str, tuple[str, str]] = field(default_factory=dict)
     playlist: str | None = None
+    radioId: str | None = None
 
 
 @dataclass
@@ -140,6 +143,27 @@ def _tracks(rows: Any, to_candidate: ToCandidate) -> list[Candidate]:
     return list(out.values())
 
 
+def _station_rows(rows: Any) -> list[dict]:
+    """Normalize watch-playlist rows to the shape the shared song parser reads."""
+    out: list[dict] = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or row.get("isAvailable") is False:
+            continue
+        key = row.get("videoId")
+        title = row.get("title")
+        if not isinstance(key, str) or not _RELEASE_ID.fullmatch(key):
+            continue
+        if not isinstance(title, str) or not title.strip() or _CONTROL.search(title):
+            continue
+        item = dict(row)
+        if not isinstance(item.get("thumbnails"), list) and isinstance(item.get("thumbnail"), list):
+            item["thumbnails"] = item["thumbnail"]
+        if item.get("duration_seconds") is None and item.get("duration") is None and "length" in item:
+            item["duration_seconds"] = item["length"]
+        out.append(item)
+    return out
+
+
 def _shelf(info: dict, kind: str) -> dict:
     shelf = info.get(kind)
     return shelf if isinstance(shelf, dict) else {}
@@ -164,6 +188,9 @@ def _load_overview(browse_id: str, to_candidate: ToCandidate) -> _Overview:
     playlist = _shelf(info, "songs").get("browseId")
     if not isinstance(playlist, str) or not _RELEASE_ID.fullmatch(playlist):
         playlist = None
+    radio = info.get("radioId")
+    if not isinstance(radio, str) or not _RELEASE_ID.fullmatch(radio):
+        radio = None
     page = ArtistResponse(
         browseId=browse_id,
         name=name.strip(),
@@ -174,7 +201,7 @@ def _load_overview(browse_id: str, to_candidate: ToCandidate) -> _Overview:
         singles=_releases(_shelf(info, "singles").get("results"), name.strip()),
         hasMore=bool(shelves or playlist),
     )
-    return _Overview(page=page, shelves=shelves, playlist=playlist)
+    return _Overview(page=page, shelves=shelves, playlist=playlist, radioId=radio)
 
 
 def _overview(browse_id: str, to_candidate: ToCandidate) -> tuple[_Overview, bool]:
@@ -195,6 +222,21 @@ def overview(browse_id: str, to_candidate: ToCandidate) -> ArtistResponse:
     if found.page.hasMore:
         _warm(browse_id, to_candidate)
     return found.page.model_copy(deep=True)
+
+
+def artist_radio(browse_id: str, to_candidate: ToCandidate, limit: int = STATION_LIMIT) -> list[Candidate]:
+    """One public watch-playlist fetch from the cached overview's radioId."""
+    if not valid_id(browse_id):
+        return []
+    found, _ = _overview(browse_id, to_candidate)
+    if not found.radioId:
+        return []
+    data = _lookup("get_watch_playlist", playlistId=found.radioId, limit=STATION_LIMIT)
+    if not isinstance(data, dict):
+        return []
+    tracks = _tracks(_station_rows(data.get("tracks")), to_candidate)
+    return [track for track in tracks
+            if not _CONTROL.search(track.channel)][:max(0, min(limit, POPULAR_LIMIT))]
 
 
 def prefetch(browse_id: str, to_candidate: ToCandidate) -> None:
