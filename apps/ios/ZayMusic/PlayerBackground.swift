@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 struct PlayerBackground: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var tint = PlayerRGB.neutral
 

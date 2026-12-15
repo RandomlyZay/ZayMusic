@@ -7,7 +7,7 @@ func listenLaterCountText(_ count: Int) -> String {
 }
 
 struct ListenLaterScreen: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @State private var query = ""
 
     var body: some View {
@@ -57,7 +57,7 @@ private struct ListenLaterStatus: View {
 }
 
 private struct ListenLaterHeader: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     let songs: [[String: Any]]
     let saving: Bool
 
@@ -89,7 +89,7 @@ private struct ListenLaterHeader: View {
 }
 
 private struct ListenLaterSongRow: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     let entry: CatalogRow
     let songs: [[String: Any]]
 

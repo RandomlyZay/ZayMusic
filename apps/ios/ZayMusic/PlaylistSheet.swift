@@ -30,7 +30,7 @@ struct PlaylistSelection: Identifiable {
 }
 
 struct PlaylistPickerSheet: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model = PlaylistPickerModel()
     @State private var detent: PresentationDetent = .medium

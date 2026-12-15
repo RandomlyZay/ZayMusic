@@ -13,21 +13,8 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     MPMediaItemArtwork(boundsSize: image.size) { _ in image }
 }
 
-@MainActor final class Music: ObservableObject {
-    @Published var current = "Nothing playing"
-    @Published var playing = false
-    @Published private(set) var buffering = false
-    @Published var autoplay = true
-    @Published var currentSong: [String: Any] = [:]
-    @Published var shuffleOn = false
-    @Published var repeatMode = "off"
-    @Published var radioError = ""
-    /// The collection the queue was started from; empty for search results and shelves.
-    @Published var playContext: [String: Any] = [:]
-    @Published var storageBytes: UInt64 = 0
+@MainActor final class Music: MusicState {
     let librarySync = LibrarySync()
-    @Published var savedSongs = SavedSongs()
-    @Published var listenLater = ListenLaterState()
     let changes = PassthroughSubject<CatalogChange, Never>()
     let toasts: Toasts
     let downloadStates = DownloadStates()
@@ -67,6 +54,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     var fixture: Bool { nativeFixtureMode() }
     init(toasts: Toasts? = nil) {
         self.toasts = toasts ?? Toasts()
+        super.init()
         core = NativeEnvironment.shared.core
         downloads = NativeEnvironment.shared.downloads
         if let core {

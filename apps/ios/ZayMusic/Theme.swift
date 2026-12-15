@@ -51,7 +51,7 @@ enum ArtKind {
 
 /// Cover art from the shared core's gateway cache, over a deliberate gradient placeholder.
 struct ArtworkView: View {
-    @EnvironmentObject var music: Music
+    @Environment(Music.self) var music
     let item: [String: Any]
     var kind: ArtKind = .song
     var size: CGFloat = 48

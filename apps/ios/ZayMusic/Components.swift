@@ -43,7 +43,7 @@ struct FilterChip: View {
 
 /// Marks the song or collection that is playing. Still while paused and with Reduce Motion.
 struct PlayingIndicator: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {

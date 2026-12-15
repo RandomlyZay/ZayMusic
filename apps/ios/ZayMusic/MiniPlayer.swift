@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The enable switch keeps the system from reserving an empty accessory.
 struct SystemTabPlayer: ViewModifier {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     let open: () -> Void
 
     @ViewBuilder func body(content: Content) -> some View {
@@ -18,7 +18,7 @@ struct SystemTabPlayer: ViewModifier {
 
 /// The inset keeps the tab stacks mounted while the first song loads and when the queue is cleared.
 struct LegacyPlayerInset: ViewModifier {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     let open: () -> Void
 
     func body(content: Content) -> some View {
@@ -29,7 +29,7 @@ struct LegacyPlayerInset: ViewModifier {
 }
 
 private struct LegacyMiniPlayer: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     let open: () -> Void
 
     var body: some View {
@@ -65,7 +65,7 @@ private struct MiniPlayer: View {
 }
 
 private struct MiniPlayerTrack: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     let open: () -> Void
 
     var body: some View {
@@ -92,7 +92,7 @@ private struct MiniPlayerTrack: View {
 }
 
 private struct MiniPlayerProgress: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -110,7 +110,7 @@ struct TrackSkipButton: View {
         case previous, next
     }
 
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     let direction: Direction
     let font: Font
 
@@ -129,7 +129,7 @@ struct TrackSkipButton: View {
 }
 
 struct PlaybackToggleButton: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     var fullSize = false
 
     var body: some View {

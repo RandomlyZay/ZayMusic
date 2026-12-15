@@ -76,7 +76,7 @@ struct CollectionHeroActions: View {
 }
 
 private struct CollectionLibraryActions: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @EnvironmentObject private var presenter: Presenter
     @Environment(\.presentationHost) private var host
     let catalog: Catalog
@@ -146,7 +146,7 @@ private struct CollectionLibraryActions: View {
 }
 
 private struct CollectionPlaybackButtons: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     let title: String
     let kind: String
     let context: [String: Any]

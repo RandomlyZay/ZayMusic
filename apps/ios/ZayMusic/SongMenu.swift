@@ -10,7 +10,7 @@ struct SongMenu: View {
         var collection: CollectionRef?
     }
 
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @EnvironmentObject private var router: Router
     @EnvironmentObject private var presenter: Presenter
     @Environment(\.presentationHost) private var host
@@ -75,7 +75,7 @@ struct SongMenu: View {
 }
 
 struct SongLikeButton: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @EnvironmentObject private var presenter: Presenter
     @Environment(\.presentationHost) private var host
     let song: [String: Any]
@@ -90,7 +90,7 @@ struct SongLikeButton: View {
 }
 
 struct SongListenLaterButton: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     let song: [String: Any]
 
     var body: some View {

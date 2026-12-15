@@ -8,7 +8,7 @@ import SwiftUI
 /// indexes. Edit mode is always on so every song row shows its drag handle; no delete
 /// controls are attached, so removal lives in the long-press menu.
 struct NativeQueueSheet: View {
-    @EnvironmentObject var music: Music
+    @Environment(Music.self) var music
     @Environment(\.dismiss) private var dismiss
     @StateObject private var catalog = Catalog(page: "Queue")
 
@@ -101,7 +101,7 @@ private struct QueueHeadingRow: View {
 }
 
 private struct QueueNowPlayingRow: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
 
     var body: some View {
         HStack(spacing: 4) {
@@ -135,7 +135,7 @@ private struct QueueNowPlayingRow: View {
 }
 
 private struct QueueSongRow: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     let row: [String: Any]
     let entry: QueueEntry
 
@@ -171,7 +171,7 @@ private struct QueueSongRow: View {
 }
 
 private struct QueueAutoplayRow: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
 
     var body: some View {
         Toggle(isOn: Binding(get: { music.autoplay }, set: { music.setAutoplay($0) })) {

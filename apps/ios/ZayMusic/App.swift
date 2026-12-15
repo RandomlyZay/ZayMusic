@@ -2,14 +2,14 @@ import SwiftUI
 
 @main struct ZayMusicApp: App {
     @UIApplicationDelegateAdaptor(NativeAppDelegate.self) var appDelegate
-    @StateObject private var music = Music()
+    @State private var music = Music()
     @StateObject private var router = Router()
     @StateObject private var presenter = Presenter()
 
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .environmentObject(music)
+                .environment(music)
                 .environmentObject(router)
                 .environmentObject(music.toasts)
                 .environmentObject(music.downloadStates)
@@ -21,7 +21,7 @@ import SwiftUI
 }
 
 struct ContentView: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @EnvironmentObject private var router: Router
     @Environment(\.scenePhase) private var scenePhase
 

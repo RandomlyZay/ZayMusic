@@ -4,7 +4,7 @@ import SwiftUI
 /// shows its saved copy first, refreshes behind it, retries silently in the background
 /// when a read fails, and says plainly when it genuinely has nothing.
 struct CatalogListScreen: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @StateObject private var catalog: Catalog
 
     init(page: String) {
@@ -32,7 +32,7 @@ struct CatalogListScreen: View {
 }
 
 struct CatalogRows: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @ObservedObject var catalog: Catalog
 
     var body: some View {
@@ -112,7 +112,7 @@ struct CatalogPlaceholder: View {
 }
 
 private struct CatalogLifecycle: ViewModifier {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     let catalog: Catalog
 
     func body(content: Content) -> some View {

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Spotify-style Home: a greeting, recent shortcuts, then horizontal shelves from the core.
 struct HomeScreen: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @EnvironmentObject private var router: Router
     @StateObject private var catalog = Catalog(page: "Home")
 
@@ -68,7 +68,7 @@ private struct HomeShortcuts: View {
 }
 
 private struct HomeShortcutTile: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @EnvironmentObject private var router: Router
     let item: [String: Any]
 
@@ -156,7 +156,7 @@ private struct HomeSongShelf: View {
 }
 
 private struct HomeSongPage: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     let items: [[String: Any]]
     let page: [CatalogRow]
 

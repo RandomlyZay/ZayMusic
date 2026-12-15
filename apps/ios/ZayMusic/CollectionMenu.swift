@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct CollectionMenu: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @EnvironmentObject private var presenter: Presenter
     @Environment(\.presentationHost) private var host
     let item: [String: Any]

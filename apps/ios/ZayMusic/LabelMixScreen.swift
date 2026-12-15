@@ -3,7 +3,7 @@ import SwiftUI
 /// A mix is a view of its labels, never a new saved playlist. The order in
 /// which the listener picked the labels breaks ties for Match any.
 struct LabelMixScreen: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @State private var mode = LabelMatch.all
     @State private var groups: [[[String: Any]]] = []
     @State private var songs: [[String: Any]] = []
@@ -119,7 +119,7 @@ struct LabelMixScreen: View {
 }
 
 private struct LabelMixHeader: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     let labels: [CollectionRef]
     @Binding var mode: LabelMatch
     let songs: [[String: Any]]
@@ -149,7 +149,7 @@ private struct LabelMixHeader: View {
 }
 
 private struct LabelMixTracks: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     let songs: [[String: Any]]
     let entries: [CatalogRow]
 

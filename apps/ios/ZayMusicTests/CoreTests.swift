@@ -1,5 +1,5 @@
 import AVFoundation
-import Combine
+import Observation
 import XCTest
 @testable import ZayMusic
 final class CoreTests: XCTestCase {
@@ -93,12 +93,15 @@ final class NativePlaybackTests: XCTestCase {
         let music = Music()
         music.core = core
         let ended = expectation(description: "All three native items finish")
-        var began = false
-        let observation = music.$playing.sink { value in
-            if value { began = true }
-            else if began { ended.fulfill() }
+        func awaitStop() {
+            let playing = withObservationTracking { music.playing } onChange: {
+                Task { @MainActor in awaitStop() }
+            }
+            if !playing { ended.fulfill() }
         }
         music.rebuild()
+        XCTAssertTrue(music.playing)
+        awaitStop()
         await fulfillment(of: [ended], timeout: 15)
         let result = decodeJSON(try core.queueCommand(command: "{}"))
         let state = result["state"] as? [String: Any]
@@ -115,7 +118,6 @@ final class NativePlaybackTests: XCTestCase {
         XCTAssertEqual(recents.compactMap { $0["id"] as? String }, ["C", "B", "A"])
         // Auto-advance applies the same +4 dB target: -12 dB becomes -8 dB.
         XCTAssertEqual(music.player.volume, Float(pow(10, -8.0 / 20)), accuracy: 0.001)
-        withExtendedLifetime(observation) {}
     }
     private func silentWav() -> Data {
         let samples: UInt32 = 11025

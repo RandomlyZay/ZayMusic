@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct DownloadsScreen: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @State private var freeBytes: UInt64?
 
     var body: some View {

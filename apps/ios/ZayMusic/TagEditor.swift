@@ -3,7 +3,7 @@ import SwiftUI
 /// Stock form over the core's `editTags`, with metadata candidates from `metadataLookup`.
 /// Edits can't be swiped away unnoticed, and a bad year or track number never clears a tag.
 struct TagEditorSheet: View {
-    @EnvironmentObject var music: Music
+    @Environment(Music.self) var music
     @Environment(\.dismiss) private var dismiss
     let song: [String: Any]
     @State private var draft: TagDraft
@@ -132,7 +132,7 @@ private struct TagNumbersSection: View {
 }
 
 private struct TagLookupSection: View {
-    @EnvironmentObject var music: Music
+    @Environment(Music.self) var music
     let onApply: ([String: Any]) -> Void
     @State private var lookup: String
     @State private var candidates: [[String: Any]] = []

@@ -56,7 +56,7 @@ extension EnvironmentValues {
 }
 
 private struct AppPresentations: ViewModifier {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @EnvironmentObject private var presenter: Presenter
     let host: PresentationHost
 

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Library opens on labels. The picker reuses this list, keeping names and artwork in place.
 struct LibraryScreen: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @EnvironmentObject private var router: Router
     @StateObject private var catalog = Catalog(page: "Library")
     @State private var filter: String? = "playlists"
@@ -111,7 +111,7 @@ struct LibraryScreen: View {
 }
 
 private struct LibrarySection: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @EnvironmentObject private var router: Router
     @ObservedObject var catalog: Catalog
     let filter: String?
@@ -282,7 +282,7 @@ private struct LabelSelectRow: View {
 
 /// A saved playlist, album or artist. Play starts it; the swipe removes it from Your Library.
 private struct LibraryCollectionRow: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @EnvironmentObject private var presenter: Presenter
     @Environment(\.presentationHost) private var host
     let item: [String: Any]
@@ -351,7 +351,7 @@ private struct LibraryEmptyRow: View {
 /// Listen Later pinned under Liked Songs. It is not a label, so it never
 /// enters the mix picker; the labels below stay available beside it.
 private struct ListenLaterLibraryRow: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @EnvironmentObject private var router: Router
 
     private var subtitle: String {

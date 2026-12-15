@@ -11,7 +11,7 @@ struct SettingsScreen: View {
 }
 
 private struct DownloadsSettings: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
 
     var body: some View {
         Section {

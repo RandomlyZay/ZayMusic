@@ -4,7 +4,7 @@ import SwiftUI
 /// genre tiles when the field is empty, and mixed results the chips narrow without a new
 /// search. Everything the core can answer runs off the main thread through `Catalog`.
 struct SearchScreen: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @StateObject private var omnibar = Catalog(page: "Omnibar")
     @StateObject private var library = Catalog(page: "Search")
     @StateObject private var genres = Catalog(page: "Genres")
@@ -219,7 +219,7 @@ private struct GenreTile: View {
 /// The results for one query. A resolved playlist or album link gets a header and stock
 /// selection instead of the chip's filtering, because it is one collection, not a search.
 private struct SearchResults: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @EnvironmentObject private var presenter: Presenter
     @ObservedObject var catalog: Catalog
     let chip: SearchChip
@@ -458,7 +458,7 @@ private struct SearchRows: View {
 }
 
 private struct SearchResultRow: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     let entry: CatalogRow
     var featured = false
     let tapped: () -> Void

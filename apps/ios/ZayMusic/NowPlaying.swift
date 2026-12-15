@@ -44,7 +44,7 @@ private struct PlayerLayout: View {
 
 private struct PlayerHeader: View {
     @EnvironmentObject private var router: Router
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -97,7 +97,7 @@ private struct PlayerHeaderLabel: View {
 }
 
 private struct PlayerSongMenu: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
 
     var body: some View {
         Menu {
@@ -115,7 +115,7 @@ private struct PlayerSongMenu: View {
 }
 
 private struct PlayerArtworkAndDetails: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
 
     var body: some View {
         GeometryReader { proxy in
@@ -138,7 +138,7 @@ private struct PlayerArtworkAndDetails: View {
 }
 
 private struct PlayerTrack: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
 
     let artworkSize: CGFloat
 
@@ -154,7 +154,7 @@ private struct PlayerTrack: View {
 }
 
 private struct PlayerDetails: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
 
     var body: some View {
         HStack(spacing: 12) {
@@ -204,7 +204,7 @@ private struct PlayerTrackText: View {
 
 private struct CurrentSongSaveButton: View {
     @EnvironmentObject private var presenter: Presenter
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
 
     var body: some View {
         let song = music.currentSongRow
@@ -226,7 +226,7 @@ private struct CurrentSongSaveButton: View {
 }
 
 private struct PlayerControls: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
 
     var body: some View {
         VStack(spacing: 6) {
@@ -239,7 +239,7 @@ private struct PlayerControls: View {
 }
 
 private struct PlaybackScrubber: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @State private var scrub: Double?
 
     var body: some View {
@@ -285,7 +285,7 @@ private struct PlaybackScrubber: View {
 }
 
 private struct PlayerTransport: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
 
     var body: some View {
         HStack(spacing: 0) {

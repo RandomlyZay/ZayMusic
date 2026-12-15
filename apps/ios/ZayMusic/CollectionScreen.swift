@@ -83,7 +83,7 @@ private struct CollectionSortMenu: View {
 }
 
 private struct CollectionPageList: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @ObservedObject var catalog: Catalog
     let entries: [CatalogRow]
     let editingOrder: Bool
@@ -160,7 +160,7 @@ private struct CollectionEmptyRows: View {
 }
 
 private struct CollectionTrackRows: View {
-    @EnvironmentObject private var music: Music
+    @Environment(Music.self) private var music
     @ObservedObject var catalog: Catalog
     let entries: [CatalogRow]
     var editingOrder = false
