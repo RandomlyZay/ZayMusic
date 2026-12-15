@@ -500,3 +500,69 @@ fn remote_artist_unfollow_removes_only_matching_library_rows() {
     assert!(writes.contains(&("kv-update".into(), search_key)));
     assert!(writes.contains(&("kv-update".into(), artists_key)));
 }
+
+#[test]
+fn follow_reply_reconciles_other_devices_and_inserts_browsable_offline_rows() {
+    let server = Server::new(|r| match r.route().as_str() {
+        "POST /api/fetch/library/followed-artists" => Some(fetch(json!({"artists":[
+            {"id":"ytartist:UCB","name":" Other device "},
+            {"id":"ytartist:UCB","name":"duplicate"},
+            {"id":"invalid","name":"bad id"},
+            {"id":"ytartist:UCC","name":"New artist","artworkUrl":"portrait"}
+        ]}))),
+        "POST /api/fetch/library/followed-artists/unfollow" => Some(fetch(json!({"artists":[
+            {"id":"ytartist:UCB","name":"Other device"},
+            {"id":"ytartist:UCD","name":"Newest"}
+        ]}))),
+        _ => None,
+    });
+    let root = Root::new("offline-follow-list");
+    let core = root.core(&server.url);
+    core.cache_library(
+        json!({"labels":[], "albums":[], "songs":[], "removed":[],
+            "artists":[{"id":"ytartist:UCA","name":"Old follow"},{"id":"local","name":"Local"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let main = format!("browse:{}", json!(["Library", ""]));
+    let filtered = format!(
+        "browse:{}",
+        json!(["Library", json!({"filter":"albums"}).to_string()])
+    );
+    let artists = format!("browse:{}", json!(["Artists", ""]));
+    let playlist = format!("collection:{}", json!(["playlists", "fake"]));
+    let empty = json!({"title":"Library","kind":"library","rows":[]});
+    write(&core, &filtered, &empty);
+    write(
+        &core,
+        &artists,
+        &json!({"title":"Artists","rows":[{"id":"local"}]}),
+    );
+    write(
+        &core,
+        &playlist,
+        &json!({"title":"Artists","kind":"songs","rows":[]}),
+    );
+    for (op, other) in [("save", "ytartist:UCC"), ("unsave", "ytartist:UCD")] {
+        core.library_command(
+            json!({"op":op,"kind":"artists","item":{"id":"ytartist:UCC","name":"New artist"}})
+                .to_string(),
+        )
+        .unwrap();
+        let saved = read(&core, "library.followedArtists");
+        assert_eq!(ids(&saved), ["ytartist:UCB", other]);
+        assert_eq!(saved[0]["name"], "Other device");
+        let rows = &read(&core, &main)["rows"];
+        assert_eq!(ids(rows), ["liked", "local", "ytartist:UCB", other]);
+        assert_eq!(rows[3]["browseKind"], "artists");
+        assert_eq!(rows[3]["remote"], true);
+        assert_eq!(
+            ids(&read(&core, &artists)["rows"]),
+            ["local", "ytartist:UCB", other]
+        );
+        assert_eq!(read(&core, &filtered), empty);
+        assert_eq!(read(&core, &playlist)["rows"], json!([]));
+    }
+    assert_eq!(server.routes().len(), 2);
+}

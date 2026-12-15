@@ -30,38 +30,31 @@ impl NativeCore {
                         .unwrap_or("")
                         .trim()
                         .to_owned();
-                    let (reply, mut follows): (String, Vec<Value>) = if op == "save" {
-                        let reply = self.api(
-                            "fetch".into(),
-                            "library/followed-artists".into(),
-                            "POST".into(),
-                            json!({"id":id,"name":name,"artworkUrl":item["artworkUrl"]}).to_string(),
-                        )?;
-                        let follows = self
-                            .followed_artists()
-                            .into_iter()
-                            .filter(|row| row["id"] != id)
-                            .collect();
-                        (reply, follows)
+                    let artist = json!({"id":id,"name":name,"artworkUrl":item["artworkUrl"]});
+                    let (endpoint, payload) = if op == "save" {
+                        ("library/followed-artists", artist.clone())
                     } else {
-                        let reply = self.api(
-                            "fetch".into(),
-                            "library/followed-artists/unfollow".into(),
-                            "POST".into(),
-                            json!({"id":id}).to_string(),
-                        )?;
-                        let follows = self
-                            .followed_artists()
-                            .into_iter()
-                            .filter(|row| row["id"] != id)
-                            .collect();
-                        (reply, follows)
+                        ("library/followed-artists/unfollow", json!({"id":id}))
                     };
-                    if op == "save" {
-                        if let Some(url) = item["artworkUrl"].as_str() {
-                            follows.push(json!({"id":id,"name":name,"artworkUrl":url}));
-                        } else {
-                            follows.push(json!({"id":id,"name":name}));
+                    let reply = self.api(
+                        "fetch".into(),
+                        endpoint.into(),
+                        "POST".into(),
+                        payload.to_string(),
+                    )?;
+                    // The server's list includes changes from the user's other devices.
+                    // Older versions may only acknowledge the mutation.
+                    let data: Value = serde_json::from_str(&reply).unwrap_or_default();
+                    let mut follows = if data["artists"].is_array() {
+                        catalog::remote_artists(&data["artists"])
+                    } else {
+                        self.followed_artists()
+                    };
+                    if op == "unsave" {
+                        follows.retain(|row| row["id"] != id);
+                    } else if !follows.iter().any(|row| row["id"] == id) {
+                        if let Some(added) = catalog::remote_artist_row(&artist) {
+                            follows.push(added);
                         }
                     }
                     self.setting(
@@ -401,6 +394,21 @@ impl NativeCore {
         unsave: bool,
     ) -> Result<()> {
         let id = item["id"].as_str().unwrap_or("");
+        let remote = kind == "artists" && catalog::is_remote_artist(id);
+        let follows = remote.then(|| self.followed_artists());
+        let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
+        // Legacy keys predate the JSON [page, query] / [kind, id] format.
+        // Test keys first so modern blobs are only parsed if they match below.
+        db.execute(
+            "DELETE FROM kv WHERE (key GLOB 'browse:*' OR key GLOB 'collection:*')
+             AND instr(key, ':[') = 0 AND NOT json_valid(value)",
+            [],
+        )
+        .map_err(|_| err("Cannot clean cache"))?;
+        if id.is_empty() || (!deleting && edits.as_object().is_none_or(|fields| fields.is_empty()))
+        {
+            return Ok(());
+        }
         let patch = |value: &mut Value| -> bool {
             let mut changed = false;
             if let Some(edits) = edits.as_object() {
@@ -414,59 +422,46 @@ impl NativeCore {
             changed
         };
         let update_rows = |rows: &mut Vec<Value>, remove: bool| -> (bool, bool) {
-            let matched = rows.iter().any(|row| row["id"] == id);
-            let mut changed = false;
             if remove {
                 let before = rows.len();
                 rows.retain(|row| row["id"] != id);
-                changed |= rows.len() != before;
+                let removed = before != rows.len();
+                return (removed, removed);
             }
+            let (mut changed, mut matched) = (false, false);
             for row in rows.iter_mut().filter(|row| row["id"] == id) {
+                matched = true;
                 changed |= patch(row);
             }
             (changed, matched)
         };
-        let owned_title = match kind {
-            "songs" => Some("Liked Songs"),
-            "albums" => Some("Albums"),
-            "artists" => Some("Artists"),
-            _ => None,
+        let owned_prefix = match kind {
+            "songs" => r#"browse:["Liked Songs","#,
+            "albums" => r#"browse:["Albums","#,
+            "artists" => r#"browse:["Artists","#,
+            _ => "",
         };
-        let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
-        db.execute(
-            "DELETE FROM kv WHERE (key LIKE 'browse:%' OR key LIKE 'collection:%' OR key LIKE 'artistSongs:%') AND NOT json_valid(value)",
-            [],
-        )
-        .map_err(|_| err("Cannot update cache"))?;
-        // Only read blobs that mention this ID, plus the owned library list when
-        // a save/edit may need to insert a missing row. Unrelated search pages
-        // stay untouched on disk.
-        let mut filters: Vec<&str> = Vec::new();
-        let mut params: Vec<String> = Vec::new();
-        if !id.is_empty() {
-            filters.push("instr(value, ?) > 0");
-            params.push(Value::String(id.to_owned()).to_string());
-        }
-        if let Some(title) = owned_title.filter(|_| !unsave && !deleting) {
-            let title = Value::String(title.to_owned()).to_string();
-            filters.push("(key LIKE ? OR instr(value, ?) > 0)");
-            params.push(format!("browse:[{title},%"));
-            params.push(format!("\"title\":{title}"));
-        }
-        let mut cached = Vec::new();
-        if !filters.is_empty() {
-            let sql = format!(
-                "SELECT key,value FROM kv WHERE (key LIKE 'browse:%' OR key LIKE 'collection:%' OR key LIKE 'artistSongs:%') AND ({})",
-                filters.join(" OR ")
-            );
-            let mut stmt = db.prepare(&sql).map_err(|_| err("Cannot read cache"))?;
+        let inserting = edits["starred"].is_string();
+        // Search for the JSON-escaped ID. Only the owning lists can gain a
+        // new row, and a collection named "Artists" is never an owning list.
+        let cached = {
+            let mut stmt = db.prepare(
+                r#"SELECT key,value FROM kv
+                   WHERE (key LIKE 'browse:%' OR key LIKE 'collection:%' OR key LIKE 'artistSongs:%')
+                     AND (instr(value, ?1) > 0 OR key LIKE ?2
+                          OR (?3 AND key LIKE 'browse:["Library",%'))"#
+            ).map_err(|_| err("Cannot read cache"))?;
+            let owned = ((inserting || remote) && !owned_prefix.is_empty())
+                .then(|| format!("{owned_prefix}%"));
             let rows = stmt
-                .query_map(rusqlite::params_from_iter(params.iter()), |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                })
+                .query_map(
+                    rusqlite::params![json!(id).to_string(), owned, remote],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
                 .map_err(|_| err("Cannot read cache"))?;
-            cached.extend(rows.filter_map(|r| r.ok()));
-        }
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| err("Cannot read cache"))?
+        };
         for (key, text) in cached {
             let Ok(mut value) = serde_json::from_str::<Value>(&text) else {
                 db.execute("DELETE FROM kv WHERE key=?1", [key])
@@ -475,21 +470,16 @@ impl NativeCore {
             };
             let mut changed = false;
             let mut affected = false;
-            let owned = matches!(
-                (value["title"].as_str().unwrap_or(""), kind),
-                ("Liked Songs", "songs") | ("Albums", "albums") | ("Artists", "artists")
-            );
-            // An unfollowed remote artist also leaves the cached Library rows.
-            let remove_remote = unsave
-                && kind == "artists"
-                && catalog::is_remote_artist(id)
-                && value["title"] == "Library";
+            let owned = !owned_prefix.is_empty() && key.starts_with(owned_prefix);
+            let library = key.starts_with(r#"browse:["Library","#);
             if let Some(rows) = value.get_mut("rows").and_then(Value::as_array_mut) {
                 let (rows_changed, rows_matched) =
-                    update_rows(rows, deleting || (owned && unsave) || remove_remote);
+                    update_rows(rows, deleting || (unsave && (owned || (library && remote))));
                 changed |= rows_changed;
                 affected |= rows_matched;
-                if owned && !unsave && !deleting && !rows.iter().any(|row| row["id"] == id) {
+                if let Some(saved) = follows.as_ref().filter(|_| owned || library) {
+                    changed |= reconcile_follows(rows, saved, &key, library);
+                } else if owned && inserting && !rows_matched {
                     let mut row = item.clone();
                     patch(&mut row);
                     rows.insert(0, row);
@@ -541,7 +531,7 @@ impl NativeCore {
                 .map_err(|_| err("Cannot update cache"))?;
             }
         }
-        if !id.is_empty() && edits.as_object().is_some_and(|e| !e.is_empty()) {
+        if edits.as_object().is_some_and(|e| !e.is_empty()) {
             for (table, column) in [("recent_songs", "song"), ("downloads", "meta")] {
                 let sql = format!("SELECT {column} FROM {table} WHERE id=?1");
                 if let Ok(text) = db.query_row(&sql, [id], |r| r.get::<_, String>(0)) {
@@ -559,4 +549,49 @@ impl NativeCore {
         }
         Ok(())
     }
+}
+
+/// Keep the offline Library and Artists lists in sync with the authoritative
+/// remote follows. Preserve the liked shortcut, local artists and client sort keys.
+fn reconcile_follows(rows: &mut Vec<Value>, follows: &[Value], key: &str, library: bool) -> bool {
+    let query = key
+        .strip_prefix("browse:")
+        .and_then(|s| serde_json::from_str::<[String; 2]>(s).ok())
+        .map(|[_, query]| query)
+        .unwrap_or_default();
+    let options: Value = serde_json::from_str(&query).unwrap_or_else(|_| json!({"text":query}));
+    let include = !library || matches!(options["filter"].as_str(), None | Some("all" | "artists"));
+    let filter = if library {
+        options["text"].as_str().unwrap_or("").to_lowercase()
+    } else {
+        String::new()
+    };
+    let mut wanted: std::collections::HashSet<_> = follows
+        .iter()
+        .filter(|row| {
+            include
+                && (filter.is_empty()
+                    || row["name"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&filter))
+        })
+        .filter_map(|row| row["id"].as_str())
+        .collect();
+    let previous = rows.len();
+    rows.retain(|row| match row["id"].as_str() {
+        Some(id) if catalog::is_remote_artist(id) => wanted.remove(id),
+        _ => true,
+    });
+    let changed = rows.len() != previous || !wanted.is_empty();
+    for artist in follows
+        .iter()
+        .filter(|row| row["id"].as_str().is_some_and(|id| wanted.contains(id)))
+    {
+        let mut row = artist.clone();
+        row["browseKind"] = json!("artists");
+        rows.push(row);
+    }
+    changed
 }

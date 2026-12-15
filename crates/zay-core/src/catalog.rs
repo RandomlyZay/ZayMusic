@@ -109,12 +109,13 @@ pub(crate) fn is_remote_artist(id: &str) -> bool {
     })
 }
 
-fn remote_artist_row(artist: &Value) -> Option<Value> {
+pub(crate) fn remote_artist_row(artist: &Value) -> Option<Value> {
     let id = artist["id"].as_str().filter(|id| is_remote_artist(id))?;
     let name = artist["name"]
         .as_str()
         .or(artist["title"].as_str())
-        .filter(|name| !name.trim().is_empty())?;
+        .map(str::trim)
+        .filter(|name| !name.is_empty())?;
     let mut row = json!({"id": id, "name": name, "remote": true, "starred": true});
     if let Some(url) = artist["artworkUrl"].as_str() {
         row["artworkUrl"] = json!(url);
@@ -125,6 +126,15 @@ fn remote_artist_row(artist: &Value) -> Option<Value> {
     Some(row)
 }
 
+pub(crate) fn remote_artists(value: &Value) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    list(value)
+        .iter()
+        .filter_map(remote_artist_row)
+        .filter(|row| seen.insert(row["id"].as_str().unwrap_or("").to_owned()))
+        .collect()
+}
+
 impl NativeCore {
     /// Cached follows from the last sync (`library.followedArtists`, `[]` until then).
     pub(crate) fn followed_artists(&self) -> Vec<Value> {
@@ -132,12 +142,7 @@ impl NativeCore {
             .setting("library.followedArtists".into(), None)
             .unwrap_or_else(|_| "null".into());
         let value: Value = serde_json::from_str(&text).unwrap_or_default();
-        let mut seen = std::collections::HashSet::new();
-        list(&value)
-            .iter()
-            .filter_map(remote_artist_row)
-            .filter(|row| seen.insert(row["id"].as_str().unwrap_or("").to_owned()))
-            .collect()
+        remote_artists(&value)
     }
 
     pub(crate) fn followed_artist(&self, id: &str) -> Option<Value> {
