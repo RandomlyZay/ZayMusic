@@ -19,6 +19,17 @@ class Thumbnail(BaseModel):
     height: int = 0
 
 
+def catalog_thumbnails(row: dict) -> list[Thumbnail]:
+    images = row.get("thumbnails") if isinstance(row, dict) else None
+    if not isinstance(images, list):
+        return []
+    return [
+        Thumbnail(url=t["url"], width=t["width"] if isinstance(t.get("width"), int) else 0,
+                  height=t["height"] if isinstance(t.get("height"), int) else 0)
+        for t in images if isinstance(t, dict) and isinstance(t.get("url"), str) and t["url"]
+    ]
+
+
 Badge = Literal["topic", "audio-only", "likely-mv", "has-metadata"]
 
 
@@ -244,17 +255,21 @@ class AlbumResponse(BaseModel):
     candidates: list[Candidate]
 
 
+class ArtistRelease(AlbumResult):
+    releaseType: str | None = None
+
+
 class ArtistResponse(BaseModel):
     """A YouTube Music artist page. ``hasMore`` means ``full=true`` can add
-    releases, or that a shelf failed and is worth retrying."""
+    releases or popular tracks, or that a shelf failed and is worth retrying."""
 
     browseId: str
     name: str = ""
     thumbnails: list[Thumbnail] = Field(default_factory=list)
     monthlyListeners: str | None = None
     candidates: list[Candidate] = Field(default_factory=list)
-    albums: list[AlbumResult] = Field(default_factory=list)
-    singles: list[AlbumResult] = Field(default_factory=list)
+    albums: list[ArtistRelease] = Field(default_factory=list)
+    singles: list[ArtistRelease] = Field(default_factory=list)
     hasMore: bool = False
 
 

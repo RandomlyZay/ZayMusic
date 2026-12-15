@@ -54,6 +54,7 @@ impl NativeCore {
                         "id":browse, "browseId":browse, "browseKind":"newAlbums",
                         "title":title, "artist":text(&release["artist"]).unwrap_or(name),
                         "year":release["year"].as_u64(), "explicit":release["explicit"],
+                        "releaseType":text(&release["releaseType"]),
                         "artworkUrl":text(thumbnail(release))
                     }))
                 })

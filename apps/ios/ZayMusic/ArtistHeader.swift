@@ -10,8 +10,8 @@ struct ArtistHero: View {
     private var meta: String {
         artistMetaText(context: catalog.context, hasCopy: catalog.hasCollectionCopy,
                        releaseCount: catalog.artistAlbums.count + catalog.artistSingles.count,
-                       songCount: catalog.rows.count,
-                       pending: catalog.extra["artistReleasesPending"] as? Bool == true)
+                       pending: catalog.extra["artistReleasesPending"] as? Bool == true
+                           || catalog.extra["artistReleasesFailed"] as? Bool == true)
     }
 
     var body: some View {

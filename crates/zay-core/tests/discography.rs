@@ -27,7 +27,7 @@ fn page(full: bool) -> Value {
         data["singles"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"browseId":"MPRE_ep","title":"An EP"}));
+            .push(json!({"browseId":"MPRE_ep","title":"An EP","releaseType":"EP"}));
     }
     data
 }
@@ -81,6 +81,7 @@ fn overview_and_complete_pages_use_the_artist_id_and_the_remote_album_route() {
             .all(|row| row["browseKind"] == "newAlbums"));
     }
     let ep = &full["singles"][1];
+    assert_eq!(ep["releaseType"], "EP");
     let opened = parse(
         &core
             .open_collection(

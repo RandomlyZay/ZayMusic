@@ -23,23 +23,14 @@ func artistListenersLabel(_ raw: String?) -> String? {
     return "\(text) monthly listeners"
 }
 
-/// Header facts from real catalog data. Library artists count releases; remote artists count songs.
-func artistMetaText(context: [String: Any], hasCopy: Bool, releaseCount: Int, songCount: Int,
+/// Popular is a selection, so its length is never an artist's total song count.
+func artistMetaText(context: [String: Any], hasCopy: Bool, releaseCount: Int,
                     pending: Bool = false) -> String {
-    var parts: [String] = []
-    if let listeners = artistListenersLabel(context["monthlyListeners"] as? String) { parts.append(listeners) }
-    if hasCopy {
-        if context["remote"] as? Bool == true {
-            parts.append("\(songCount) song\(songCount == 1 ? "" : "s")")
-        } else {
-            let contextCount = (context["albumCount"] as? Int).flatMap { $0 > 0 ? $0 : nil }
-            let count = contextCount.map { max(releaseCount, $0) } ?? (releaseCount > 0 ? releaseCount : (pending ? nil : 0))
-            if let count {
-                parts.append("\(count) release\(count == 1 ? "" : "s")")
-            }
-        }
-    }
-    return parts.joined(separator: " · ")
+    if let listeners = artistListenersLabel(context["monthlyListeners"] as? String) { return listeners }
+    guard hasCopy, !pending else { return "" }
+    let count = max(context["albumCount"] as? Int ?? 0, releaseCount)
+    guard count > 0 else { return "" }
+    return "\(count) release\(count == 1 ? "" : "s")"
 }
 
 /// Release rows may name the title `album` or `title`, and remote albums may only carry `browseId`.

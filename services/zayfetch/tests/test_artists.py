@@ -54,7 +54,7 @@ class FakeProvider:
             "albums-params": [_album("MPREb_home", "Homework", "1997"), _album("MPREb_disc", "Discovery"),
                               _album("MPREb_ram", "Random Access Memories", "2013"),
                               _album("MPREb_hu", "Human After All", "2005")],
-            "singles-params": [_album("MPREb_get", "Get Lucky", "2013"), _album("MPREb_ins", "Instant Crush", "2013")],
+            "singles-params": [_album("MPREb_get", "Get Lucky", "2013"), _album("MPREb_ins", "Instant Crush", "2013", type="EP")],
         }
         self.tracks = []
         self.fail = set(fail)
@@ -137,6 +137,7 @@ def test_full_expands_each_shelf_with_its_own_params_in_provider_order(provider,
                                               "Human After All"]
     assert [a.browseId for a in page.singles] == ["MPREb_get", "MPREb_ins"]
     assert page.singles[0].year == 2013
+    assert page.singles[1].releaseType == "EP"
     assert [c.videoId for c in page.candidates] == ["song0000001", "song0000003"]
     assert page.hasMore is False
     artists.full(ARTIST, main._ytmusic_candidate)

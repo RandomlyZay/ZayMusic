@@ -62,8 +62,7 @@ def test_album_candidates_expands_strong_match(monkeypatch):
 
 
 def _no_cache(monkeypatch):
-    monkeypatch.setattr(main, "_album_cache", {})
-    monkeypatch.setattr(main, "_album_open_inflight", {})
+    monkeypatch.setattr(main, "_album_cache", main.CatalogCache())
 
 
 def _public_album(monkeypatch, info, calls=None):
@@ -224,11 +223,14 @@ def test_expand_album_uses_cache(monkeypatch):
     _public_album(monkeypatch, {"audioPlaylistId": None, "title": "Views", "artists": []}, calls)
     _no_auth(monkeypatch)
     assert main._expand_album({"browseId": "MPREb_c", "title": "Views", "artist": "Drake"}) == []
-    # prime the cache manually, then get_album must not run again
-    cached = [Candidate(videoId="v9", source="ytmusic", title="9", channel="Drake", album="Views")]
-    main._album_cache["MPREb_c"] = (main.time.monotonic() + 3600, cached)
-    assert main._expand_album({"browseId": "MPREb_c"})[0].videoId == "v9"
-    assert calls == [("get_album", "MPREb_c")]
+    # Empty lookups are retried. A successful search expansion also serves
+    # the album endpoint, and its candidates can be ranked without leaks.
+    _public_album(monkeypatch, _direct_info(), calls)
+    tracks = main._expand_album({"browseId": "MPREb_c"})
+    tracks[0].score = 99
+    assert main.get_album("MPREb_c").candidates[0].score == 0
+    assert main._expand_album({"browseId": "MPREb_c"})[0].videoId == "track000001"
+    assert calls == [("get_album", "MPREb_c")] * 2
 
 
 def test_expand_album_no_playlist(monkeypatch):
@@ -236,6 +238,23 @@ def test_expand_album_no_playlist(monkeypatch):
     _public_album(monkeypatch, {"title": "Views", "artists": [], "thumbnails": []})
     _no_auth(monkeypatch)
     assert main._expand_album({"browseId": "MPREb_x"}) == []
+
+
+def test_search_response_includes_albums(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(main, "TOKEN", "")
+    album = {"browseId": "MPREb_g9n", "title": "Views", "artist": "Drake",
+             "year": 2016, "explicit": True, "thumbnails": []}
+    monkeypatch.setattr(main, "_music_search", lambda q, count, **kw: main._SearchBundle(albums=[album], top_artist="Drake"))
+    monkeypatch.setattr(main, "_search_ytmusic", lambda *args: [])
+    # hermetic: suggestions must not hit the live network here
+    from zayfetch import discovery
+    monkeypatch.setattr(discovery, "ytm_suggestions", lambda q, limit=8: [])
+    client = TestClient(main.app)
+    body = client.get("/search", params={"q": "Drake Views", "limit": 5}).json()
+    assert body["albums"][0]["title"] == "Views"
+    assert body["albums"][0]["browseId"] == "MPREb_g9n"
 
 
 def test_album_endpoint_returns_track_order(monkeypatch):
@@ -257,7 +276,7 @@ def test_album_endpoint_returns_track_order(monkeypatch):
         Candidate(videoId="v2", source="ytmusic", title="9",
                   channel="Drake", album="Views"),
     ]
-    monkeypatch.setattr(main, "_expand_album", lambda a: ordered)
+    monkeypatch.setattr(main, "_album_tracks", lambda album, info: ordered)
     client = TestClient(main.app)
     body = client.get("/album", params={"browseId": "MPREb_g9n"}).json()
     assert body["album"]["title"] == "Views"
@@ -301,7 +320,8 @@ def test_album_direct_output_matches_playlist_fallback(monkeypatch):
     _no_cache(monkeypatch)
     _no_auth(monkeypatch)
     _no_ytdlp(monkeypatch)
-    direct = main._expand_album({"browseId": "MPREb_g9n", "_info": _direct_info()})
+    _public_album(monkeypatch, _direct_info())
+    direct = main._expand_album({"browseId": "MPREb_g9n"})
     direct_dump = [c.model_dump() for c in direct]
 
     _no_cache(monkeypatch)

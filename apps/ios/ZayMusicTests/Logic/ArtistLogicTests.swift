@@ -10,22 +10,16 @@ final class ArtistLogicTests: XCTestCase {
         XCTAssertNil(artistListenersLabel("   "))
     }
 
-    func testHeaderMetaKeepsLibraryAndRemoteCountsSeparate() {
+    func testMetaDoesNotMisrepresentAPartialListAsTheEntireCatalog() {
         let local: [String: Any] = ["albumCount": 4]
-        XCTAssertEqual(artistMetaText(context: local, hasCopy: true, releaseCount: 4, songCount: 8), "4 releases")
-        XCTAssertEqual(artistMetaText(context: local, hasCopy: true, releaseCount: 0, songCount: 8), "4 releases",
-                       "The known count stays put while releases stream in")
-        XCTAssertEqual(artistMetaText(context: [:], hasCopy: true, releaseCount: 1, songCount: 1), "1 release")
-        XCTAssertEqual(artistMetaText(context: [:], hasCopy: true, releaseCount: 0, songCount: 1, pending: true), "",
-                       "A pending library artist never flashes 0 releases")
-        XCTAssertEqual(artistMetaText(context: [:], hasCopy: true, releaseCount: 0, songCount: 1), "0 releases")
+        XCTAssertEqual(artistMetaText(context: local, hasCopy: true, releaseCount: 4), "4 releases")
+        XCTAssertEqual(artistMetaText(context: [:], hasCopy: true, releaseCount: 1), "1 release")
+        XCTAssertEqual(artistMetaText(context: [:], hasCopy: true, releaseCount: 0), "")
         let remote: [String: Any] = ["remote": true, "monthlyListeners": "2.5M"]
-        XCTAssertEqual(artistMetaText(context: remote, hasCopy: true, releaseCount: 0, songCount: 1),
-                       "2.5M monthly listeners · 1 song")
-        XCTAssertEqual(artistMetaText(context: remote, hasCopy: true, releaseCount: 0, songCount: 5),
-                       "2.5M monthly listeners · 5 songs")
-        XCTAssertEqual(artistMetaText(context: remote, hasCopy: false, releaseCount: 0, songCount: 5),
+        XCTAssertEqual(artistMetaText(context: remote, hasCopy: true, releaseCount: 5, pending: true),
                        "2.5M monthly listeners")
+        XCTAssertEqual(artistMetaText(context: ["remote": true], hasCopy: true, releaseCount: 5, pending: true), "")
+        XCTAssertEqual(artistMetaText(context: ["remote": true], hasCopy: true, releaseCount: 80), "80 releases")
     }
 
     func testReleaseRowsNormalizeAlbumTitlesAndBrowseIDs() {

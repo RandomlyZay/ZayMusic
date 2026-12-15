@@ -12,13 +12,13 @@ import logging
 import re
 import threading
 import time
-from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from . import discovery
-from .models import AlbumResult, ArtistResponse, Candidate, Thumbnail
+from .catalog_cache import CatalogCache
+from .models import ArtistRelease, ArtistResponse, Candidate, catalog_thumbnails
 
 log = logging.getLogger("zayfetch.artists")
 
@@ -52,57 +52,6 @@ def _lookup(method: str, *args, **kwargs):
         raise
 
 
-class _Cache:
-    """Bounded TTL cache whose concurrent misses share one computation."""
-
-    def __init__(self, size: int = MAX_ENTRIES):
-        self._size = size
-        self._lock = threading.Lock()
-        self._rows: OrderedDict[str, tuple[float, Any]] = OrderedDict()
-        self._pending: dict[str, Future] = {}
-
-    def peek(self, key: str):
-        with self._lock:
-            row = self._rows.get(key)
-            if row and row[0] > time.monotonic():
-                return row[1]
-            return None
-
-    def get(self, key: str, compute: Callable[[], Any], ttl: Callable[[Any], float]):
-        with self._lock:
-            row = self._rows.get(key)
-            if row and row[0] > time.monotonic():
-                self._rows.move_to_end(key)
-                return row[1], False
-            self._rows.pop(key, None)
-            pending = self._pending.get(key)
-            owner = pending is None
-            if owner:
-                pending = self._pending[key] = Future()
-        if not owner:
-            return pending.result(), False
-        try:
-            value = compute()
-        except BaseException as exc:
-            with self._lock:
-                self._pending.pop(key, None)
-            pending.set_exception(exc)
-            raise
-        seconds = ttl(value)
-        with self._lock:
-            self._pending.pop(key, None)
-            if seconds > 0:
-                self._rows[key] = (time.monotonic() + seconds, value)
-                while len(self._rows) > self._size:
-                    self._rows.popitem(last=False)
-        pending.set_result(value)
-        return value, True
-
-    def clear(self) -> None:
-        with self._lock:
-            self._rows.clear()
-
-
 @dataclass
 class _Overview:
     page: ArtistResponse
@@ -111,8 +60,8 @@ class _Overview:
     playlist: str | None = None
 
 
-_overviews = _Cache()
-_fulls = _Cache()
+_overviews = CatalogCache[_Overview](MAX_ENTRIES)
+_fulls = CatalogCache[ArtistResponse](MAX_ENTRIES)
 # Separate pools: a warm-up waits on shelf lookups and must never starve them.
 _shelf_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="artist-shelf")
 _warm_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="artist-warm")
@@ -120,18 +69,7 @@ _warming: dict[str, Future] = {}
 _warming_lock = threading.Lock()
 
 
-def _thumbs(row: dict) -> list[Thumbnail]:
-    images = row.get("thumbnails") if isinstance(row, dict) else None
-    if not isinstance(images, list):
-        return []
-    return [
-        Thumbnail(url=t["url"], width=t["width"] if isinstance(t.get("width"), int) else 0,
-                  height=t["height"] if isinstance(t.get("height"), int) else 0)
-        for t in images if isinstance(t, dict) and isinstance(t.get("url"), str) and t["url"]
-    ]
-
-
-def _release(row: Any, artist: str) -> AlbumResult | None:
+def _release(row: Any, artist: str) -> ArtistRelease | None:
     if not isinstance(row, dict):
         return None
     key, title = row.get("browseId"), row.get("title")
@@ -141,18 +79,19 @@ def _release(row: Any, artist: str) -> AlbumResult | None:
         return None
     year = str(row.get("year"))
     explicit = row.get("isExplicit")
-    return AlbumResult(
+    return ArtistRelease(
         browseId=key,
         title=title.strip(),
         artist=artist,
+        releaseType=row.get("type") if isinstance(row.get("type"), str) else None,
         year=int(year) if year.isdecimal() and len(year) == 4 else None,
         explicit=explicit if isinstance(explicit, bool) else None,
-        thumbnails=_thumbs(row),
+        thumbnails=catalog_thumbnails(row),
     )
 
 
-def _releases(rows: Any, artist: str) -> list[AlbumResult]:
-    out: dict[str, AlbumResult] = {}
+def _releases(rows: Any, artist: str) -> list[ArtistRelease]:
+    out: dict[str, ArtistRelease] = {}
     for row in rows if isinstance(rows, list) else []:
         album = _release(row, artist)
         if album and album.browseId not in out:
@@ -206,7 +145,7 @@ def _load_overview(browse_id: str, to_candidate: ToCandidate) -> _Overview:
     page = ArtistResponse(
         browseId=browse_id,
         name=name.strip(),
-        thumbnails=_thumbs(info),
+        thumbnails=catalog_thumbnails(info),
         monthlyListeners=listeners.strip() if isinstance(listeners, str) and listeners.strip() else None,
         candidates=_tracks(_shelf(info, "songs").get("results"), to_candidate),
         albums=_releases(_shelf(info, "albums").get("results"), name.strip()),
@@ -265,7 +204,7 @@ def _load_full(browse_id: str, to_candidate: ToCandidate) -> ArtistResponse:
     wait(jobs.values(), timeout=SHELF_DEADLINE)
     more = False
     for kind, job in jobs.items():
-        initial: list[AlbumResult] = getattr(page, kind)
+        initial: list[ArtistRelease] = getattr(page, kind)
         if not job.done() or job.exception() is not None:
             more = True
             log.info("artist %s shelf unavailable: %s", kind,
