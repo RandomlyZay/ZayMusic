@@ -182,6 +182,39 @@ fn cached_artist_page_starts_from_search_without_a_second_request_or_follow() {
 }
 
 #[test]
+fn search_preview_uses_artist_credits_and_never_guesses_from_substrings() {
+    let server = Server::new(|r| match r.route().as_str() {
+        "GET /api/fetch/search" => Some(fetch(json!({
+            "artists":[{"browseId":"UCday","name":"Day"},{"browseId":"UCshort","name":"Short"}],
+            "candidates":[
+                {"videoId":"long","title":"Unrelated","channel":"Green Day"},
+                {"videoId":"same","title":"Namesake","channel":"Day","artistBrowseIds":["UCother"]},
+                {"videoId":"guest","title":"Together","channel":"Lead","artistBrowseIds":["UClead","UCday"]},
+                {"videoId":"topic","title":"Solo","channel":"DAY - Topic"},
+                {"videoId":"short","title":"Detail","channel":"Shorter"}
+            ]
+        }))),
+        _ => None,
+    });
+    let root = Root::new("artist-credits");
+    let core = root.core(&server.url);
+    core.browse("New music".into(), "Find".into()).unwrap();
+    let preview = |id: &str| {
+        parse(
+            &core
+                .cached_collection("artistPage".into(), id.into())
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        ids(&preview("ytartist:UCday")["topSongs"]),
+        ["yt:guest", "yt:topic"]
+    );
+    assert!(ids(&preview("ytartist:UCshort")["topSongs"]).is_empty());
+    assert_eq!(server.routes(), ["GET /api/fetch/search"]);
+}
+
+#[test]
 fn synced_follows_without_timestamps_leave_search_on_unfollow() {
     let server = artist_server();
     let root = Root::new("artist-index");

@@ -477,6 +477,23 @@ def test_malformed_cards_do_not_erase_the_featured_artist_or_following_album(mon
     }
 
 
+def test_search_keeps_the_public_artist_credits_on_a_collaboration(monkeypatch):
+    primary, guest = "UC" + "P" * 22, "UC" + "G" * 22
+
+    def search(method, query, *, limit, filter=None):
+        if filter:
+            return []
+        return [{"resultType": "song", "videoId": "together", "title": "Together",
+                 "artists": [{"name": "Lead", "id": primary}, {"name": "Guest", "id": guest},
+                             None, {"id": primary}, {"id": "wrong"}, {"id": 1}]}]
+
+    monkeypatch.setattr(main.discovery, "ytmusic_call", search)
+    body = _client(monkeypatch).get("/search", params={"q": "Collaboration test"}).json()
+    song = body["candidates"][0]
+    assert song["channel"] == "Lead"
+    assert song["artistBrowseIds"] == [primary, guest]
+
+
 def test_repeat_query_recovers_mixed_order_after_temporary_provider_error(monkeypatch):
     attempts = 0
 

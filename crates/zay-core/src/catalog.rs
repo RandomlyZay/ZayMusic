@@ -220,30 +220,31 @@ fn remote_artist_page(artist: Value, mut results: Value, offline: bool) -> Value
         .as_array_mut()
         .map(std::mem::take)
         .unwrap_or_default();
+    let browse = artist["id"]
+        .as_str()
+        .and_then(|id| id.strip_prefix("ytartist:"));
+    let folded = name.trim().to_lowercase();
     songs.retain(|row| {
-        row["id"].as_str().is_some_and(|id| id.starts_with("yt:"))
-            && row["browseKind"]
+        if !row["id"].as_str().is_some_and(|id| id.starts_with("yt:"))
+            || row["browseKind"]
                 .as_str()
-                .is_none_or(|kind| kind == "songs")
-    });
-    let exact = |row: &Value| {
-        row["artist"]
-            .as_str()
-            .is_some_and(|s| s.trim().eq_ignore_ascii_case(name))
-    };
-    if songs.iter().any(exact) {
-        songs.retain(exact);
-    } else {
-        let folded = name.to_lowercase();
-        let matches = |row: &Value| {
-            let channel = row["artist"].as_str().unwrap_or("").trim().to_lowercase();
-            !channel.is_empty() && (channel.contains(&folded) || folded.contains(&channel))
-        };
-        // Offline results can come from an unrelated query that included this artist.
-        if offline || songs.iter().any(matches) {
-            songs.retain(matches);
+                .is_some_and(|kind| kind != "songs")
+        {
+            return false;
         }
-    }
+        // An explicit credit wins even when the primary artist is someone
+        // else. Older searches only have a channel name. Never guess from
+        // substrings (for example, "Day" and "Green Day").
+        if let Some(ids) = row["candidate"]["artistBrowseIds"]
+            .as_array()
+            .filter(|ids| !ids.is_empty())
+        {
+            return browse.is_some_and(|id| ids.iter().any(|credit| credit == id));
+        }
+        let channel = row["artist"].as_str().unwrap_or("").trim().to_lowercase();
+        !folded.is_empty()
+            && (channel == folded || channel.strip_suffix(" - topic") == Some(&folded))
+    });
     songs.sort_by_key(|row| row["searchRank"].as_u64().unwrap_or(u64::MAX));
     let context = json!({"kind":"artists","id":artist["id"],"name":name,"coverArt":Value::Null,
         "artworkUrl":artist["artworkUrl"],"starred":artist["starred"],

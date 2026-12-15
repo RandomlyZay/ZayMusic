@@ -38,6 +38,7 @@ class Candidate(BaseModel):
     source: Source
     title: str
     channel: str
+    artistBrowseIds: list[str] = Field(default_factory=list)
     album: str | None = None
     track: int | None = None
     durationSec: float = 0.0

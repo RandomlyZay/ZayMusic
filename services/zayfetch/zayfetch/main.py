@@ -2359,6 +2359,14 @@ def _ytmusic_candidate(r: dict, *, video: bool = False) -> Candidate:
         except Exception:
             dur = 0
     channel = _first_artist(r).get("name") or r.get("artist") or ""
+    # Keep the actual credits so a first artist visit can safely preview a
+    # collaboration or distinguish two artists with the same display name.
+    credits = r.get("artists")
+    browse_ids = list(dict.fromkeys(
+        artist["id"] for artist in credits
+        if isinstance(artist, dict) and isinstance(artist.get("id"), str)
+        and re.fullmatch(r"UC[A-Za-z0-9_-]{22}", artist["id"])
+    )) if isinstance(credits, list) else []
     views = parse_views(r.get("views"))
     alb = r.get("album") or {}
     return Candidate(
@@ -2366,6 +2374,7 @@ def _ytmusic_candidate(r: dict, *, video: bool = False) -> Candidate:
         source="youtube" if video else "ytmusic",
         title=r.get("title") or "",
         channel=channel or "",
+        artistBrowseIds=browse_ids,
         album=alb.get("name") or None,
         durationSec=float(dur or 0),
         views=views,
