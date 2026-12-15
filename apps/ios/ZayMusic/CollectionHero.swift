@@ -63,6 +63,9 @@ struct CollectionHeroActions: View {
     private var secondary: some View {
         HStack(spacing: 4) {
             CollectionLibraryActions(catalog: catalog)
+            if catalog.collectionKind == "artists" {
+                ArtistRadioMenu(catalog: catalog)
+            }
             if catalog.showsCollectionActions {
                 CollectionPageMenu(catalog: catalog, editOrder: editOrder)
             }

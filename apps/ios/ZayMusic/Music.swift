@@ -481,6 +481,16 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             ["op": "shuffle", "songs": songs, "density": density]
         }
     }
+    /// Artist radio seeds from a capped Popular list; library shuffle lets the core query saved credits.
+    func startArtistRadio(_ action: ArtistRadioAction, context: [String: Any], title: String,
+                          popular: [[String: Any]], fallback: [[String: Any]]) {
+        guard let request = artistRadioRequest(action, context: context, title: title,
+                                               popular: popular, fallback: fallback) else { return }
+        startPlayback(context: request.context, tapped: ProcessInfo.processInfo.systemUptime,
+                      failure: request.failure) {
+            request.selection
+        }
+    }
 
     func refreshUpcoming() {
         guard let core, let currentItem = player.currentItem else { return }
