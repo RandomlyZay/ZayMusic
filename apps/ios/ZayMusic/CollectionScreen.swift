@@ -167,7 +167,7 @@ private struct CollectionTrackRows: View {
     @State private var pendingRemoval: [String: Any]?
 
     var body: some View {
-        let songs = entries.map(\.value)
+        let songs = catalog.collectionKind == "artists" ? catalog.rows : entries.map(\.value)
         let editing = editingOrder && catalog.ownsPlaylist && !catalog.offline
         ForEach(entries) { entry in
             row(entry, songs: songs)

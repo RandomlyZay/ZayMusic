@@ -11,10 +11,8 @@ struct CollectionHero: View {
             .filter { !$0.isEmpty && $0 != catalog.title }
         if let year = context["year"] as? Int, year > 0 { parts.append(String(year)) }
         if catalog.hasCollectionCopy {
-            let listsReleases = catalog.collectionKind == "artists" && context["remote"] as? Bool != true
-            let count = listsReleases ? catalog.artistAlbums.count + catalog.artistSingles.count : catalog.rows.count
-            let noun = listsReleases ? "release" : "song"
-            parts.append("\(count) \(noun)\(count == 1 ? "" : "s")")
+            let count = catalog.rows.count
+            parts.append("\(count) song\(count == 1 ? "" : "s")")
         }
         return parts.joined(separator: " · ")
     }
@@ -39,7 +37,7 @@ struct CollectionHero: View {
     }
 }
 
-private struct CollectionHeroActions: View {
+struct CollectionHeroActions: View {
     let catalog: Catalog
     let entries: [CatalogRow]
     let editOrder: () -> Void
@@ -77,7 +75,7 @@ private struct CollectionHeroActions: View {
     }
 }
 
-struct CollectionLibraryActions: View {
+private struct CollectionLibraryActions: View {
     @EnvironmentObject private var music: Music
     @EnvironmentObject private var presenter: Presenter
     @Environment(\.presentationHost) private var host
@@ -147,7 +145,7 @@ struct CollectionLibraryActions: View {
     }
 }
 
-struct CollectionPlaybackButtons: View {
+private struct CollectionPlaybackButtons: View {
     @EnvironmentObject private var music: Music
     let title: String
     let kind: String
@@ -196,7 +194,7 @@ struct CollectionPlaybackButtons: View {
     }
 }
 
-struct CollectionPageMenu: View {
+private struct CollectionPageMenu: View {
     @ObservedObject var catalog: Catalog
     let editOrder: () -> Void
 

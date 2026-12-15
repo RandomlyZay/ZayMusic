@@ -17,7 +17,24 @@ enum Route: Hashable {
     case page(String)
     case collection(CollectionRef)
     case labelMix([CollectionRef])
+    case discography(DiscographyRef)
     case settings
+}
+
+/// Keep the same artist model in the tab path so releases arriving while
+/// browsing appear immediately, and Back from a release returns to the list.
+struct DiscographyRef: Hashable {
+    let catalog: Catalog
+    let shelf: ArtistReleaseShelf
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.catalog === rhs.catalog && lhs.shelf == rhs.shelf
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(catalog))
+        hasher.combine(shelf)
+    }
 }
 
 struct CollectionRef: Hashable {
@@ -30,7 +47,7 @@ struct CollectionRef: Hashable {
         self.kind = kind
         self.id = id
         var seed: [String: Any] = ["kind": kind, "id": id, "name": rowTitle(row)]
-        for key in ["artist", "coverArt", "artworkUrl", "starred"] { seed[key] = row[key] }
+        for key in ["artist", "coverArt", "artworkUrl", "starred", "remote", "monthlyListeners", "year"] { seed[key] = row[key] }
         self.seed = seed
     }
 
@@ -99,6 +116,7 @@ struct CollectionRef: Hashable {
     case .page(let page): return AnyView(CatalogListScreen(page: page))
     case .collection(let ref): return AnyView(CollectionScreen(collection: ref))
     case .labelMix(let labels): return AnyView(LabelMixScreen(labels: labels))
+    case .discography(let ref): return AnyView(ArtistDiscographyScreen(catalog: ref.catalog, shelf: ref.shelf))
     case .settings: return AnyView(SettingsScreen())
     }
 }

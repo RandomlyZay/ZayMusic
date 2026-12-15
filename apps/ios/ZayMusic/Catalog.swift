@@ -34,6 +34,7 @@ enum CatalogChange {
     private var contextsGeneration = 0
     private var refreshAfterLoad = false
     private var deleted = false
+    private var releaseTask: Task<Void, Never>?
     private var searchDelay: Task<Void, Never>?
     private var submittedTerm: String?
     private var playlistWrite: Task<Void, Never>?
@@ -198,6 +199,8 @@ enum CatalogChange {
         guard !deleted else { return }
         generation += 1
         let request = generation
+        releaseTask?.cancel()
+        releaseTask = nil
         let recentRequest = contextsGeneration
         let page = self.page
         let query = self.query
@@ -265,7 +268,7 @@ enum CatalogChange {
                     if let ref { return (try? Self.readCollection(ref, core: core, cached: true)) ?? [:] }
                     return decodeJSON((try? core.cachedPage(page: page, query: query)) ?? "{}")
                 }.value
-                guard generation == request else { return }
+                guard generation == request, music.core === core else { return }
                 if !saved.isEmpty { apply(saved, keepRecentContexts: recentRequest != contextsGeneration) }
             }
             let value = try await Task.detached {
@@ -279,10 +282,14 @@ enum CatalogChange {
                 }
                 return response
             }.value
-            guard generation == request else { return }
+            guard generation == request, music.core === core else { return }
             apply(value, keepRecentContexts: recentRequest != contextsGeneration)
+            if let ref, ref.kind == "artists", extra["artistReleasesPending"] as? Bool == true {
+                expandReleases(id: ref.id, core: core, request: request)
+            }
         } catch {
             guard generation == request else { return }
+            if extra["artistReleasesPending"] as? Bool == true { releaseFailed() }
             // Recent listening is optional on an empty search.
             self.error = emptySearch ? nil : (collection == nil ? "Could not load \(title.lowercased()). Check your connection." : "Could not open this collection. Check your connection.")
             if !emptySearch { scheduleReadRetry(request: request) }
@@ -295,17 +302,35 @@ enum CatalogChange {
                 ? try core.cachedCollection(kind: ref.kind, id: ref.id)
                 : try core.openCollection(kind: ref.kind, id: ref.id))
         }
-        var page = decodeJSON(cached
+        let response = decodeJSON(cached
             ? try core.cachedCollection(kind: "artistPage", id: ref.id)
             : try core.artistPage(id: ref.id))
-        guard !page.isEmpty else { return [:] }
-        page["rows"] = page["topSongs"]
-        page["extra"] = [
-            "artistAlbums": page["albums"] as? [[String: Any]] ?? [],
-            "artistSingles": page["singles"] as? [[String: Any]] ?? [],
-            "artistSongs": decodeRows((try? core.cachedCollection(kind: "artistSongs", id: ref.id)) ?? "[]"),
-        ]
-        return page
+        let stage: ArtistPageStage = cached ? .cached : .overview
+        return stage.collection(response) {
+            decodeRows((try? core.cachedCollection(kind: "artistSongs", id: ref.id)) ?? "[]")
+        }
+    }
+
+    /// Release expansion is independent of the initial load and pull-to-refresh.
+    /// A newer request always owns the page, even if the old server call is slow.
+    private func expandReleases(id: String, core: NativeCore, request: Int) {
+        releaseTask = Task { [weak self] in
+            let expanded = await Task.detached(priority: .utility) {
+                guard let text = try? core.artistDiscography(id: id) else { return [String: Any]() }
+                return ArtistPageStage.expanded.collection(decodeJSON(text)) { [] }
+            }.value
+            guard let self, self.music?.core === core, self.collection?.id == id,
+                  ReadRetryPolicy.isCurrent(request: request, generation: self.generation,
+                                            cancelled: Task.isCancelled) else { return }
+            self.releaseTask = nil
+            if expanded.isEmpty { self.releaseFailed() }
+            else { self.apply(expanded) }
+        }
+    }
+
+    private func releaseFailed() {
+        extra["artistReleasesPending"] = false
+        extra["artistReleasesFailed"] = true
     }
 
     func apply(_ value: [String: Any], keepRecentContexts: Bool = false) {

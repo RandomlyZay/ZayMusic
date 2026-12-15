@@ -5,10 +5,11 @@ import SwiftUI
 struct ArtistReleaseShelfSection: View {
     @ObservedObject var catalog: Catalog
     let shelf: ArtistReleaseShelf
+    @EnvironmentObject private var router: Router
     private let limit = 8
 
     private var releases: [[String: Any]] {
-        artistReleaseRows(shelf == .albums ? catalog.artistAlbums : catalog.artistSingles)
+        shelf == .albums ? catalog.artistAlbums : catalog.artistSingles
     }
 
     var body: some View {
@@ -53,8 +54,8 @@ struct ArtistReleaseShelfSection: View {
     }
 
     private var seeAll: some View {
-        NavigationLink {
-            AnyView(ArtistDiscographyScreen(catalog: catalog, shelf: shelf))
+        Button {
+            router.open(.discography(DiscographyRef(catalog: catalog, shelf: shelf)))
         } label: {
             Text("See all")
                 .font(.subheadline)
@@ -76,7 +77,7 @@ struct ArtistDiscographyScreen: View {
     @State private var query = ""
 
     private var releases: [[String: Any]] {
-        artistReleaseRows(shelf == .albums ? catalog.artistAlbums : catalog.artistSingles)
+        shelf == .albums ? catalog.artistAlbums : catalog.artistSingles
     }
 
     private var visible: [[String: Any]] {
@@ -101,7 +102,7 @@ struct ArtistDiscographyScreen: View {
                                  subtitle: artistReleaseSubtitle(entry.value, shelf: shelf),
                                  page: catalog.page)
             }
-            if entries.isEmpty && (searching || !waitsForReleases) {
+            if entries.isEmpty && !waitsForReleases {
                 ArtistDiscographyEmptyRow(shelf: shelf, searching: searching)
             }
             ArtistReleasesStatusRow(catalog: catalog)

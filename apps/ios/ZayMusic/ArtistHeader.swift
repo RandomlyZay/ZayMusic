@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// Compact Spotify-like artist header: a circular portrait from the context,
-/// the artist name and real facts, then Follow, menu, Shuffle and green Play.
+/// Show the portrait from the tapped row while the catalog loads.
 struct ArtistHero: View {
     @ObservedObject var catalog: Catalog
     let entries: [CatalogRow]
@@ -18,7 +17,7 @@ struct ArtistHero: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             portraitAndTitle
-            ArtistHeroActions(catalog: catalog, entries: entries, editOrder: editOrder)
+            CollectionHeroActions(catalog: catalog, entries: entries, editOrder: editOrder)
         }
         .padding(.top, 8)
         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
@@ -46,7 +45,7 @@ struct ArtistHero: View {
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(catalog.title)
-                .font(.title2.bold())
+                .font(.title.bold())
                 .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("artist-name")
@@ -59,43 +58,5 @@ struct ArtistHero: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-private struct ArtistHeroActions: View {
-    let catalog: Catalog
-    let entries: [CatalogRow]
-    let editOrder: () -> Void
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 4) {
-                secondary
-                Spacer(minLength: 4)
-                playback
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                secondary
-                HStack {
-                    Spacer(minLength: 0)
-                    playback
-                }
-            }
-        }
-        .buttonStyle(.borderless)
-    }
-
-    private var secondary: some View {
-        HStack(spacing: 4) {
-            CollectionLibraryActions(catalog: catalog)
-            if catalog.showsCollectionActions {
-                CollectionPageMenu(catalog: catalog, editOrder: editOrder)
-            }
-        }
-    }
-
-    private var playback: some View {
-        CollectionPlaybackButtons(title: catalog.title, kind: catalog.collectionKind,
-                                  context: catalog.playContext, songs: catalog.collectionTracks)
     }
 }
