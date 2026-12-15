@@ -799,7 +799,7 @@ extension Music {
                 changes.send(.library(id: id, kind: kind, saved: op == "save"))
                 if kind == "songs" { changes.send(.queue) }
             case "editTags":
-                changes.send(.tags)
+                changes.send(.tags(artists: nil))
                 changes.send(.queue)
             case "deleteSong":
                 changes.send(.library(id: id, kind: "songs", saved: false))

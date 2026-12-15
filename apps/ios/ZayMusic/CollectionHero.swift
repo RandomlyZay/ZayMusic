@@ -38,7 +38,7 @@ struct CollectionHero: View {
 }
 
 struct CollectionHeroActions: View {
-    let catalog: Catalog
+    @ObservedObject var catalog: Catalog
     let entries: [CatalogRow]
     let editOrder: () -> Void
 
@@ -79,11 +79,12 @@ private struct CollectionLibraryActions: View {
     @Environment(Music.self) private var music
     @EnvironmentObject private var presenter: Presenter
     @Environment(\.presentationHost) private var host
-    let catalog: Catalog
+    @ObservedObject var catalog: Catalog
     private var kind: String { catalog.collectionKind }
     private var item: [String: Any] { catalog.context }
 
     @State private var saving = false
+    @State private var pendingFollow: Bool?
     private var saved: Bool { present(item["starred"]) }
 
     var body: some View {
@@ -119,17 +120,19 @@ private struct CollectionLibraryActions: View {
             .accessibilityValue(saved ? "Album saved" : "Album not saved")
             .accessibilityIdentifier("album-acquire-playlist")
         case "artists":
+            let following = pendingFollow ?? saved
             Button(action: toggleSaved) {
-                Text(saved ? "Following" : "Follow").font(.subheadline.weight(.semibold))
-                    .foregroundStyle(saved ? Theme.accent : Color.primary)
+                Text(following ? "Following" : "Follow").font(.subheadline.weight(.semibold))
+                    .foregroundStyle(following ? Theme.accent : Color.primary)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(.quaternary, in: Capsule())
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
-            .accessibilityHint(saved ? "Unfollows this artist" : "Adds this artist to Your Library")
+            .accessibilityHint(following ? "Unfollows this artist" : "Adds this artist to Your Library")
             .accessibilityIdentifier("artist-follow")
+            .disabled(saving)
         default:
             EmptyView()
         }
@@ -137,10 +140,12 @@ private struct CollectionLibraryActions: View {
 
     private func toggleSaved() {
         guard !saving else { return }
+        let wasSaved = saved
+        if kind == "artists" { pendingFollow = !wasSaved }
         saving = true
         Task {
-            defer { saving = false }
-            await music.updateBookmark(item, kind: kind, saved: saved)
+            defer { saving = false; pendingFollow = nil }
+            await music.updateBookmark(item, kind: kind, saved: wasSaved)
         }
     }
 }

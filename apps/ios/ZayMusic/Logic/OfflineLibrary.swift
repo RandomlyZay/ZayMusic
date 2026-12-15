@@ -13,6 +13,7 @@ struct OfflineLibrary {
     private(set) var labels: [[String: Any]]
     private(set) var labelMembers: [String: Set<String>]
     let albumIDs: Set<String>
+    let followedArtistIDs: Set<String>?
     let savedSongs: SavedSongs
     let listenLater: ListenLaterState
     let removed: Set<String>
@@ -40,6 +41,9 @@ struct OfflineLibrary {
         }
         let fullLabels = response["labels"] as? [[String: Any]] ?? []
         albumIDs = Set((response["albums"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String })
+        followedArtistIDs = (response["artists"] as? [[String: Any]]).map { artists in
+            Set(artists.compactMap { $0["id"] as? String })
+        }
         labelMembers = Dictionary(fullLabels.compactMap { label -> (String, Set<String>)? in
             guard let id = label["id"] as? String, let songs = label["songIds"] as? [String],
                   !isListenSource(label) else { return nil }

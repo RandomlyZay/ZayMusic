@@ -6,6 +6,15 @@ final class OfflineLibraryTests: XCTestCase {
         "songs": [["id": "a"], ["id": "b", "starred": "1"], ["id": "c"]],
         "removed": ["d"], "singleIds": ["a", "b"], "revision": "one"
     ]
+    func testFollowStateDistinguishesMissingArtistDataFromAnEmptyList() throws {
+        XCTAssertNil(try XCTUnwrap(OfflineLibrary(snapshot)).followedArtistIDs)
+        var updated = snapshot
+        updated["artists"] = [[String: Any]]()
+        XCTAssertEqual(try XCTUnwrap(OfflineLibrary(updated)).followedArtistIDs, [])
+        updated["artists"] = [["id": "ytartist:one"], ["id": "local"], ["id": "ytartist:one"]]
+        XCTAssertEqual(try XCTUnwrap(OfflineLibrary(updated)).followedArtistIDs, ["ytartist:one", "local"])
+    }
+
     func testBulkSyncLeavesRoomForPlayback() throws {
         let library = try XCTUnwrap(OfflineLibrary(snapshot))
         let first = library.batch(marks: [:], attempted: [], free: 4_000_000_000)

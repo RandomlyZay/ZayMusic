@@ -154,6 +154,29 @@ final class NativeCatalogTests: XCTestCase {
         let state = decodeJSON(try core.queueCommand(command: "{}"))["state"] as? [String: Any]
         return (state?["queue"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
     }
+    func testLateReleasesRespectFollowChangesAndSyncWithoutReloading() throws {
+        let (music, _) = try makeMusic()
+        let ref = try XCTUnwrap(CollectionRef(kind: "artists", row: [
+            "id": "ytartist:UCfixture", "name": "Artist", "remote": true
+        ]))
+        let catalog = Catalog(collection: ref)
+        catalog.connect(to: music)
+        catalog.apply(["context": ref.seed])
+        music.changes.send(.library(id: ref.id, kind: "artists", saved: true))
+        XCTAssertTrue(present(catalog.context["starred"]))
+        music.changes.send(.tags(artists: nil))
+        catalog.apply(["context": ref.seed, "extra": ["artistAlbums": [["id": "album"]]]])
+        XCTAssertTrue(present(catalog.context["starred"]))
+        XCTAssertEqual(catalog.artistAlbums.count, 1)
+        let stale = catalog.context
+        music.changes.send(.tags(artists: []))
+        XCTAssertFalse(present(catalog.context["starred"]))
+        catalog.apply(["context": stale])
+        XCTAssertFalse(present(catalog.context["starred"]))
+        music.changes.send(.tags(artists: [ref.id]))
+        XCTAssertTrue(present(catalog.context["starred"]))
+        XCTAssertFalse(catalog.loading)
+    }
     func testMixedSearchSelectionQueuesOnlyItsSongs() async throws {
         let (music, core) = try makeMusic()
         let rows: [[String: Any]] = [["id": "s1", "title": "One"], ["id": "s2", "title": "Two"],

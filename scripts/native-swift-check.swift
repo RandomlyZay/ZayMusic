@@ -22,6 +22,19 @@ struct NativeSwiftCheck {
         precondition(shuffle["applied"] as? Bool == true)
         precondition(shuffle["generation"] as? UInt64 == snapshot["generation"] as? UInt64)
         precondition(snapshot["autoplay"] as? Bool == false)
+        let pending = core.beginPlaybackRequest()
+        let latest = core.beginPlaybackRequest()
+        let tap = encodeJSON(["op": "tap", "index": 1, "songs": [["id": "first", "title": "First"],
+                                                                   ["id": "last", "title": "Last"]]])
+        let selected = decodeJSON(try core.playRequest(request: latest, command: tap))
+        precondition((selected["current"] as? [String: Any])?["id"] as? String == "last")
+        precondition((selected["state"] as? [String: Any])?["queue"] == nil)
+        do {
+            _ = try core.playRequest(request: pending, command: tap)
+            preconditionFailure("An older tap must never replace a newer queue")
+        } catch {}
+        let fullState = decodeJSON(try core.queueCommand(command: "{}"))["state"] as! [String: Any]
+        precondition((fullState["queue"] as! [[String: Any]]).compactMap { $0["id"] as? String } == ["first", "last"])
         let metadata = encodeJSON(["id": "offline", "title": "Offline", "suffix": "wav"])
         let plan = decodeJSON(try core.queueDownload(songJson: metadata))
         let ticket = plan["ticket"] as! UInt64
@@ -114,7 +127,7 @@ struct NativeSwiftCheck {
         let id = entries[0].id.item
         let cached = decodeJSON(try core.cachedCollection(kind: "artistPage", id: id))
         precondition(cached["preview"] as? Bool == true)
-        let page = decodeJSON(try core.artistPage(id: id))
+        let page = decodeJSON(try core.artistOverview(id: id))
         let tracks = page["topSongs"] as! [[String: Any]]
         precondition(tracks.first?["id"] as? String == "yt:fixtureNew1", "An artist can be opened before following")
         precondition(tracks.count == 5 && page["hasMore"] as? Bool == true)

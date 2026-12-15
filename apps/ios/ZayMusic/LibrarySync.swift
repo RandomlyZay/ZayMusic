@@ -211,7 +211,7 @@ import UIKit
                             retries.forget(later.streamOnlyIDs)
                             // Wake an open label or Liked Songs after an asynchronous save or restore.
                             updatingViews = true
-                            music.changes.send(.tags)
+                            music.changes.send(.tags(artists: library.followedArtistIDs))
                             updatingViews = false
                         }
                     }

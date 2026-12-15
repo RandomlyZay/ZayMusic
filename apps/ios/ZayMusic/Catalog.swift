@@ -4,7 +4,7 @@ import Foundation
 enum CatalogChange {
     case playlists(id: String, deleted: Bool)
     case library(id: String, kind: String, saved: Bool)
-    case tags
+    case tags(artists: Set<String>?)
     case downloads
     case queue
     case recentContexts
@@ -35,6 +35,7 @@ enum CatalogChange {
     private var refreshAfterLoad = false
     private var deleted = false
     private var releaseTask: Task<Void, Never>?
+    private var confirmedFollow: Bool?
     private var searchDelay: Task<Void, Never>?
     private var submittedTerm: String?
     private var playlistWrite: Task<Void, Never>?
@@ -201,6 +202,7 @@ enum CatalogChange {
         let request = generation
         releaseTask?.cancel()
         releaseTask = nil
+        confirmedFollow = nil
         let recentRequest = contextsGeneration
         let page = self.page
         let query = self.query
@@ -349,7 +351,9 @@ enum CatalogChange {
         rows = value["rows"] as? [[String: Any]] ?? []
         kind = value["kind"] as? String ?? "songs"
         title = value["title"] as? String ?? title
-        context = value["context"] as? [String: Any] ?? context
+        var updated = value["context"] as? [String: Any] ?? context
+        if let confirmedFollow { updated["starred"] = confirmedFollow ? true : nil }
+        context = updated
         offline = value["offline"] as? Bool ?? false
         var extras = value["extra"] as? [String: Any] ?? [:]
         if keepRecentContexts { extras["contexts"] = extra["contexts"] }
@@ -440,6 +444,19 @@ enum CatalogChange {
     }
 
     private func catalogChanged(_ change: CatalogChange) {
+        if let ref = collection, ref.kind == "artists" {
+            // Follow state can change while an overview or expansion is in flight.
+            // A confirmed change survives those responses without a second browse.
+            switch change {
+            case .library(let id, "artists", let saved) where id == ref.id:
+                confirmFollow(saved)
+                return
+            case .tags(let artists) where ref.id.hasPrefix("ytartist:"):
+                if let artists { confirmFollow(artists.contains(ref.id)) }
+                return
+            default: break
+            }
+        }
         if case .playlists(let id, true) = change, collection?.kind == "playlists", collection?.id == id {
             deleted = true
             generation += 1
@@ -465,6 +482,11 @@ enum CatalogChange {
         guard concerns(change), loaded || loading else { return }
         if loading { refreshAfterLoad = true }
         else { Task { [weak self] in await self?.refresh() } }
+    }
+
+    private func confirmFollow(_ saved: Bool) {
+        confirmedFollow = saved
+        if present(context["starred"]) != saved { context["starred"] = saved ? true : nil }
     }
 
     nonisolated private static func fixtureSongs() -> [[String: Any]] {
@@ -495,7 +517,8 @@ enum CatalogChange {
             return page == "Library" || (collection?.kind == itemKind && collection?.id == id)
                 || rows.contains { catalogRowKind($0, fallback: kind) == itemKind && $0["id"] as? String == id }
         case .tags:
-            return true
+            // Online release tracks and transfer state don't depend on library tags.
+            return collectionKind != "newAlbums" && !["Downloads", "New music"].contains(page)
         case .downloads:
             return page == "Downloads"
         case .queue:
