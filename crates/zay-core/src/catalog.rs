@@ -151,6 +151,24 @@ impl NativeCore {
             .find(|artist| artist["id"] == id)
     }
 
+    /// An artist may have been followed on another device since this search.
+    /// Read the current state once without rewriting every saved query on sync.
+    fn refresh_search_follows(&self, value: &mut Value) {
+        let Some(rows) = value.get_mut("rows").and_then(Value::as_array_mut) else {
+            return;
+        };
+        let followed = std::cell::LazyCell::new(|| self.followed_artists());
+        for row in rows {
+            if row["id"].as_str().is_some_and(is_remote_artist) {
+                row["starred"] = followed
+                    .iter()
+                    .find(|saved| saved["id"] == row["id"])
+                    .map(|saved| saved["starred"].clone())
+                    .unwrap_or(Value::Null);
+            }
+        }
+    }
+
     /// Saved artists keep their order; cached follows append without duplicates or network.
     pub(crate) fn merge_followed_artists(&self, rows: Vec<Value>) -> Vec<Value> {
         let known: std::collections::HashSet<_> = rows
@@ -461,6 +479,8 @@ impl NativeCore {
         if value.is_object() {
             if page == "Home" {
                 self.refresh_home_local(&mut value, false)?;
+            } else if page == "New music" {
+                self.refresh_search_follows(&mut value);
             }
             value["cached"] = json!(true);
         }
@@ -720,6 +740,9 @@ impl NativeCore {
                 let cached = self.setting(key, None)?;
                 if let Ok(mut value) = serde_json::from_str::<Value>(&cached) {
                     if value.is_object() {
+                        if page == "New music" {
+                            self.refresh_search_follows(&mut value);
+                        }
                         value["offline"] = json!(true);
                         return Ok(value.to_string());
                     }

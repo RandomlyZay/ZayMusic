@@ -215,6 +215,31 @@ fn search_preview_uses_artist_credits_and_never_guesses_from_substrings() {
 }
 
 #[test]
+fn saved_online_order_uses_the_latest_follow_state_without_a_network_call() {
+    let server = artist_server();
+    let root = Root::new("artist-cached-follow");
+    let core = root.core(&server.url);
+    core.browse("New music".into(), "Find".into()).unwrap();
+    let saved = || parse(&core.cached_page("New music".into(), "Find".into()).unwrap());
+    let sync = |artists: Value| {
+        core.cache_library(
+            json!({"labels":[],"albums":[],"songs":[],"removed":[],"artists":artists}).to_string(),
+        )
+        .unwrap();
+    };
+    let before = saved();
+    assert!(row(&before, ID)["starred"].is_null());
+    sync(json!([{"id":ID,"name":"New Artist"}]));
+    let followed = saved();
+    assert_eq!(row(&followed, ID)["starred"], true);
+    assert_eq!(row(&followed, ID)["searchRank"], 0);
+    assert_eq!(ids(&before["rows"]), ids(&followed["rows"]));
+    sync(json!([]));
+    assert!(row(&saved(), ID)["starred"].is_null());
+    assert_eq!(server.routes(), ["GET /api/fetch/search"]);
+}
+
+#[test]
 fn synced_follows_without_timestamps_leave_search_on_unfollow() {
     let server = artist_server();
     let root = Root::new("artist-index");

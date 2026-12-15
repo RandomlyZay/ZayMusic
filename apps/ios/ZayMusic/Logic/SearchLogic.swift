@@ -45,6 +45,26 @@ struct SearchProgress {
         if local { library = value } else { online = value }
     }
 
+    /// A saved page can arrive after the provider response on a warm server.
+    /// Never let that older order replace live results, even an empty result.
+    mutating func receiveCached(_ value: [String: Any]) -> Bool {
+        guard online == nil, let rows = value["rows"] as? [[String: Any]], !rows.isEmpty else { return false }
+        online = value
+        return true
+    }
+
+    /// A library edit should replace saved matches in place without briefly
+    /// hiding the artist and album results or repeating the provider search.
+    static func refreshLibrary(query: String, cached: String?, library: () -> String?) -> [String: Any]? {
+        guard let cached else { return nil }
+        let page = decodeJSON(cached)
+        guard page["rows"] is [[String: Any]], let local = library() else { return nil }
+        var results = SearchProgress()
+        results.receive(page, local: false)
+        results.receive(decodeJSON(local), local: true)
+        return results.snapshot(query: query)
+    }
+
     func snapshot(query: String) -> [String: Any] {
         let saved = library?["rows"] as? [[String: Any]] ?? []
         let other = online?["rows"] as? [[String: Any]] ?? []

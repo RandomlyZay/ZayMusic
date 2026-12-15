@@ -129,9 +129,20 @@ enum CatalogChange {
         else { submittedTerm = text }
     }
 
-    /// Run the local lookup immediately. Only the network branch waits for a
-    /// typing pause. Either result can arrive first, including on a fresh install.
-    private func search(core: NativeCore, query: String, request: Int) async {
+    private enum SearchSource { case library, saved, live }
+
+    /// Start both local reads immediately. Only a live search waits for a
+    /// typing pause. Library updates can reuse the displayed query's order.
+    private func search(core: NativeCore, query: String, request: Int, reuseOnline: Bool) async {
+        if reuseOnline {
+            let merged = await Task.detached(priority: .userInitiated) {
+                SearchProgress.refreshLibrary(query: query,
+                    cached: try? core.cachedPage(page: "New music", query: query),
+                    library: { try? core.browse(page: "Search", query: query) })
+            }.value
+            guard generation == request, music?.core === core else { return }
+            if let merged { apply(merged); return }
+        }
         let immediate = submittedTerm == query || loaded
         submittedTerm = nil
         let delay = Task<Void, Never> {
@@ -139,40 +150,49 @@ enum CatalogChange {
         }
         searchDelay = delay
         var results = SearchProgress()
-        await withTaskGroup(of: (Bool, String?).self) { group in
+        await withTaskGroup(of: (SearchSource, String?).self) { group in
             group.addTask {
-                (true, try? core.browse(page: "Search", query: query))
+                (.library, try? core.browse(page: "Search", query: query))
+            }
+            if !loaded {
+                group.addTask { (.saved, try? core.cachedPage(page: "New music", query: query)) }
             }
             group.addTask { [weak self] in
                 await delay.value
-                guard await self?.generation == request else { return (false, nil) }
-                return (false, try? core.browse(page: "New music", query: query))
+                guard await self?.generation == request else { return (.live, nil) }
+                return (.live, try? core.browse(page: "New music", query: query))
             }
-            for await (local, response) in group {
-                guard generation == request else { group.cancelAll(); return }
+            for await (source, response) in group {
+                guard generation == request, music?.core === core else { group.cancelAll(); return }
                 guard let response else { continue }
-                let update = await Task.detached(priority: .userInitiated) { [results] in
+                let update = await Task.detached(priority: .userInitiated) { [results] () -> (SearchProgress, [String: Any])? in
                     var next = results
-                    next.receive(decodeJSON(response), local: local)
+                    let value = decodeJSON(response)
+                    if source == .saved {
+                        guard next.receiveCached(value) else { return nil }
+                    } else {
+                        next.receive(value, local: source == .library)
+                    }
                     return (next, next.snapshot(query: query))
                 }.value
-                guard generation == request else { group.cancelAll(); return }
+                guard generation == request, music?.core === core else { group.cancelAll(); return }
+                guard let update else { continue }
                 results = update.0
                 apply(update.1)
             }
         }
-        guard generation == request else { return }
+        guard generation == request, music?.core === core else { return }
         searchDelay = nil
         if results.online == nil {
             error = "Couldn’t search online. Check your connection."
         }
     }
 
-    func refresh() async {
+    func refresh(libraryChanged: Bool = false) async {
         guard !loading, !savingPlaylist else { return }
         // A pull-to-refresh is an explicit retry, so it restarts the bound.
         cancelReadRetry()
-        await read()
+        await read(libraryChanged: libraryChanged)
     }
 
     private func cancelReadRetry() {
@@ -199,7 +219,7 @@ enum CatalogChange {
         }
     }
 
-    private func read() async {
+    private func read(libraryChanged: Bool = false) async {
         guard !deleted else { return }
         generation += 1
         let request = generation
@@ -218,7 +238,7 @@ enum CatalogChange {
                 loaded = true
                 if refreshAfterLoad {
                     refreshAfterLoad = false
-                    Task { [weak self] in await self?.refresh() }
+                    Task { [weak self] in await self?.refresh(libraryChanged: true) }
                 }
             }
         }
@@ -261,7 +281,8 @@ enum CatalogChange {
             }
             guard let core = music.core else { error = "Cannot open local catalog."; scheduleReadRetry(request: request); return }
             if page == "Omnibar" && !emptySearch && !isYouTubeLink(query) {
-                await search(core: core, query: query, request: request)
+                await search(core: core, query: query, request: request,
+                             reuseOnline: libraryChanged && loaded && !offline && error == nil)
                 if generation == request, error != nil { scheduleReadRetry(request: request) }
                 return
             }
@@ -484,7 +505,7 @@ enum CatalogChange {
         }
         guard concerns(change), loaded || loading else { return }
         if loading { refreshAfterLoad = true }
-        else { Task { [weak self] in await self?.refresh() } }
+        else { Task { [weak self] in await self?.refresh(libraryChanged: true) } }
     }
 
     private func confirmFollow(_ saved: Bool) {

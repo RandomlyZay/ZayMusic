@@ -102,6 +102,38 @@ final class SearchLogicTests: XCTestCase {
 }
 
 extension SearchLogicTests {
+    func testCachedOrderAppearsFirstAndNeverReplacesNewerResults() throws {
+        let cached: [String: Any] = ["rows": [["id": "yt:old", "title": "Old"]]]
+        var progress = SearchProgress()
+        XCTAssertFalse(progress.receiveCached([:]))
+        XCTAssertTrue(progress.receiveCached(cached))
+        let rows = try XCTUnwrap(progress.snapshot(query: "Old")["rows"] as? [[String: Any]])
+        XCTAssertEqual(rows.first?["id"] as? String, "yt:old")
+        progress.receive(["rows": [[String: Any]]()], local: false)
+        XCTAssertFalse(progress.receiveCached(cached))
+        XCTAssertTrue(try XCTUnwrap(progress.snapshot(query: "Old")["rows"] as? [[String: Any]]).isEmpty)
+    }
+
+    func testRefreshingAfterASaveKeepsCachedRanksAndReplacesTheRecording() throws {
+        var reads = 0
+        let library = { () -> String? in
+            reads += 1
+            return encodeJSON(["rows": [["id": "local", "title": "Love", "artist": "Musiq", "duration": 304]]])
+        }
+        XCTAssertNil(SearchProgress.refreshLibrary(query: "Musiq", cached: "null", library: library))
+        XCTAssertEqual(reads, 0)
+        let cached = encodeJSON(["rows": [
+            ["id": "ytartist:one", "title": "Musiq", "browseKind": "artists", "searchRank": 0],
+            ["id": "yt:a", "title": "Love", "artist": "Musiq", "duration": 304, "searchRank": 1],
+            ["id": "record", "title": "Album", "browseKind": "newAlbums", "searchRank": 2]
+        ], "extra": ["correction": "Musiq Soulchild"]])
+        let merged = try XCTUnwrap(SearchProgress.refreshLibrary(query: "Musiq", cached: cached, library: library))
+        XCTAssertEqual(reads, 1)
+        let rows = try XCTUnwrap(merged["rows"] as? [[String: Any]])
+        XCTAssertEqual(rows.compactMap { $0["id"] as? String }, ["ytartist:one", "local", "record"])
+        XCTAssertEqual((merged["extra"] as? [String: Any])?["correction"] as? String, "Musiq Soulchild")
+    }
+
     func testProgressiveSearchPublishesEitherSourceAndAlwaysPrefersSavedRecording() throws {
         let local: [String: Any] = ["rows": [["id": "saved", "title": "Love", "artist": "Musiq", "duration": 304]]]
         let remote: [String: Any] = [
