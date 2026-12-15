@@ -11,9 +11,14 @@ For a first install, add `https://fedora-server.tailfc5dc.ts.net:8445/source.jso
 as a source in LiveContainer, then install and launch ZayMusic.
 
 On Linux, `python3 scripts/native-ios-linux.py ipa` writes
-`build/ZayMusic-unsigned.ipa`. After publishing, verify that the source lists
-the expected build number and that the published IPA matches the tested
-archive in size and SHA-256.
+`build/ZayMusic-unsigned.ipa`. Stage `ZayMusic-<commit>.notes.txt` beside
+`ZayMusic-<commit>.ipa` before publishing the archive. Write a short headline
+on the first line and a few sentences about what changed and how to use it
+below. LiveContainer shows the notes under the source name and the headline
+on the app row. Each build uses only its own notes.
+
+After publishing, check the headline and notes in Sources before tapping
+Install. Verify the build number, size and SHA-256 against the tested IPA.
 
 The app icon is drawn in `apps/ios/AppIcon.svg`. Asset catalogs can't be compiled on
 Linux, so `python3 scripts/native-ios-icon.py` renders it into the loose PNGs in
