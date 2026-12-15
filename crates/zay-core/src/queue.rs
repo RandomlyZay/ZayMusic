@@ -11,6 +11,13 @@ pub enum Repeat {
     One,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "mode")]
+pub enum ArtistPlayback {
+    Radio { seeds: Vec<Song> },
+    LibraryShuffle,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Queue {
     pub queue: Vec<Song>,
@@ -24,6 +31,8 @@ pub struct Queue {
     pub shuffle_pos: isize,
     pub sprinkled: Option<String>,
     pub context: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artist_playback: Option<ArtistPlayback>,
 }
 /// A future transition, without copying the queue, song metadata or history.
 /// A shuffled wrap keeps its permutation so playback matches the preview.
@@ -51,6 +60,7 @@ impl Default for Queue {
             shuffle_pos: -1,
             sprinkled: None,
             context: None,
+            artist_playback: None,
         }
     }
 }
@@ -71,6 +81,7 @@ impl Queue {
         self.queue = songs;
         self.sprinkled = None;
         self.context = None;
+        self.artist_playback = None;
         self.secondary_queue.clear();
         self.active_song = None;
         self.history.clear();
@@ -579,7 +590,12 @@ pub(crate) fn position(value: &Value) -> Result<usize> {
         .ok_or_else(|| err("Invalid queue position"))
 }
 
-pub(crate) fn play_context(value: Value) -> Result<Option<Value>> {
+pub(crate) fn play_context(mut value: Value) -> Result<Option<Value>> {
+    // Opening the artist from the player can feed the displayed context back
+    // into a normal Play action. Only the two explicit starts select a mode.
+    if let Some(object) = value.as_object_mut() {
+        object.remove("artistMode");
+    }
     if value.is_null() || value.as_object().is_some_and(|context| context.is_empty()) {
         return Ok(None);
     }

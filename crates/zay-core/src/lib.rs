@@ -206,7 +206,9 @@ impl NativeCore {
         let restart = v["op"] == "previous" && v["position"].as_f64().unwrap_or(0.) > 3.;
         // A tap sets exactly the same durable queue. The player only needs
         // this song and the modes until it asks to prime upcoming items.
-        let tap = v["op"] == "tap";
+        let library_shuffle = v["op"] == "artistLibraryShuffle";
+        let artist_start = library_shuffle || v["op"] == "artistRadio";
+        let tap = v["op"] == "tap" || artist_start;
         let op = if tap {
             "set"
         } else {
@@ -215,7 +217,7 @@ impl NativeCore {
         // Convert a long list before taking the player lock. This keeps a
         // later tap, Pause or Next responsive during large selections.
         let selected = index("index");
-        let selected = rows
+        let mut selected = rows
             .as_array()
             .map(|rows| {
                 rows.iter()
@@ -224,7 +226,19 @@ impl NativeCore {
                     .count()
             })
             .unwrap_or(selected);
+        let mut artist_playback = None;
         let songs = match op {
+            "set" if artist_start => {
+                let Some(selection) =
+                    self.artist_selection(&v["context"], rows, library_shuffle)?
+                else {
+                    self.check_playback_request(request)?;
+                    return Ok(json!({"emptyLibrary": true}).to_string());
+                };
+                selected = selection.first;
+                artist_playback = Some(selection.playback);
+                selection.songs
+            }
             "set" | "playNext" | "playLast" | "append" | "weave" | "radio" => {
                 search::playable(rows)?
             }
@@ -254,7 +268,10 @@ impl NativeCore {
         match op {
             "set" => {
                 let context = queue::play_context(v["context"].clone())?;
-                if v["shuffleMode"] == "off"
+                if artist_start {
+                    q.shuffle = library_shuffle;
+                    q.repeat = queue::Repeat::Off;
+                } else if v["shuffleMode"] == "off"
                     || (tap
                         && (v["fromSearch"] == true
                             || matches!(
@@ -268,7 +285,7 @@ impl NativeCore {
                     self.record_context(context.to_string())?;
                 }
                 // Search replaces the previous listening context, never explicit requests.
-                let queued = if v["fromSearch"] == true {
+                let queued = if !artist_start && v["fromSearch"] == true {
                     q.repeat = queue::Repeat::Off;
                     std::mem::take(&mut q.secondary_queue)
                 } else {
@@ -277,6 +294,7 @@ impl NativeCore {
                 q.set(songs, selected);
                 q.secondary_queue = queued;
                 q.context = context;
+                q.artist_playback = artist_playback;
             }
             "next" => {
                 if prepared.is_empty() {
@@ -449,15 +467,24 @@ impl NativeCore {
         } else {
             0.
         };
+        let generation = self.generation.load(Ordering::SeqCst);
+        let current_radio = radio.generation == generation;
         let mut result = json!({
             "context":q.context, "restart":restart, "resumePosition":resume_position,
             "playbackEpoch":self.playback_epoch.load(Ordering::SeqCst),
             "current":q.current(), "upcoming":upcoming, "volume":self.volume(),
             "gain":q.current().map(Song::gain).unwrap_or(1.0)*self.volume(),
-            "continue":playing, "generation":self.generation.load(Ordering::SeqCst),
+            "continue":playing, "generation":generation,
             "autoplay":self.autoplay.load(Ordering::SeqCst),
-            "radioLoading":radio.running, "radioError":radio.error
+            "radioLoading":radio.running && current_radio,
+            "radioError":if current_radio { &radio.error } else { "" }
         });
+        if let Some(mode) = &q.artist_playback {
+            result["context"]["artistMode"] = json!(match mode {
+                queue::ArtistPlayback::Radio { .. } => "radio",
+                queue::ArtistPlayback::LibraryShuffle => "libraryShuffle",
+            });
+        }
         result["state"] = if tap || v["view"] == "playback" {
             json!({"shuffle":q.shuffle, "repeat":q.repeat})
         } else {

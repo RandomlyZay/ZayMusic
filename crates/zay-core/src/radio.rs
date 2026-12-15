@@ -1,10 +1,12 @@
 //! Shared autoplay coordination. Network work never holds the queue mutex.
+mod artist;
 use crate::{
     catalog, err,
     model::{self, Song},
-    queue::{Queue, Repeat},
+    queue::{ArtistPlayback, Queue, Repeat},
     NativeCore, Result,
 };
+use artist::Station;
 use rand::{seq::SliceRandom, RngExt};
 use serde_json::{json, Value};
 use std::{
@@ -15,18 +17,19 @@ use std::{
 pub(crate) struct RadioState {
     pub running: bool,
     pub error: String,
-    generation: u64,
+    pub(crate) generation: u64,
     epoch: u64,
     result: bool,
     attempted: Option<Instant>,
     waiters: usize,
 }
-fn eligible(q: &Queue, autoplay: bool) -> bool {
-    autoplay
-        && q.repeat == Repeat::Off
-        && q.sprinkled.is_none()
-        && q.current().is_some()
-        && q.remaining() <= 2
+fn can_extend(q: &Queue, autoplay: bool) -> bool {
+    let enabled = match &q.artist_playback {
+        Some(ArtistPlayback::Radio { .. }) => true,
+        Some(ArtistPlayback::LibraryShuffle) => false,
+        None => autoplay,
+    };
+    enabled && q.repeat == Repeat::Off && q.sprinkled.is_none() && q.current().is_some()
 }
 #[uniffi::export]
 impl NativeCore {
@@ -59,22 +62,41 @@ impl NativeCore {
     /// Called off the UI thread on resume/advance or periodically near the queue end.
     /// Concurrent callers await the same request; stale responses never change a new queue.
     pub fn ensure_radio(&self) -> Result<bool> {
-        let (seed, generation, epoch) = {
+        let (seed, station, generation, epoch) = {
             let q = self.queue.lock().map_err(|_| err("Queue unavailable"))?;
-            if !eligible(&q, self.autoplay.load(Ordering::SeqCst)) {
+            if !can_extend(&q, self.autoplay.load(Ordering::SeqCst)) || q.remaining() > 2 {
                 return Ok(false);
             }
+            let (seed, station) = match &q.artist_playback {
+                Some(ArtistPlayback::Radio { seeds }) => (
+                    seeds.first(),
+                    Some(Station::from_context(
+                        q.context
+                            .as_ref()
+                            .ok_or_else(|| err("Missing artist station"))?,
+                    )?),
+                ),
+                _ => (q.current(), None),
+            };
             (
-                q.current().cloned().unwrap(),
+                seed.cloned(),
+                station,
                 self.generation.load(Ordering::SeqCst),
                 self.radio_epoch.load(Ordering::SeqCst),
             )
         };
         let mut state = self.radio.lock().map_err(|_| err("Radio unavailable"))?;
-        if state.running {
+        // An older HTTP call may still be in flight when a different
+        // station starts. Only coalesce callers for this exact queue.
+        if self.generation.load(Ordering::SeqCst) != generation
+            || self.radio_epoch.load(Ordering::SeqCst) != epoch
+        {
+            return Ok(false);
+        }
+        if state.running && state.generation == generation && state.epoch == epoch {
             state.waiters += 1;
             self.radio_done.notify_all();
-            while state.running {
+            while state.running && state.generation == generation && state.epoch == epoch {
                 state = self
                     .radio_done
                     .wait(state)
@@ -89,6 +111,7 @@ impl NativeCore {
         }
         if state.generation == generation
             && state.epoch == epoch
+            && !(station.is_some() && state.result)
             && state
                 .attempted
                 .is_some_and(|at| at.elapsed() < Duration::from_secs(10))
@@ -101,38 +124,69 @@ impl NativeCore {
         state.result = false;
         state.error.clear();
         state.attempted = Some(Instant::now());
+        self.radio_done.notify_all();
         drop(state);
         let outcome = (|| -> Result<bool> {
-            let recommendations = self.fetch_radio(&seed, 15, false)?;
-            let mut q = self.queue.lock().map_err(|_| err("Queue unavailable"))?;
-            if self.generation.load(Ordering::SeqCst) != generation
-                || self.radio_epoch.load(Ordering::SeqCst) != epoch
-                || !self.autoplay.load(Ordering::SeqCst)
-                || q.repeat != Repeat::Off
-                || q.sprinkled.is_some()
-            {
-                return Ok(false);
+            let mut target = station.as_ref();
+            loop {
+                let batch = self.fetch_radio(
+                    seed.as_ref(),
+                    if station.is_some() { 30 } else { 15 },
+                    false,
+                    target,
+                )?;
+                let mut q = self.queue.lock().map_err(|_| err("Queue unavailable"))?;
+                if self.generation.load(Ordering::SeqCst) != generation
+                    || self.radio_epoch.load(Ordering::SeqCst) != epoch
+                    || !can_extend(&q, self.autoplay.load(Ordering::SeqCst))
+                {
+                    return Ok(false);
+                }
+                let existing = q
+                    .queue
+                    .iter()
+                    .chain(&q.secondary_queue)
+                    .chain(&q.active_song);
+                let mut fresh = model::fresh_radio(existing, batch.songs);
+                if fresh.is_empty()
+                    && batch.from_station
+                    && seed.is_some()
+                    && target.take().is_some()
+                {
+                    // A provider may repeat its entire first station page.
+                    // Fall back once to the next artist seed's song radio.
+                    continue;
+                }
+                if let Some(ArtistPlayback::Radio { seeds }) = &mut q.artist_playback {
+                    // These tracks are explicit selections, even when we
+                    // needed the seed fallback. Autoplay must not strip them.
+                    for song in &mut fresh {
+                        song.via_radio = false;
+                    }
+                    if seeds.len() > 1 {
+                        seeds.rotate_left(1);
+                    }
+                }
+                if fresh.is_empty() {
+                    return Ok(false);
+                }
+                q.append(fresh);
+                self.queue_revision.fetch_add(1, Ordering::SeqCst);
+                self.prepared
+                    .lock()
+                    .map_err(|_| err("Playback plan unavailable"))?
+                    .clear();
+                self.persist_native_queue(&q, false)?;
+                return Ok(true);
             }
-            let mut existing = q.queue.clone();
-            existing.extend(q.secondary_queue.clone());
-            existing.extend(q.active_song.clone());
-            let fresh = model::fresh_radio(&existing, recommendations);
-            if fresh.is_empty() {
-                return Ok(false);
-            }
-            q.append(fresh);
-            self.queue_revision.fetch_add(1, Ordering::SeqCst);
-            self.prepared
-                .lock()
-                .map_err(|_| err("Playback plan unavailable"))?
-                .clear();
-            self.persist_native_queue(&q, false)?;
-            Ok(true)
         })();
         let mut state = self.radio.lock().map_err(|_| err("Radio unavailable"))?;
+        if state.generation != generation || state.epoch != epoch {
+            return Ok(false);
+        }
         state.running = false;
         state.result = outcome.as_ref().copied().unwrap_or(false);
-        if outcome.is_err() {
+        if outcome.is_err() || (station.is_some() && !state.result) {
             state.error = "Recommendations unavailable; your queue is preserved.".into();
         }
         self.radio_done.notify_all();
@@ -222,8 +276,8 @@ impl NativeCore {
                 if self.generation.load(Ordering::SeqCst) != generation {
                     return Ok(json!({"applied":false}));
                 }
-                match self.fetch_radio(seed, 50, true) {
-                    Ok(more) => fresh.extend(more),
+                match self.fetch_radio(Some(seed), 50, true, None) {
+                    Ok(more) => fresh.extend(more.songs),
                     Err(_) => {
                         warning = "New songs unavailable. Playing your songs shuffled.".into()
                     }
@@ -262,13 +316,32 @@ impl NativeCore {
         Ok(json!({"applied":true,"generation":generation,"warning":warning}))
     }
 }
+struct RadioBatch {
+    songs: Vec<Song>,
+    from_station: bool,
+}
+
 impl NativeCore {
-    fn fetch_radio(&self, seed: &Song, limit: usize, exclude: bool) -> Result<Vec<Song>> {
-        let mut p = json!({"artist":seed.artist,"title":seed.title,"durationSec":seed.duration.round(),"limit":limit});
-        if let Some(id) = seed.id.strip_prefix("yt:") {
-            p["videoId"] = json!(id);
-        } else {
-            p["songId"] = json!(seed.id);
+    fn fetch_radio(
+        &self,
+        seed: Option<&Song>,
+        limit: usize,
+        exclude: bool,
+        station: Option<&Station>,
+    ) -> Result<RadioBatch> {
+        let mut p = json!({"limit": limit});
+        if let Some(station) = station {
+            station.add_to(&mut p);
+        }
+        if let Some(seed) = seed {
+            p["artist"] = json!(seed.artist);
+            p["title"] = json!(seed.title);
+            p["durationSec"] = json!(seed.duration.round());
+            if let Some(id) = seed.id.strip_prefix("yt:") {
+                p["videoId"] = json!(id);
+            } else {
+                p["songId"] = json!(seed.id);
+            }
         }
         if exclude {
             p["excludeLibrary"] = json!(1);
@@ -280,15 +353,22 @@ impl NativeCore {
             p.to_string(),
         )?)
         .map_err(|_| err("Invalid recommendations"))?;
-        catalog::list(&body["candidates"])
+        let from_station = body["sources"]
+            .as_array()
+            .is_some_and(|sources| sources.iter().any(|s| s == "ytm-artist-radio"));
+        let songs = catalog::list(&body["candidates"])
             .iter()
             .map(|candidate| {
                 let mut song: Song = serde_json::from_value(catalog::preview(candidate))
                     .map_err(|_| err("Invalid recommended song"))?;
-                song.via_radio = !exclude;
+                song.via_radio = !exclude && station.is_none();
                 Ok(song)
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        Ok(RadioBatch {
+            songs,
+            from_station,
+        })
     }
 }
 

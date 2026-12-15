@@ -73,12 +73,18 @@ fn normalize(s: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
-pub fn fresh_radio(existing: &[Song], recommendations: Vec<Song>) -> Vec<Song> {
-    let mut ids: std::collections::HashSet<_> = existing.iter().map(|s| s.id.clone()).collect();
-    let mut recordings: std::collections::HashSet<_> = existing
-        .iter()
-        .map(|s| (normalize(&s.artist), normalize(&s.title)))
-        .collect();
+pub fn fresh_radio<'a>(
+    existing: impl IntoIterator<Item = &'a Song>,
+    recommendations: Vec<Song>,
+) -> Vec<Song> {
+    let existing = existing.into_iter();
+    let capacity = existing.size_hint().0 + recommendations.len();
+    let mut ids = std::collections::HashSet::with_capacity(capacity);
+    let mut recordings = std::collections::HashSet::with_capacity(capacity);
+    for song in existing {
+        ids.insert(song.id.clone());
+        recordings.insert((normalize(&song.artist), normalize(&song.title)));
+    }
     recommendations
         .into_iter()
         .filter(|s| {

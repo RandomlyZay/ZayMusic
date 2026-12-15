@@ -127,6 +127,9 @@ impl NativeCore {
         let mut v: Value = serde_json::from_str(&command).map_err(|_| err("Invalid selection"))?;
         let op = v["op"].as_str().unwrap_or_default();
         let automatic = match op {
+            "artistRadio" | "artistLibraryShuffle" => {
+                return self.apply_queue_command(v, Some(request));
+            }
             "tap" => false,
             "collection" | "shortcut" => true,
             "shuffle" => false,

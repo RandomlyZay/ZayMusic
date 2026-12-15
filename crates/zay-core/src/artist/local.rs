@@ -7,6 +7,7 @@ use crate::{
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use unicode_normalization::UnicodeNormalization;
 
 /// Index just the compact lookup keys from a synced snapshot. Song bodies stay
 /// in the existing search index, so sync writes no per-artist or per-album pages.
@@ -45,9 +46,19 @@ pub(crate) fn index_artist_library(tx: &Transaction<'_>, snapshot: &Value) -> ru
         if let Some(artist_id) = song["artistId"].as_str().filter(|id| !id.is_empty()) {
             insert_ref.execute(rusqlite::params!["id", artist_id, song_id])?;
         }
-        for artist in list(&song["artists"]) {
+        // Online artists use a different ID namespace. Index exact credits,
+        // including guests, so Shuffle My Library only reads matching bodies.
+        let credit = credit_key(text(song, "artist"));
+        if !credit.is_empty() {
+            insert_ref.execute(rusqlite::params!["credit", &credit, song_id])?;
+        }
+        for artist in song["artists"].as_array().into_iter().flatten() {
             if let Some(artist_id) = artist["id"].as_str().filter(|id| !id.is_empty()) {
                 insert_ref.execute(rusqlite::params!["id", artist_id, song_id])?;
+            }
+            let key = credit_key(text(artist, "name"));
+            if !key.is_empty() && key != credit {
+                insert_ref.execute(rusqlite::params!["credit", key, song_id])?;
             }
         }
         if song["artistId"].as_str().is_none() {
@@ -308,57 +319,63 @@ impl NativeCore {
         name: &str,
     ) -> Result<Vec<crate::model::Song>> {
         let removed = self.removed_ids()?;
+        let title = credit_key(name);
         let rows: Vec<(String, String)> = {
             let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
             let failure = |_| err("Cannot read artist index");
             if !db.table_exists(None, "library_search").map_err(failure)? {
                 return Ok(Vec::new());
             }
-            let mut stmt = db
-                .prepare("SELECT id, body FROM library_search WHERE kind=0 ORDER BY rowid")
-                .map_err(failure)?;
+            // Existing installations can still play from their last snapshot
+            // offline before the next sync adds the normalized credit keys.
+            let indexed = db
+                .table_exists(None, "library_artist_ref")
+                .map_err(failure)?
+                && db
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM library_artist_ref WHERE kind='credit')",
+                        [],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .map_err(failure)?;
+            let sql = if indexed {
+                "SELECT id, body FROM library_search WHERE kind=0 AND id IN (
+                     SELECT song_id FROM library_artist_ref WHERE kind='id' AND key=?1
+                     UNION SELECT song_id FROM library_artist_ref WHERE kind='credit' AND key=?2
+                 ) ORDER BY rowid"
+            } else {
+                "SELECT id, body FROM library_search WHERE kind=0 ORDER BY rowid"
+            };
+            let mut stmt = db.prepare(sql).map_err(failure)?;
+            let params = rusqlite::params![id, title];
             let rows = stmt
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .query_map(if indexed { params } else { &[] }, |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
                 .map_err(failure)?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(failure)?;
             rows
         };
         let remote = crate::catalog::is_remote_artist(id);
-        let title = name.trim().to_lowercase();
-        let title = (!title.is_empty()).then_some(title.as_str());
         let mut seen = HashSet::new();
         let mut songs = Vec::new();
         for (row_id, body) in rows {
             let Ok(value) = serde_json::from_str::<Value>(&body) else {
                 continue;
             };
-            let Some(song_id) = value["id"]
-                .as_str()
-                .filter(|song_id| !song_id.is_empty())
-                .map(str::to_owned)
-            else {
-                continue;
-            };
-            if song_id != row_id || song_id.starts_with("yt:") || removed.contains(&song_id) {
-                continue;
-            }
-            let ids = credited_ids(&value);
-            let has_id = ids.iter().any(|credited| credited == id);
-            let matched = if remote {
-                has_id || title.is_some_and(|title| credited_name_matches(&value, title))
-            } else if ids.is_empty() {
-                title.is_some_and(|title| credited_name_matches(&value, title))
-            } else {
-                has_id
-            };
-            if !matched {
+            if row_id.trim().is_empty()
+                || row_id.starts_with("yt:")
+                || removed.contains(&row_id)
+                || value["id"] != row_id
+                || !matches_credit(&value, id, &title, remote)
+            {
                 continue;
             }
             let Ok(song) = serde_json::from_value::<crate::model::Song>(value) else {
                 continue;
             };
-            if song.id == song_id && seen.insert(song_id) {
+            if seen.insert(row_id) {
                 songs.push(song);
             }
         }
@@ -454,27 +471,26 @@ impl NativeCore {
     }
 }
 
-fn credited_ids(song: &Value) -> Vec<String> {
-    let mut ids: Vec<String> = song["artistId"]
-        .as_str()
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned)
-        .into_iter()
-        .collect();
-    for artist in list(&song["artists"]) {
-        if let Some(id) = artist["id"].as_str().filter(|id| !id.is_empty()) {
-            ids.push(id.to_owned());
-        }
-    }
-    ids
+fn credit_key(name: &str) -> String {
+    name.trim().to_lowercase().nfc().collect()
 }
 
-fn credited_name_matches(song: &Value, title: &str) -> bool {
-    let matches = |name: Option<&str>| name.is_some_and(|name| name.trim().to_lowercase() == title);
-    matches(song["artist"].as_str())
-        || list(&song["artists"])
-            .iter()
-            .any(|artist| matches(artist["name"].as_str()))
+fn matches_credit(song: &Value, id: &str, title: &str, remote: bool) -> bool {
+    let credits = song["artists"].as_array().into_iter().flatten();
+    let mut ids = std::iter::once(text(song, "artistId"))
+        .chain(credits.clone().map(|artist| text(artist, "id")))
+        .filter(|key| !key.is_empty());
+    if ids.clone().any(|key| key == id) {
+        return true;
+    }
+    // Never use a matching display name over a conflicting artist ID in
+    // the same namespace. Only bridge names across providers or missing IDs.
+    if title.is_empty() || ids.any(|key| !remote || crate::catalog::is_remote_artist(key)) {
+        return false;
+    }
+    std::iter::once(text(song, "artist"))
+        .chain(credits.map(|artist| text(artist, "name")))
+        .any(|name| credit_key(name) == title)
 }
 
 #[uniffi::export]
@@ -645,6 +661,30 @@ mod tests {
                 .unwrap()),
             ["r3", "r4"]
         );
+    }
+
+    #[test]
+    fn artist_library_tracks_match_the_previous_index_before_resync() {
+        let temp = TempCore::new("artist-library-upgrade");
+        temp.cache(json!([
+            {"id":"a","title":"Song","artist":"Björk","artistId":"one"},
+            {"id":"b","title":"Another","artist":"Guest","artists":[{"name":"BJÖRK","id":"one"}]},
+            {"id":"c","title":"Namesake","artist":"Björk","artistId":"ytartist:UCother"}
+        ]),json!([]),json!([]));
+        for indexed in [true, false] {
+            if !indexed {
+                let db = temp.core.db.lock().unwrap();
+                db.execute("DELETE FROM library_artist_ref WHERE kind='credit'", [])
+                    .unwrap();
+            }
+            let remote = temp
+                .core
+                .artist_library_tracks("ytartist:UCwanted", "Bjo\u{308}rk")
+                .unwrap();
+            assert_eq!(ids(&remote), ["a", "b"]);
+            let local = temp.core.artist_library_tracks("one", "Björk").unwrap();
+            assert_eq!(ids(&local), ["a", "b"]);
+        }
     }
 
     #[test]
