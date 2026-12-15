@@ -161,14 +161,29 @@ impl NativeCore {
         let songs = crate::search::playable(
             serde_json::from_str(&songs_json).map_err(|_| err("Invalid songs"))?,
         )?;
+        Ok(self
+            .shuffle_tracks(songs, &density, context, None)?
+            .to_string())
+    }
+}
+
+impl NativeCore {
+    pub(crate) fn shuffle_tracks(
+        &self,
+        songs: Vec<Song>,
+        density: &str,
+        context: Option<Value>,
+        request: Option<u64>,
+    ) -> Result<Value> {
         if songs.is_empty() {
             return Err(err("Nothing to shuffle"));
         }
-        if !["off", "sparse", "dense"].contains(&density.as_str()) {
+        if !["off", "sparse", "dense"].contains(&density) {
             return Err(err("Invalid fresh-song density"));
         }
         let (generation, revision) = {
             let mut q = self.queue.lock().map_err(|_| err("Queue unavailable"))?;
+            self.check_playback_request(request)?;
             if let Some(context) = &context {
                 self.record_context(context.to_string())?;
             }
@@ -191,17 +206,22 @@ impl NativeCore {
             (generation, revision)
         };
         self.notify("queue");
+        if density == "off" {
+            // Plain shuffle is complete. Saving the same queue again delays playback.
+            return Ok(json!({"applied":true,"generation":generation,"warning":""}));
+        }
         let mut warning = String::new();
         let mut fresh = vec![];
-        if density != "off" {
+        {
             let divisor = if density == "dense" { 3 } else { 7 };
             let need = songs.len().div_ceil(divisor) + 2;
             let seed_count = need.div_ceil(40).clamp(1, 8);
             let mut seeds = songs.clone();
             seeds.shuffle(&mut rand::rng());
             for seed in seeds.iter().take(seed_count) {
+                self.check_playback_request(request)?;
                 if self.generation.load(Ordering::SeqCst) != generation {
-                    return Ok(json!({"applied":false}).to_string());
+                    return Ok(json!({"applied":false}));
                 }
                 match self.fetch_radio(seed, 50, true) {
                     Ok(more) => fresh.extend(more),
@@ -219,8 +239,9 @@ impl NativeCore {
         }
         {
             let mut q = self.queue.lock().map_err(|_| err("Queue unavailable"))?;
+            self.check_playback_request(request)?;
             if self.generation.load(Ordering::SeqCst) != generation {
-                return Ok(json!({"applied":false}).to_string());
+                return Ok(json!({"applied":false}));
             }
             if !fresh.is_empty() && self.queue_revision.load(Ordering::SeqCst) == revision {
                 q.set_woven(songs, fresh, density == "dense");
@@ -239,10 +260,8 @@ impl NativeCore {
                 .clear();
             self.persist_native_queue(&q)?;
         }
-        if density != "off" {
-            self.notify("queue");
-        }
-        Ok(json!({"applied":true,"generation":generation,"warning":warning}).to_string())
+        self.notify("queue");
+        Ok(json!({"applied":true,"generation":generation,"warning":warning}))
     }
 }
 impl NativeCore {

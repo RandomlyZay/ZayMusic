@@ -111,21 +111,76 @@ impl NativeCore {
     pub fn play_context(&self, context_json: String) -> Result<String> {
         let context: Value =
             serde_json::from_str(&context_json).map_err(|_| err("Invalid context"))?;
-        if context["kind"] == "artists" {
-            return self.play_collection(
-                self.artist_songs(context["id"].as_str().unwrap_or("").into())?,
-                context_json,
-            );
+        self.play_collection(self.context_songs(&context)?.to_string(), context_json)
+    }
+
+    /// Reserve the latest selection before the client encodes a long playlist.
+    /// Pausing or skipping also supersedes any outstanding start request.
+    pub fn begin_playback_request(&self) -> u64 {
+        self.playback_request.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Accept a start only while it is current. A slow shortcut lookup must
+    /// never replace a newer queue, even if its UI has already gone away.
+    pub fn play_request(&self, request: u64, command: String) -> Result<String> {
+        self.check_playback_request(Some(request))?;
+        let mut v: Value = serde_json::from_str(&command).map_err(|_| err("Invalid selection"))?;
+        let op = v["op"].as_str().unwrap_or_default();
+        let automatic = match op {
+            "tap" => false,
+            "collection" | "shortcut" => true,
+            "shuffle" => false,
+            _ => return Err(err("Invalid selection")),
+        };
+        let shuffle = op == "shuffle"
+            || (automatic && matches!(v["context"]["kind"].as_str(), Some("playlists" | "liked")));
+        if op == "shortcut" {
+            v["songs"] = self.context_songs(&v["context"])?;
         }
-        let page = if context["kind"] == "liked" {
+        if !shuffle {
+            v["op"] = json!("tap");
+            return self.apply_queue_command(v, Some(request));
+        }
+
+        let context = crate::queue::play_context(v["context"].take())?;
+        let songs = crate::search::playable(v["songs"].take())?;
+        let density = v["density"].as_str().unwrap_or("off");
+        let result = self.shuffle_tracks(songs, density, context, Some(request))?;
+        if result["applied"] != true {
+            return Err(err("Playback selection changed"));
+        }
+        let mut snapshot: Value = serde_json::from_str(
+            &self.apply_queue_command(json!({"view":"playback"}), Some(request))?,
+        )
+        .map_err(|_| err("Invalid playback state"))?;
+        if snapshot["generation"] != result["generation"] {
+            return Err(err("Playback selection changed"));
+        }
+        snapshot["warning"] = result["warning"].clone();
+        Ok(snapshot.to_string())
+    }
+}
+
+impl NativeCore {
+    pub(crate) fn check_playback_request(&self, request: Option<u64>) -> Result<()> {
+        if request.is_some_and(|n| n != self.playback_request.load(Ordering::SeqCst)) {
+            return Err(err("Playback selection changed"));
+        }
+        Ok(())
+    }
+
+    fn context_songs(&self, context: &Value) -> Result<Value> {
+        let id = context["id"].as_str().unwrap_or_default();
+        let kind = context["kind"].as_str().unwrap_or_default();
+        if kind == "artists" {
+            return Ok(self.artist_catalog(id)?["songs"].take());
+        }
+        let page = if kind == "liked" {
             self.browse("Liked Songs".into(), String::new())?
         } else {
-            self.open_collection(
-                context["kind"].as_str().unwrap_or("").into(),
-                context["id"].as_str().unwrap_or("").into(),
-            )?
+            self.open_collection(kind.to_owned(), id.to_owned())?
         };
-        let page: Value = serde_json::from_str(&page).map_err(|_| err("Invalid collection"))?;
-        self.play_collection(page["rows"].to_string(), context_json)
+        let mut page: Value = serde_json::from_str(&page).map_err(|_| err("Invalid collection"))?;
+        Ok(page["rows"].take())
     }
 }

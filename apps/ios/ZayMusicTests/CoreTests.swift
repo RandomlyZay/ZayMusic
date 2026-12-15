@@ -152,12 +152,13 @@ final class NativeCatalogTests: XCTestCase {
         let state = decodeJSON(try core.queueCommand(command: "{}"))["state"] as? [String: Any]
         return (state?["queue"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
     }
-    func testMixedSearchSelectionQueuesOnlyItsSongs() throws {
+    func testMixedSearchSelectionQueuesOnlyItsSongs() async throws {
         let (music, core) = try makeMusic()
         let rows: [[String: Any]] = [["id": "s1", "title": "One"], ["id": "s2", "title": "Two"],
                                     ["id": "al", "title": "Album", "browseKind": "albums"],
                                     ["id": "ar", "title": "Artist", "browseKind": "artists"]]
         music.playRows(rows, sections: [0..<2, 2..<3, 3..<4], at: 1, context: [:])
+        await music.playbackTask?.value
         XCTAssertEqual(try queueIds(core), ["s1", "s2"])
         XCTAssertEqual(music.currentSong["id"] as? String, "s2")
         XCTAssertEqual(downloadableRows(rows).count, 2, "Album and artist rows must never be downloaded as songs")
@@ -210,16 +211,18 @@ final class NativeCatalogTests: XCTestCase {
         XCTAssertEqual(catalog.title, "Albums")
         XCTAssertEqual(catalog.rows.first?["id"] as? String, "album")
     }
-    func testTrackTapsKeepShuffleExceptAlbums() throws {
+    func testTrackTapsKeepShuffleExceptAlbums() async throws {
         let (music, core) = try makeMusic()
         let songs: [[String: Any]] = (1...4).map { ["id": "s\($0)", "title": "S\($0)"] }
         _ = try core.queueCommand(command: encodeJSON(["op": "set", "songs": songs]))
         _ = music.command(["op": "shuffle"])
         XCTAssertTrue(music.shuffleOn)
         music.playRows(songs, sections: [], at: 2, context: [:])
+        await music.playbackTask?.value
         XCTAssertTrue(music.shuffleOn, "Home and search taps keep the listener's shuffle")
         XCTAssertEqual(music.currentSong["id"] as? String, "s3")
         music.playRows(songs, sections: [], at: 0, context: ["kind": "albums", "id": "fake-album", "name": "Fake album"])
+        await music.playbackTask?.value
         XCTAssertFalse(music.shuffleOn, "Albums play in order")
         XCTAssertEqual(try queueIds(core), ["s1", "s2", "s3", "s4"])
         XCTAssertEqual(music.currentSong["id"] as? String, "s1")

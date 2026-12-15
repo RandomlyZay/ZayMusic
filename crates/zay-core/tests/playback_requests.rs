@@ -60,7 +60,7 @@ fn assert_playback_fields_match(compact: &Value, full: &Value) {
 }
 
 #[test]
-fn compact_playback_lane_matches_full_state_and_shrinks_large_queue_payloads() {
+fn compact_playback_matches_full_state_and_shrinks_large_queue_payloads() {
     let root = Root::new("playback-lane-size");
     let core = root.core("http://127.0.0.1:9");
     queue(
@@ -149,12 +149,113 @@ fn compact_playback_results_match_full_snapshots_across_control_operations() {
         json!({"op": "shuffle"}),
     ];
     for operation in operations {
-        let is_restart = operation["op"] == "previous"
-            && operation["position"].as_f64().unwrap_or(0.) > 3.;
+        let is_restart =
+            operation["op"] == "previous" && operation["position"].as_f64().unwrap_or(0.) > 3.;
         let response = command(&core, operation);
         let full = queue(&core, json!({}));
         assert_playback_fields_match(&response, &full);
         assert_eq!(response["restart"], is_restart);
         assert!(full["state"]["queue"].is_array());
     }
+}
+
+#[test]
+fn a_slow_shortcut_cannot_replace_a_later_tap_or_create_a_recent_context() {
+    use common::{rest, Server};
+    use std::{sync::mpsc, time::Duration};
+    let (started, opening) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let server = Server::new(move |r| {
+        if r.route() != "GET /rest/getAlbum" {
+            return None;
+        }
+        started.send(()).unwrap();
+        released.recv_timeout(Duration::from_secs(5)).unwrap();
+        Some(rest(
+            json!({"album":{"id":"old", "name":"Old", "song":[{"id":"late","title":"Late"}]}}),
+        ))
+    });
+    let root = Root::new("playback-shortcut");
+    let core = root.core(&server.url);
+    let slow = core.clone();
+    let old = core.begin_playback_request();
+    let shortcut = std::thread::spawn(move || {
+        slow.play_request(
+            old,
+            json!({"op":"shortcut","context":{"kind":"albums","id":"old","name":"Old"}})
+                .to_string(),
+        )
+    });
+    opening.recv_timeout(Duration::from_secs(5)).unwrap();
+    let new = core.begin_playback_request();
+    let tap = json!({"op":"tap","index":1,"songs":synthetic_songs(3)});
+    let result = parse(&core.play_request(new, tap.to_string()).unwrap());
+    assert_eq!(result["current"]["id"], "song-0001");
+    release.send(()).unwrap();
+    assert!(shortcut.join().unwrap().is_err());
+    assert_eq!(queue(&core, json!({}))["current"]["id"], "song-0001");
+    assert_eq!(parse(&core.recent_contexts().unwrap()), json!([]));
+    drop(core);
+    let reopened = root.core(&server.url);
+    assert_eq!(queue(&reopened, json!({}))["current"]["id"], "song-0001");
+}
+
+#[test]
+fn pause_cancels_prepared_taps_and_shuffles_before_any_mutation() {
+    let root = Root::new("pause-preparation");
+    let core = root.core("https://example.invalid");
+    let initial = queue(&core, json!({"op":"set","songs":synthetic_songs(3)}));
+    let old = core.begin_playback_request();
+    core.begin_playback_request();
+    for op in ["tap", "collection", "shuffle"] {
+        assert!(core
+            .play_request(
+                old,
+                json!({"op":op,"index":2,"songs":synthetic_songs(4)}).to_string()
+            )
+            .is_err());
+    }
+    let after = queue(&core, json!({}));
+    assert_eq!(after["generation"], initial["generation"]);
+    assert_eq!(after["state"], initial["state"]);
+}
+
+#[test]
+fn background_starts_preserve_search_priority_album_order_and_playlist_shuffle() {
+    let root = Root::new("playback-request");
+    let core = root.core("https://example.invalid");
+    let select = |command: Value| {
+        parse(
+            &core
+                .play_request(core.begin_playback_request(), command.to_string())
+                .unwrap(),
+        )
+    };
+    let shuffled = select(
+        json!({"op":"collection","songs":synthetic_songs(6),"context":{"kind":"playlists","id":"list","name":"List"}}),
+    );
+    assert_eq!(shuffled["state"]["shuffle"], true);
+    assert!(shuffled["state"]["queue"].is_null());
+    assert_eq!(shuffled["context"]["id"], "list");
+    let album = select(
+        json!({"op":"collection","songs":synthetic_songs(3),"context":{"kind":"newAlbums","id":"record","name":"Record"}}),
+    );
+    assert_eq!(album["current"]["id"], "song-0000");
+    assert_eq!(album["state"]["shuffle"], false);
+    let artist = select(
+        json!({"op":"shuffle","songs":synthetic_songs(3),"context":{"kind":"artists","id":"artist","name":"Artist"}}),
+    );
+    assert_eq!(artist["state"]["shuffle"], true);
+    queue(
+        &core,
+        json!({"op":"playNext","songs":[{"id":"priority","title":"Next"}]}),
+    );
+    let result =
+        select(json!({"op":"tap","fromSearch":true,"songs":[{"id":"song","title":"Now"}]}));
+    assert_eq!(result["state"]["shuffle"], false);
+    assert_eq!(result["current"]["id"], "song");
+    assert_eq!(
+        queue(&core, json!({"op":"next"}))["current"]["id"],
+        "priority"
+    );
 }

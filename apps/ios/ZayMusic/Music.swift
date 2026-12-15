@@ -42,6 +42,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     var playbackEpoch: UInt64 = 0
     /// Increments for each explicit playback action or stop, so stale async starts are dropped.
     private var playbackIntent: UInt64 = 0
+    private(set) var playbackTask: Task<Void, Never>?
     private var storageRead: Task<Void, Never>?
     var downloadObserver: NSObjectProtocol?
     var player = AVQueuePlayer()
@@ -228,15 +229,17 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         rebuild(start: false)
     }
     private func beginPlaybackIntent() -> UInt64 {
-        playbackIntent &+= 1
+        playbackTask?.cancel()
+        playbackTask = nil
+        playbackIntent = core?.beginPlaybackRequest() ?? (playbackIntent &+ 1)
         return playbackIntent
     }
-    /// Commands use the compact playback view unless a caller explicitly needs the full queue.
-    func command(_ value: [String: Any], full: Bool = false) -> [String: Any] {
+    /// Queue screens load their own rows. Player controls only need a compact snapshot.
+    func command(_ value: [String: Any]) -> [String: Any] {
         guard let core else { toasts.show("Cannot open local catalog.", style: .error); return [:] }
         do {
             var request = value
-            if !full, request["view"] == nil { request["view"] = "playback" }
+            request["view"] = "playback"
             let result = decodeJSON(try core.queueCommand(command: encodeJSON(request)))
             applyModes(result)
             if let op = value["op"] as? String, ["shuffle", "repeat", "playNext", "playLast", "append", "remove", "move", "removeSecondary", "moveSecondary", "moveUpcoming", "moveItem", "clearSecondary", "clearMain", "restore"].contains(op) {
@@ -315,37 +318,54 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             self.nowPlaying()
         }
     }
-    /// A search hit starts its own radio seed and leaves the listener's explicit queue intact.
-    func playSearchResult(_ song: [String: Any]) {
-        let tapped = ProcessInfo.processInfo.systemUptime
+    /// Register the tap immediately, then prepare the selection and persist it
+    /// off the main thread. The core checks the ticket again at the queue lock.
+    private func startPlayback(context: [String: Any], tapped: TimeInterval? = nil,
+                               failure: String = "Could not start playback.",
+                               selection: @escaping () -> [String: Any]) {
         guard let core else { reportPlaybackFailure("Couldn’t open your music."); return }
-        _ = beginPlaybackIntent()
+        let intent = beginPlaybackIntent()
+        wantsPlayback = true
         recovery.beginExplicitPlayback()
-        do {
-            let snapshot = decodeJSON(try core.queueCommand(command: encodeJSON([
-                "op": "tap", "songs": [song], "fromSearch": true
-            ])))
-            applyModes(snapshot)
-            rebuild(tap: (snapshot, tapped))
-        } catch {
-            if playing { pause() }
+        playbackTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            do {
+                let snapshot = try await Task.detached(priority: .userInitiated) {
+                    var request = selection()
+                    request["context"] = context
+                    let text = try core.playRequest(request: intent, command: encodeJSON(request))
+                    return decodeJSON(text)
+                }.value
+                guard let self, !Task.isCancelled, self.core === core, self.playbackIntent == intent else { return }
+                self.playbackTask = nil
+                if let warning = snapshot["warning"] as? String, !warning.isEmpty {
+                    self.toasts.show(warning, style: .info)
+                }
+                self.applyModes(snapshot)
+                if !context.isEmpty { self.changes.send(.recentContexts) }
+                self.rebuild(start: self.wantsPlayback, tappedAt: tapped, snapshot: snapshot)
+            } catch {
+                guard let self, !Task.isCancelled, self.core === core, self.playbackIntent == intent else { return }
+                self.playbackTask = nil
+                self.wantsPlayback = self.playing
+                self.reportPlaybackFailure(failure)
+            }
         }
     }
 
-    /// A row supplies its own section and collection so the queue never depends on the visible tab.
+    /// A search hit starts its own radio seed and leaves explicit requests intact.
+    func playSearchResult(_ song: [String: Any]) {
+        startPlayback(context: [:], tapped: ProcessInfo.processInfo.systemUptime) {
+            ["op": "tap", "songs": [song], "fromSearch": true]
+        }
+    }
+
     func playRows(_ rows: [[String: Any]], sections: [Range<Int>], at index: Int, context: [String: Any]) {
-        let tapped = ProcessInfo.processInfo.systemUptime
-        guard let selection = playbackContext(rows, sections: sections, selected: index), let core else { return }
-        _ = beginPlaybackIntent()
-        recovery.beginExplicitPlayback()
-        do {
-            let snapshot = decodeJSON(try core.queueCommand(command: encodeJSON([
-                "op": "tap", "songs": selection.songs, "index": selection.index, "context": context
-            ])))
-            applyModes(snapshot)
-            if !context.isEmpty { changes.send(.recentContexts) }
-            rebuild(tap: (snapshot, tapped))
-        } catch { reportPlaybackFailure("Could not start playback.") }
+        guard rows.indices.contains(index), isSongRow(rows[index]) else { return }
+        startPlayback(context: context, tapped: ProcessInfo.processInfo.systemUptime) {
+            guard let selection = playbackContext(rows, sections: sections, selected: index) else { return [:] }
+            return ["op": "tap", "songs": selection.songs, "index": selection.index]
+        }
     }
 
     func jumpToQueueRow(_ row: [String: Any]) {
@@ -359,52 +379,18 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
 
     /// The playing song as a song row, whatever kind of page the tab underneath shows.
     var currentSongRow: [String: Any] { var song = currentSong; if !song.isEmpty { song["browseKind"] = "songs" }; return song }
-    /// Collection Play: playlists and Liked Songs start shuffled at a random song; albums start in order.
+    /// Labels and Liked Songs start shuffled. Albums play in track order.
     func playCollection(_ songs: [[String: Any]], context: [String: Any]) {
-        guard let core, !songs.isEmpty else { return }
-        let intent = beginPlaybackIntent()
-        wantsPlayback = true
-        recovery.beginExplicitPlayback()
-        Task {
-            guard self.core === core, self.playbackIntent == intent else { return }
-            do {
-                let snapshot = try await Task.detached { () throws -> [String: Any] in
-                    let songsJson = encodeJSON(songs)
-                    let contextJson = encodeJSON(context)
-                    return decodeJSON(try core.playCollection(songsJson: songsJson, contextJson: contextJson))
-                }.value
-                guard self.core === core, self.playbackIntent == intent else { return }
-                self.applyModes(snapshot)
-                self.changes.send(.recentContexts)
-                self.rebuild(start: self.wantsPlayback, snapshot: snapshot)
-            } catch {
-                guard self.core === core, self.playbackIntent == intent else { return }
-                self.reportPlaybackFailure("Could not start playback.")
-            }
-        }
+        guard !songs.isEmpty else { return }
+        startPlayback(context: context) { ["op": "collection", "songs": songs] }
     }
-    /// Plays a Home shortcut without opening it; the core loads the collection's songs.
+
     func playShortcut(_ item: [String: Any]) {
-        guard let core else { return }
-        let contextJson = encodeJSON(item)
-        let intent = beginPlaybackIntent()
-        wantsPlayback = true
-        recovery.beginExplicitPlayback()
-        Task {
-            guard self.core === core, self.playbackIntent == intent else { return }
-            do {
-                let snapshot = decodeJSON(try await Task.detached { try core.playContext(contextJson: contextJson) }.value)
-                guard self.core === core, self.playbackIntent == intent else { return }
-                self.applyModes(snapshot)
-                self.changes.send(.recentContexts)
-                self.rebuild(start: self.wantsPlayback, snapshot: snapshot)
-            } catch {
-                guard self.core === core, self.playbackIntent == intent else { return }
-                self.wantsPlayback = self.playing
-                self.reportPlaybackFailure("Could not play \(rowTitle(item)). Check the connection and retry.")
-            }
+        startPlayback(context: item, failure: "Could not play \(rowTitle(item)). Check the connection and retry.") {
+            ["op": "shortcut"]
         }
     }
+
     func requestRadio() {
         guard !fixture, wantsPlayback, radioTask == nil, let core else { return }
         let intent = playbackIntent
@@ -497,36 +483,12 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         requestRadio()
     }
     func shuffle(_ density: String, songs: [[String: Any]], context: [String: Any]) {
-        guard let core, !songs.isEmpty else { return }
-        let hasContext = !context.isEmpty
-        let intent = beginPlaybackIntent()
-        wantsPlayback = true
-        recovery.beginExplicitPlayback()
-        Task {
-            guard self.core === core, self.playbackIntent == intent else { return }
-            do {
-                let outcome = try await Task.detached { () throws -> (result: [String: Any], snapshot: [String: Any]) in
-                    let source = encodeJSON(songs)
-                    let contextJson = hasContext ? encodeJSON(context) : nil
-                    let result = decodeJSON(try core.startShuffleIn(songsJson: source, density: density, contextJson: contextJson))
-                    let snapshot = decodeJSON(try core.queueCommand(command: playbackQueueView))
-                    return (result, snapshot)
-                }.value
-                guard self.core === core, self.playbackIntent == intent else { return }
-                if hasContext { self.changes.send(.recentContexts) }
-                let result = outcome.result
-                let snapshot = outcome.snapshot
-                if result["applied"] as? Bool == true, result["generation"] as? UInt64 == snapshot["generation"] as? UInt64 {
-                    if let warning = result["warning"] as? String, !warning.isEmpty { toasts.show(warning, style: .info) }
-                    self.applyModes(snapshot)
-                    self.rebuild(start: self.wantsPlayback, snapshot: snapshot)
-                }
-            } catch {
-                guard self.core === core, self.playbackIntent == intent else { return }
-                self.reportPlaybackFailure("Could not prepare shuffle.")
-            }
+        guard !songs.isEmpty else { return }
+        startPlayback(context: context, failure: "Could not prepare shuffle.") {
+            ["op": "shuffle", "songs": songs, "density": density]
         }
     }
+
     func refreshUpcoming() {
         guard let core, let currentItem = player.currentItem else { return }
         for item in player.items() where item !== currentItem { player.remove(item) }
@@ -657,10 +619,9 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         player.removeAllItems()
         updatePlaybackStatus()
     }
-    /// Synchronous taps and callers that already received the command's snapshot reuse it.
-    /// Async sources and recovery read the current snapshot after any intervening edits.
+    /// Reuse an existing snapshot. Recovery reads the latest state after intervening edits.
     func rebuild(start: Bool = true, forceRemote: Bool = false, fallback: URL? = nil,
-                 tap: (snapshot: [String: Any], uptime: TimeInterval)? = nil,
+                 tappedAt: TimeInterval? = nil,
                  snapshot queuedSnapshot: [String: Any]? = nil) {
         explicitStart = nil
         primeTask?.cancel(); primeTask = nil; primedItemID = nil
@@ -678,12 +639,12 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         // Measure everything up to the play request: for streamed (not
         // downloaded) songs this is the work that delays the first audible note.
         let started = ProcessInfo.processInfo.systemUptime
-        let snapshot = tap?.snapshot ?? queuedSnapshot ?? command([:])
+        let snapshot = queuedSnapshot ?? command([:])
         guard let song = snapshot["current"] as? [String: Any] else { playing = false; wantsPlayback = false; setCurrent(nil); updatePlaybackStatus(); return }
         do {
             let url = try fallback ?? playbackURL(core, song, forceRemote: forceRemote)
             let item = makeItem(url)
-            if let tap { explicitStart = (ObjectIdentifier(item), tap.uptime) }
+            if let tappedAt { explicitStart = (ObjectIdentifier(item), tappedAt) }
             activeItemID = ObjectIdentifier(item)
             player.insert(item, after: nil)
             setCurrent(song)

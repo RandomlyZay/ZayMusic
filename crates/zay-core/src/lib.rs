@@ -46,6 +46,7 @@ pub struct NativeCore {
     queue_revision: AtomicU64,
     generation: AtomicU64,
     playback_epoch: AtomicU64,
+    playback_request: AtomicU64,
     listening: Mutex<history::Listening>,
     radio_epoch: AtomicU64,
     autoplay: AtomicBool,
@@ -130,6 +131,7 @@ impl NativeCore {
             queue_revision: AtomicU64::new(0),
             generation: AtomicU64::new(0),
             playback_epoch: AtomicU64::new(0),
+            playback_request: AtomicU64::new(0),
             listening: Mutex::new(history::Listening::default()),
             radio_epoch: AtomicU64::new(0),
             autoplay: AtomicBool::new(autoplay),
@@ -152,9 +154,13 @@ impl NativeCore {
     /// JSON is the stable FFI envelope; no credentials or raw network errors cross it.
     pub fn queue_command(&self, command: String) -> Result<String> {
         let v: Value = serde_json::from_str(&command).map_err(|_| err("Invalid queue command"))?;
-        let mut q = self.queue.lock().map_err(|_| err("Queue unavailable"))?;
-        let previous_id = q.current().map(|s| s.id.clone());
-        let songs = || search::playable(v["songs"].clone());
+        self.apply_queue_command(v, None)
+    }
+}
+
+impl NativeCore {
+    fn apply_queue_command(&self, mut v: Value, request: Option<u64>) -> Result<String> {
+        let rows = v.get_mut("songs").map(Value::take).unwrap_or_default();
         let index = |key: &str| v[key].as_u64().unwrap_or(0) as usize;
         let mut playing = true;
         let restart = v["op"] == "previous" && v["position"].as_f64().unwrap_or(0.) > 3.;
@@ -166,6 +172,30 @@ impl NativeCore {
         } else {
             v["op"].as_str().unwrap_or("snapshot")
         };
+        // Convert a long list before taking the player lock. This keeps a
+        // later tap, Pause or Next responsive during large selections.
+        let selected = index("index");
+        let selected = rows
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .take(selected)
+                    .filter(|s| s["browseKind"].as_str().is_none_or(|kind| kind == "songs"))
+                    .count()
+            })
+            .unwrap_or(selected);
+        let songs = match op {
+            "set" | "playNext" | "playLast" | "append" | "weave" | "radio" => {
+                search::playable(rows)?
+            }
+            _ => vec![],
+        };
+        if tap && (songs.is_empty() || songs.iter().any(|song| song.id.is_empty())) {
+            return Err(err("Choose a song"));
+        }
+        let mut q = self.queue.lock().map_err(|_| err("Queue unavailable"))?;
+        self.check_playback_request(request)?;
+        let previous_id = q.current().map(|s| s.id.clone());
         let mut prepared = self
             .prepared
             .lock()
@@ -179,10 +209,6 @@ impl NativeCore {
         match op {
             "set" => {
                 let context = queue::play_context(v["context"].clone())?;
-                let songs = songs()?;
-                if tap && (songs.is_empty() || songs.iter().any(|song| song.id.is_empty())) {
-                    return Err(err("Choose a song"));
-                }
                 if v["shuffleMode"] == "off"
                     || (tap
                         && (v["fromSearch"] == true
@@ -193,16 +219,6 @@ impl NativeCore {
                 {
                     q.shuffle = false;
                 }
-                let selected = index("index");
-                let selected = v["songs"]
-                    .as_array()
-                    .map(|rows| {
-                        rows.iter()
-                            .take(selected)
-                            .filter(|s| s["browseKind"].as_str().is_none_or(|kind| kind == "songs"))
-                            .count()
-                    })
-                    .unwrap_or(selected);
                 if let Some(context) = &context {
                     self.record_context(context.to_string())?;
                 }
@@ -243,9 +259,9 @@ impl NativeCore {
                     queue::Repeat::One => queue::Repeat::Off,
                 }
             }
-            "playNext" => q.priority(songs()?, false),
-            "playLast" => q.priority(songs()?, true),
-            "append" => q.append(songs()?),
+            "playNext" => q.priority(songs, false),
+            "playLast" => q.priority(songs, true),
+            "append" => q.append(songs),
             "jumpSecondary" => q.jump_secondary(index("index")),
             "jump" => q.jump(index("index")),
             "remove" => q.remove(index("index")),
@@ -333,10 +349,10 @@ impl NativeCore {
                 let fresh: Vec<Song> = serde_json::from_value(v["fresh"].clone())
                     .map_err(|_| err("Invalid recommendations"))?;
                 let dense = v["dense"].as_bool().unwrap_or(false);
-                q.set_woven(songs()?, fresh, dense);
+                q.set_woven(songs, fresh, dense);
             }
             "radio" => {
-                let mut fresh = model::fresh_radio(&q.queue, songs()?);
+                let mut fresh = model::fresh_radio(&q.queue, songs);
                 fresh.iter_mut().for_each(|song| song.via_radio = true);
                 q.append(fresh);
             }
@@ -416,6 +432,10 @@ impl NativeCore {
         }
         Ok(result)
     }
+}
+
+#[uniffi::export]
+impl NativeCore {
     pub fn api(
         &self,
         service: String,
