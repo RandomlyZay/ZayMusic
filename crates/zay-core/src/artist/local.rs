@@ -298,6 +298,73 @@ impl NativeCore {
         }
     }
 
+    /// All saved library songs credited to this artist, without touching the
+    /// network or the per-artist cache. The search index already omits
+    /// Listen Later stream-only rows; removed, preview and corrupt rows are
+    /// filtered here so existing indexes keep working after an upgrade.
+    pub(crate) fn artist_library_tracks(
+        &self,
+        id: &str,
+        name: &str,
+    ) -> Result<Vec<crate::model::Song>> {
+        let removed = self.removed_ids()?;
+        let rows: Vec<(String, String)> = {
+            let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
+            let failure = |_| err("Cannot read artist index");
+            if !db.table_exists(None, "library_search").map_err(failure)? {
+                return Ok(Vec::new());
+            }
+            let mut stmt = db
+                .prepare("SELECT id, body FROM library_search WHERE kind=0 ORDER BY rowid")
+                .map_err(failure)?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(failure)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(failure)?;
+            rows
+        };
+        let remote = crate::catalog::is_remote_artist(id);
+        let title = name.trim().to_lowercase();
+        let title = (!title.is_empty()).then_some(title.as_str());
+        let mut seen = HashSet::new();
+        let mut songs = Vec::new();
+        for (row_id, body) in rows {
+            let Ok(value) = serde_json::from_str::<Value>(&body) else {
+                continue;
+            };
+            let Some(song_id) = value["id"]
+                .as_str()
+                .filter(|song_id| !song_id.is_empty())
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            if song_id != row_id || song_id.starts_with("yt:") || removed.contains(&song_id) {
+                continue;
+            }
+            let ids = credited_ids(&value);
+            let has_id = ids.iter().any(|credited| credited == id);
+            let matched = if remote {
+                has_id || title.is_some_and(|title| credited_name_matches(&value, title))
+            } else if ids.is_empty() {
+                title.is_some_and(|title| credited_name_matches(&value, title))
+            } else {
+                has_id
+            };
+            if !matched {
+                continue;
+            }
+            let Ok(song) = serde_json::from_value::<crate::model::Song>(value) else {
+                continue;
+            };
+            if song.id == song_id && seen.insert(song_id) {
+                songs.push(song);
+            }
+        }
+        Ok(songs)
+    }
+
     fn local_artist_data(
         &self,
         id: &str,
@@ -387,6 +454,29 @@ impl NativeCore {
     }
 }
 
+fn credited_ids(song: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = song["artistId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .into_iter()
+        .collect();
+    for artist in list(&song["artists"]) {
+        if let Some(id) = artist["id"].as_str().filter(|id| !id.is_empty()) {
+            ids.push(id.to_owned());
+        }
+    }
+    ids
+}
+
+fn credited_name_matches(song: &Value, title: &str) -> bool {
+    let matches = |name: Option<&str>| name.is_some_and(|name| name.trim().to_lowercase() == title);
+    matches(song["artist"].as_str())
+        || list(&song["artists"])
+            .iter()
+            .any(|artist| matches(artist["name"].as_str()))
+}
+
 #[uniffi::export]
 impl NativeCore {
     /// Refine only the queue for the displayed artist, without re-fetching
@@ -430,5 +520,163 @@ impl NativeCore {
             return Ok(ordered);
         }
         Err(err("Artist changed"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempCore {
+        core: std::sync::Arc<NativeCore>,
+        dir: std::path::PathBuf,
+    }
+
+    impl TempCore {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("zay-{label}-{}", rand::random::<u64>()));
+            let core =
+                NativeCore::new("http://127.0.0.1:9".into(), dir.to_string_lossy().into()).unwrap();
+            Self { core, dir }
+        }
+
+        fn cache(&self, songs: Value, removed: Value, streams: Value) {
+            self.core
+                .cache_library(
+                    json!({
+                        "labels": [], "albums": [], "artists": [],
+                        "songs": songs, "removed": removed,
+                        "listenLater": {"streamOnlyIds": streams, "items": []}
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+        }
+    }
+
+    impl Drop for TempCore {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn ids(songs: &[crate::model::Song]) -> Vec<&str> {
+        songs.iter().map(|song| song.id.as_str()).collect()
+    }
+
+    #[test]
+    fn artist_library_tracks_matches_local_ids_and_exact_names_only() {
+        let temp = TempCore::new("artist-library-local");
+        let songs = json!([
+            {"id":"own","title":"Own","artist":"The Rivers","artistId":"artist","album":"Alpha"},
+            {"id":"guest","title":"Guest","artist":"Various","artistId":"various",
+             "artists":[{"id":"various","name":"Various"},{"id":"artist","name":"The Rivers"}]},
+            {"id":"own","title":"Duplicate row","artist":"The Rivers","artistId":"artist"},
+            {"id":"same-name","title":"Different ID","artist":"The Rivers","artistId":"different"},
+            {"id":"partial","title":"Substring","artist":"The Rivers Band"},
+            {"id":"name-only","title":"Legacy","artist":"  the RIVERS "},
+            {"id":"legacy-credit","title":"Legacy credit","artist":"Various",
+             "artists":[{"name":"The Rivers"}]},
+            {"id":"removed","title":"Removed","artist":"The Rivers","artistId":"artist"},
+            {"id":"stream","title":"Stream","artist":"The Rivers","artistId":"artist"},
+            {"id":"yt:abcdefghijk","title":"Preview","artist":"The Rivers","artistId":"artist"},
+            {"id":"invalid","title":"Broken","artist":123,"artistId":"artist"}
+        ]);
+        temp.cache(songs, json!(["removed"]), json!(["stream"]));
+        temp.core
+            .setting(
+                "artistSongs:artist".into(),
+                Some(json!([{"id":"cache-only","title":"Cache","artist":"The Rivers","artistId":"artist"}]).to_string()),
+            )
+            .unwrap();
+        let tracks = temp
+            .core
+            .artist_library_tracks("artist", "The Rivers")
+            .unwrap();
+        assert_eq!(ids(&tracks), ["own", "guest", "name-only", "legacy-credit"]);
+        assert!(temp
+            .core
+            .artist_library_tracks("missing", "No One")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn artist_library_tracks_matches_remote_names_and_explicit_ids() {
+        let temp = TempCore::new("artist-library-remote");
+        let songs = json!([
+            {"id":"r1","title":"Primary","artist":"The Rivers","artistId":"local-1"},
+            {"id":"r2","title":"Guest","artist":"Various","artistId":"various",
+             "artists":[{"id":"other","name":"The Rivers"}]},
+            {"id":"r3","title":"Explicit","artist":"Display","artistId":"ytartist:UCabc_DEF-123"},
+            {"id":"r4","title":"Explicit guest","artist":"Collab","artistId":"collab",
+             "artists":[{"id":"ytartist:UCabc_DEF-123","name":"Different Name"}]},
+            {"id":"r5","title":"Band","artist":"The Rivers Band","artistId":"band"},
+            {"id":"r-removed","title":"Removed","artist":"The Rivers","artistId":"local-2"},
+            {"id":"r-stream","title":"Stream","artist":"The Rivers","artistId":"local-3"},
+            {"id":"yt:abcdefghijk","title":"Preview","artist":"The Rivers"},
+            {"id":"r-invalid","title":"Broken","artist":"The Rivers","duration":"bad"},
+            {"id":"r6","title":"Trimmed case","artist":"  THE RIVERS  ","artistId":"local-4",
+             "starred":"2026-01-01"}
+        ]);
+        temp.cache(songs, json!(["r-removed"]), json!(["r-stream"]));
+        let tracks = temp
+            .core
+            .artist_library_tracks("ytartist:UCabc_DEF-123", "  the RIVERS ")
+            .unwrap();
+        assert_eq!(ids(&tracks), ["r1", "r2", "r3", "r4", "r6"]);
+        // Exact names are required; substring and empty names never match,
+        // though explicit matching IDs still do.
+        let another = "ytartist:UCdifferent";
+        assert!(temp
+            .core
+            .artist_library_tracks(another, "The River")
+            .unwrap()
+            .is_empty());
+        assert!(temp
+            .core
+            .artist_library_tracks(another, "   ")
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            ids(&temp
+                .core
+                .artist_library_tracks("ytartist:UCabc_DEF-123", "The River")
+                .unwrap()),
+            ["r3", "r4"]
+        );
+    }
+
+    #[test]
+    fn artist_library_tracks_handles_empty_resync_and_missing_index() {
+        let temp = TempCore::new("artist-library-empty");
+        assert!(temp
+            .core
+            .artist_library_tracks("artist", "The Rivers")
+            .unwrap()
+            .is_empty());
+        temp.cache(
+            json!([{"id":"old","title":"Old","artist":"The Rivers","artistId":"artist"}]),
+            json!([]),
+            json!([]),
+        );
+        assert_eq!(
+            ids(&temp
+                .core
+                .artist_library_tracks("artist", "The Rivers")
+                .unwrap()),
+            ["old"]
+        );
+        temp.cache(json!([]), json!([]), json!([]));
+        assert!(temp
+            .core
+            .artist_library_tracks("artist", "The Rivers")
+            .unwrap()
+            .is_empty());
+        assert!(temp
+            .core
+            .artist_library_tracks("ytartist:UCabc_DEF-123", "The Rivers")
+            .unwrap()
+            .is_empty());
     }
 }
