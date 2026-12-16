@@ -35,7 +35,10 @@ private struct SyncSummary: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(sync.status).font(.headline)
-                    if sync.total > 0 {
+                    if let progress = sync.optimization {
+                        Text("\(progress.done) of \(progress.total) songs optimized")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    } else if sync.total > 0 {
                         Text("\(sync.ready) of \(sync.total) songs on this iPhone")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
@@ -45,7 +48,9 @@ private struct SyncSummary: View {
                 // retrying happen automatically in LibrarySync.
                 DownloadPauseButton(sync: sync)
             }
-            if sync.total > 0 && sync.ready < sync.total {
+            if let progress = sync.optimization {
+                ProgressView(value: Double(progress.done), total: Double(progress.total))
+            } else if sync.total > 0 && sync.ready < sync.total {
                 ProgressView(value: Double(sync.ready), total: Double(sync.total))
             }
         }

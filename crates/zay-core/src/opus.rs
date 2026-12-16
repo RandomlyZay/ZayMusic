@@ -1,0 +1,443 @@
+//! Offline iPhone audio. Keep the Ogg Opus file intact and expose a seekable,
+//! virtual 32-bit float WAVE to AVQueuePlayer. Only a page index and one decoded
+//! packet stay in memory. Neither playback nor verification writes PCM to disk.
+use crate::{err, CoreError, Result};
+use ::opus::{packet, Channels, Decoder};
+use ogg::{reading::PacketReader, Packet};
+use std::{
+    fs::File,
+    io::{BufRead, BufReader, Seek, SeekFrom},
+    path::Path,
+    sync::{Arc, Mutex},
+};
+
+const RATE: u32 = 48_000;
+const MAX_FRAMES: usize = 5_760; // 120 ms per Opus packet
+                                 // RFC 7845 §4.6 requires at least 80 ms. Use a full second so the
+                                 // predictor also settles on sustained tones after random access.
+const PREROLL: u64 = RATE as u64;
+const HEADER: u64 = 58;
+const READ_LIMIT: u32 = 128 * 1024;
+type Reader = PacketReader<BufReader<File>>;
+
+fn invalid() -> CoreError {
+    err("Could not verify the original Opus audio.")
+}
+
+fn next(reader: &mut Reader) -> Result<Packet> {
+    reader.read_packet_expected().map_err(|_| invalid())
+}
+
+struct Audio {
+    reader: Reader,
+    decoder: Decoder,
+    channels: u16,
+    skip: u64,
+    // (first frame before pre-skip, byte offset) of independently readable pages.
+    pages: Vec<(u64, u64)>,
+    header: Vec<u8>,
+    length: u64,
+    // Coordinates and samples of the most recently decoded packet.
+    start: u64,
+    end: u64,
+    samples: Vec<f32>,
+}
+
+impl Audio {
+    fn open(path: &Path, verify: bool, expected_size: Option<u64>) -> Result<Self> {
+        let file = File::open(path).map_err(|_| invalid())?;
+        let size = file.metadata().map_err(|_| invalid())?.len();
+        if expected_size.is_some_and(|n| n != size) {
+            return Err(invalid());
+        }
+        // PacketReader verifies each Ogg page checksum, including multi-page art.
+        let mut reader = PacketReader::new(BufReader::new(file));
+        let head = next(&mut reader)?;
+        let serial = head.stream_serial();
+        let h = &head.data;
+        if !head.first_in_stream()
+            || !head.last_in_page()
+            || h.len() < 19
+            || !h.starts_with(b"OpusHead")
+            || h[8] > 15
+            || h[18] != 0
+        {
+            return Err(invalid());
+        }
+        let channels = match h[9] {
+            1 => Channels::Mono,
+            2 => Channels::Stereo,
+            _ => return Err(invalid()),
+        };
+        let mut decoder = Decoder::new(RATE, channels).map_err(|_| invalid())?;
+        let skip = u16::from_le_bytes([h[10], h[11]]) as u64;
+        let gain = i16::from_le_bytes([h[16], h[17]]);
+        decoder.set_gain(gain.into()).map_err(|_| invalid())?;
+        let channels = h[9] as u16;
+        let tags = next(&mut reader)?;
+        if tags.stream_serial() != serial
+            || !tags.last_in_page()
+            || !tags.data.starts_with(b"OpusTags")
+        {
+            return Err(invalid());
+        }
+        drop(tags);
+        let first = reader.get_mut().stream_position().map_err(|_| invalid())?;
+        let mut pages = vec![(0, first)];
+        let mut samples = vec![0.0; MAX_FRAMES * channels as usize];
+        let mut frames = 0u64;
+        let mut origin = None;
+        let mut previous_page = 0;
+        let audible = loop {
+            let p = next(&mut reader)?;
+            if p.stream_serial() != serial || p.data.is_empty() || p.data.len() > 61_440 {
+                return Err(invalid());
+            }
+            // Fully decode the staged copy once before retiring any previous download.
+            // Playback builds the same small seek index by reading packet durations.
+            let count = if verify {
+                decoder.decode_float(&p.data, &mut samples, false)
+            } else {
+                packet::get_nb_samples(&p.data, RATE)
+            }
+            .map_err(|_| invalid())?;
+            if count == 0 || count > MAX_FRAMES {
+                return Err(invalid());
+            }
+            frames += count as u64;
+            if !p.last_in_page() {
+                continue;
+            }
+            // Remuxed web sources can start at a nonzero granule. The final
+            // granule trims encoder padding and is distinct from OpusHead pre-skip.
+            let gp = p.absgp_page();
+            let base = *origin.get_or_insert_with(|| gp.saturating_sub(frames));
+            let through = gp.checked_sub(base).ok_or_else(invalid)?;
+            if p.last_in_stream() {
+                if through <= skip
+                    || through < previous_page
+                    || through > frames
+                    || reader.get_mut().stream_position().map_err(|_| invalid())? != size
+                {
+                    return Err(invalid());
+                }
+                break through - skip;
+            }
+            if through != frames {
+                return Err(invalid());
+            }
+            previous_page = frames;
+            let file = reader.get_mut();
+            let offset = file.stream_position().map_err(|_| invalid())?;
+            // Don't jump into the middle of a packet spanning multiple pages.
+            let peek = file.fill_buf().map_err(|_| invalid())?;
+            if peek.len() >= 6 && peek.starts_with(b"OggS") && peek[5] & 1 == 0 {
+                pages.push((frames, offset));
+            }
+        };
+        let length = HEADER + audible * u64::from(channels) * 4;
+        let header = wave_header(channels, length)?;
+        reader
+            .seek_bytes(SeekFrom::Start(first))
+            .map_err(|_| invalid())?;
+        if verify {
+            decoder.reset_state().map_err(|_| invalid())?;
+        }
+        Ok(Self {
+            reader,
+            decoder,
+            channels,
+            skip,
+            pages,
+            header,
+            length,
+            start: 0,
+            end: 0,
+            samples,
+        })
+    }
+
+    fn load_frame(&mut self, frame: u64) -> Result<()> {
+        if frame < self.start || frame > self.end + PREROLL {
+            let seek_to = frame.saturating_sub(PREROLL);
+            let index = self.pages.partition_point(|&(at, _)| at <= seek_to) - 1;
+            let (start, offset) = self.pages[index];
+            self.reader
+                .seek_bytes(SeekFrom::Start(offset))
+                .map_err(|_| invalid())?;
+            self.decoder.reset_state().map_err(|_| invalid())?;
+            self.start = start;
+            self.end = start;
+        }
+        while frame >= self.end {
+            let p = next(&mut self.reader)?;
+            let count = self
+                .decoder
+                .decode_float(&p.data, &mut self.samples, false)
+                .map_err(|_| invalid())?;
+            if count == 0 {
+                return Err(invalid());
+            }
+            self.start = self.end;
+            self.end += count as u64;
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, offset: u64, length: u32) -> Result<Vec<u8>> {
+        if length > READ_LIMIT {
+            return Err(err("Audio read is too large."));
+        }
+        let size = self.length.saturating_sub(offset).min(length as u64) as usize;
+        if size == 0 {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::with_capacity(size);
+        if offset < HEADER {
+            let n = (HEADER - offset).min(size as u64) as usize;
+            out.extend_from_slice(&self.header[offset as usize..][..n]);
+        }
+        let stride = u64::from(self.channels) * 4;
+        let mut pos = offset.saturating_sub(HEADER) + self.skip * stride;
+        while out.len() < size {
+            self.load_frame(pos / stride)?;
+            let within = (pos - self.start * stride) as usize;
+            let take = ((self.end * stride - pos) as usize).min(size - out.len());
+            // AVFoundation can ask for a byte range starting inside a single sample.
+            let mut skip = within % 4;
+            let mut left = take;
+            for sample in &self.samples[within / 4..(within + take).div_ceil(4)] {
+                let n = left.min(4 - skip);
+                out.extend_from_slice(&sample.to_le_bytes()[skip..skip + n]);
+                left -= n;
+                skip = 0;
+            }
+            pos += take as u64;
+        }
+        Ok(out)
+    }
+}
+
+/// WAVE_FORMAT_IEEE_FLOAT with a fact chunk. libopus samples never pass
+/// through an integer quantizer, a resampler, or a second lossy codec.
+fn wave_header(channels: u16, length: u64) -> Result<Vec<u8>> {
+    let length = u32::try_from(length).map_err(|_| invalid())?;
+    let data = length - HEADER as u32;
+    let stride = channels * 4;
+    let mut h = Vec::with_capacity(HEADER as usize);
+    h.extend(b"RIFF");
+    h.extend((length - 8).to_le_bytes());
+    h.extend(b"WAVEfmt ");
+    h.extend(18u32.to_le_bytes());
+    h.extend(3u16.to_le_bytes());
+    h.extend(channels.to_le_bytes());
+    h.extend(RATE.to_le_bytes());
+    h.extend((RATE * u32::from(stride)).to_le_bytes());
+    h.extend(stride.to_le_bytes());
+    h.extend(32u16.to_le_bytes());
+    h.extend(0u16.to_le_bytes());
+    h.extend(b"fact");
+    h.extend(4u32.to_le_bytes());
+    h.extend((data / u32::from(stride)).to_le_bytes());
+    h.extend(b"data");
+    h.extend(data.to_le_bytes());
+    debug_assert_eq!(h.len(), HEADER as usize);
+    Ok(h)
+}
+
+pub(crate) fn verify_download(
+    path: &Path,
+    expected_size: Option<u64>,
+    duration: f64,
+) -> Result<()> {
+    let audio = Audio::open(path, true, expected_size)?;
+    let seconds = (audio.length - HEADER) as f64 / (RATE as f64 * audio.channels as f64 * 4.);
+    // The server reports whole seconds. An otherwise valid short file must
+    // never replace a full-length download.
+    if duration > 0. && (seconds - duration).abs() > 2. {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+#[derive(uniffi::Object)]
+pub struct OpusAudio {
+    audio: Mutex<Audio>,
+    length: u64,
+}
+
+#[uniffi::export]
+impl OpusAudio {
+    #[uniffi::constructor]
+    pub fn new(path: String) -> Result<Arc<Self>> {
+        let audio = Audio::open(Path::new(&path), false, None)?;
+        Ok(Arc::new(Self {
+            length: audio.length,
+            audio: Mutex::new(audio),
+        }))
+    }
+
+    pub fn content_length(&self) -> u64 {
+        self.length
+    }
+
+    pub fn read(&self, offset: u64, length: u32) -> Result<Vec<u8>> {
+        self.audio
+            .lock()
+            .map_err(|_| invalid())?
+            .read(offset, length)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use ::opus::{Application, Encoder};
+    use ogg::writing::{PacketWriteEndInfo::*, PacketWriter};
+    use std::path::PathBuf;
+
+    pub(crate) fn fixture(stereo: bool, packets: usize) -> (Vec<u8>, Vec<u8>) {
+        let channels = if stereo {
+            Channels::Stereo
+        } else {
+            Channels::Mono
+        };
+        let stride = if stereo { 2 } else { 1 };
+        let mut enc = Encoder::new(RATE, channels, Application::Audio).unwrap();
+        let mut dec = Decoder::new(RATE, channels).unwrap();
+        let mut writer = PacketWriter::new(Vec::new());
+        let mut head = b"OpusHead\x01\x02\x38\x01\x80\xbb\0\0\0\0\0".to_vec();
+        head[9] = stride as u8;
+        writer.write_packet(head, 1, EndPage, 0).unwrap();
+        let mut tags = b"OpusTags\0\0\0\0\0\0\0\0".to_vec();
+        if stereo {
+            tags.resize(80_000, 0);
+        } // comment packet spanning two pages
+        writer.write_packet(tags, 1, EndPage, 0).unwrap();
+        let mut pcm = Vec::new();
+        for i in 0..packets {
+            let input = (0..960 * stride)
+                .map(|k| ((i * 960 * stride + k) as f32 * 0.047).sin() * 0.25)
+                .collect::<Vec<_>>();
+            let mut bytes = vec![0; 4_096];
+            let count = enc.encode_float(&input, &mut bytes).unwrap();
+            bytes.truncate(count);
+            let mut decoded = vec![0.0; 960 * stride];
+            assert_eq!(dec.decode_float(&bytes, &mut decoded, false).unwrap(), 960);
+            pcm.extend(decoded.iter().flat_map(|sample| sample.to_le_bytes()));
+            let last = i + 1 == packets;
+            let end = if last {
+                EndStream
+            } else if (i + 1) % 10 == 0 {
+                EndPage
+            } else {
+                NormalPacket
+            };
+            // Mirrors a real library stream with a nonzero initial granule.
+            let gp = 360 + (i as u64 + 1) * 960 - if last { 87 } else { 0 };
+            writer.write_packet(bytes, 1, end, gp).unwrap();
+        }
+        let pcm = pcm[312 * stride * 4..pcm.len() - 87 * stride * 4].to_vec();
+        (writer.into_inner(), pcm)
+    }
+
+    struct Temp(PathBuf);
+    impl Temp {
+        fn with(data: &[u8]) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("zay-opus-{}.zopus", rand::random::<u64>()));
+            std::fs::write(&path, data).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn reads_the_original_float_samples_with_gapless_trim_and_arbitrary_byte_boundaries() {
+        for stereo in [false, true] {
+            let (bytes, pcm) = fixture(stereo, 53);
+            let file = Temp::with(&bytes);
+            verify_download(&file.0, Some(bytes.len() as u64), 1.).unwrap();
+            let audio = OpusAudio::new(file.0.to_string_lossy().into()).unwrap();
+            let length = audio.content_length();
+            assert_eq!(length, HEADER + pcm.len() as u64);
+            let mut wave = Vec::new();
+            for chunk in [2, 5, 47, 7, 290, 16_387, 128 * 1024].into_iter().cycle() {
+                if wave.len() as u64 >= length {
+                    break;
+                }
+                wave.extend(audio.read(wave.len() as u64, chunk).unwrap());
+            }
+            assert_eq!(&wave[..4], b"RIFF");
+            assert_eq!(&wave[8..16], b"WAVEfmt ");
+            assert_eq!(&wave[20..24], &[3, 0, if stereo { 2 } else { 1 }, 0]);
+            assert_eq!(&wave[50..54], b"data");
+            assert_eq!(
+                u32::from_le_bytes(wave[54..58].try_into().unwrap()) as usize,
+                pcm.len()
+            );
+            assert!(wave[HEADER as usize..] == pcm);
+            assert!(audio.read(length, 20).unwrap().is_empty());
+            assert!(audio.read(u64::MAX, 1).unwrap().is_empty());
+            assert!(audio.read(0, READ_LIMIT + 1).is_err());
+            // A request can come back to a partial sample after a probe near EOF.
+            assert_eq!(audio.read(51, 4_009).unwrap(), wave[51..4060]);
+            assert!(std::fs::read(&file.0).unwrap() == bytes);
+        }
+    }
+
+    #[test]
+    fn seeks_forward_and_backward_using_the_right_frame_after_an_unlink() {
+        let (bytes, pcm) = fixture(true, 161);
+        let file = Temp::with(&bytes);
+        let audio = OpusAudio::new(file.0.to_string_lossy().into()).unwrap();
+        std::fs::remove_file(&file.0).unwrap();
+        for frame in [124_080, 26_001, 110_999, 0] {
+            let at = frame * 8;
+            let actual = audio.read(HEADER + at as u64, 12_800).unwrap();
+            let samples = |bytes: &[u8]| {
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&b| f32::from_le_bytes(b))
+                    .collect::<Vec<_>>()
+            };
+            let expected = samples(&pcm[at..at + actual.len()]);
+            let got = samples(&actual);
+            let rms = (got
+                .iter()
+                .zip(expected)
+                .map(|(&a, b)| (a - b).powi(2))
+                .sum::<f32>()
+                / got.len() as f32)
+                .sqrt();
+            assert!(rms < 0.002, "seek drift at frame {frame}: {rms}");
+        }
+    }
+
+    #[test]
+    fn rejects_damage_missing_end_wrong_duration_and_wrong_format() {
+        let (mut bytes, _) = fixture(false, 24);
+        let size = bytes.len() as u64;
+        let file = Temp::with(&bytes);
+        assert!(verify_download(&file.0, Some(size + 1), 0.).is_err());
+        assert!(verify_download(&file.0, Some(size), 100.).is_err());
+        for bad in [
+            b"ftypmp42".as_slice(),
+            &bytes[..bytes.len() - 1],
+            &bytes[..bytes.windows(4).rposition(|w| w == b"OggS").unwrap()],
+        ] {
+            std::fs::write(&file.0, bad).unwrap();
+            assert!(verify_download(&file.0, None, 0.).is_err());
+        }
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 1;
+        std::fs::write(&file.0, &bytes).unwrap();
+        assert!(verify_download(&file.0, Some(size), 0.).is_err());
+    }
+}

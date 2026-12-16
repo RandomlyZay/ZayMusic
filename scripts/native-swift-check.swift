@@ -6,6 +6,19 @@ struct NativeSwiftCheck {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let core = try NativeCore(server: "https://example.invalid", directory: root.path)
+        // The same silent asset is probed on the iPhone before replacing a
+        // playable copy. Verify the Swift bridge, whole duration and byte ranges.
+        let opus = root.appendingPathComponent("probe.zopus")
+        try OpusPlaybackProbe.sample.write(to: opus)
+        let audio = try OpusAudio(path: opus.path)
+        precondition(audio.contentLength() == 58 + 12_000 * 8)
+        let wave = try audio.read(offset: 0, length: 128 * 1024)
+        precondition(wave.count == audio.contentLength() && wave.prefix(4) == Data("RIFF".utf8))
+        let unaligned = try audio.read(offset: 55, length: 123)
+        precondition(unaligned == wave[55..<178])
+        let tail = try audio.read(offset: audio.contentLength() - 7, length: 1024)
+        precondition(tail == wave.suffix(7))
+        print("Opus playback probe decoded through the Swift bridge")
         let initial = decodeJSON(try core.queueCommand(command: encodeJSON([
             "op": "set", "songs": [["id": "fake-a", "title": "First"], ["id": "fake-b", "title": "Second"]]
         ])))

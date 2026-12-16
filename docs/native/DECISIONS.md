@@ -198,3 +198,25 @@ are historical where they describe a supported web client or hosted Linux CI.
   because starting a task on a closed session raises an exception.
 - iOS hides swipe actions while a list shows drag handles, so queue rows are removed from
   their "…" menu.
+
+## Compact iPhone downloads
+
+- A phone that cannot stream Opus in MP4 used to save the 24-bit ALAC streaming
+  fallback offline. Decoding an already compressed source into ALAC takes much
+  more space without adding detail. Fetch the original Ogg Opus file once and
+  store it under `.zopus` to distinguish it from unverified legacy files.
+- The Rust decoder presents seekable 48 kHz float WAVE ranges to AVQueuePlayer.
+  It keeps an Ogg page index and a packet buffer. Pre-skip, end trim and output
+  gain come from the file. Streaming, ReplayGain, remote controls, queueing and
+  the two-song lookahead keep their existing paths.
+- Before scheduling Opus downloads, ask AVFoundation to load a quarter-second
+  silent sample through the actual resource loader. Each incoming song must
+  match the catalog size when known, pass Ogg checksums, decode completely
+  and match the expected duration. Recheck the transfer ticket before changing
+  the catalog. Keep the old path playable and counted during failures and
+  retries. A small SQLite journal records only the files whose removal might
+  be interrupted by a crash.
+- Use one transfer slot to replace an old MP4 while the other fills library
+  gaps. Under 2 GB free, prioritize both slots for replacements while retaining
+  the 1 GB reserve and room for staging. Pause and the existing Wi-Fi and
+  cellular policy apply to both kinds of transfer.

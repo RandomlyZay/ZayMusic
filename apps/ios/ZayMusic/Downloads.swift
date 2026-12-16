@@ -75,6 +75,7 @@ final class NativeAppDelegate: NSObject, UIApplicationDelegate {
 /// so a late callback or a retry can never overwrite a newer record.
 final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     let core: NativeCore
+    private let server: String
     private let lock = NSLock()
     private var lastNotification = Date.distantPast
     private let commands = DispatchQueue(label: "io.zaymusic.downloads.commands")
@@ -94,30 +95,28 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     }()
     init(core: NativeCore, server: String = defaultServerAddress) {
         self.core = core
+        self.server = server
         super.init()
         session.getAllTasks { tasks in
             self.commands.async {
                 var active: [[String: Any]] = []
                 for task in tasks {
-                    let ticket = decodeJSON(task.taskDescription ?? "{}")
-                    // Stale background tasks may still target the old host. Recover their
-                    // missing tickets below and let the sync coordinator retry on production.
-                    guard let url = task.originalRequest?.url, var origin = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-                        task.cancel(); continue
-                    }
-                    // Old tasks retain their original network policy. Requeue restricted
-                    // requests and obsolete AAC transfers through the normal recovery path.
-                    if Self.oldAACRequest(url) || task.originalRequest?.allowsCellularAccess == false
-                        || ticket["cellular"] as? Bool == false || ticket["wifiOnly"] as? Bool == true {
+                    let raw = decodeJSON(task.taskDescription ?? "{}")
+                    // A prior build may have requested a converted copy or
+                    // used a different network policy. Requeue only stale work.
+                    let url = task.originalRequest?.url
+                    guard task.originalRequest?.allowsCellularAccess != false,
+                          raw["cellular"] as? Bool != false, raw["wifiOnly"] as? Bool != true,
+                          DownloadTransferPolicy.belongsToServer(url, server: server),
+                          let tag = DownloadTransferTag.decode(task.taskDescription),
+                          (try? core.downloadActive(id: tag.id, ticket: tag.ticket)) == true,
+                          case .keep = DownloadTransferPolicy.restoreDecision(
+                              url: url, tag: tag, songSuffix: self.legacySuffix(tag)) else {
                         task.cancel()
                         continue
                     }
-                    origin.path = ""; origin.query = nil; origin.fragment = nil
-                    guard let address = origin.string, serverOriginKey(address) == serverOriginKey(server),
-                          let id = ticket["id"] as? String, let generation = ticket["ticket"] as? UInt64,
-                          (try? core.downloadActive(id: id, ticket: generation)) == true else { task.cancel(); continue }
-                    active.append(ticket)
-                    _ = try? core.beginDownload(id: id, ticket: generation, taskKey: "ios:\(task.taskIdentifier)")
+                    active.append(["id": tag.id, "ticket": tag.ticket])
+                    _ = try? core.beginDownload(id: tag.id, ticket: tag.ticket, taskKey: "ios:\(task.taskIdentifier)")
                     self.track(task)
                 }
                 try? core.recoverDownloads(activeJson: encodeJSON(active))
@@ -183,7 +182,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
               let id = plan["id"] as? String, let ticket = plan["ticket"] as? UInt64 else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        let task = makeTask(id: id, ticket: ticket, url: url)
+        let task = makeTask(id: id, ticket: ticket, url: url, originalOpus: DownloadTransferPolicy.isOpusSong(song))
         do {
             guard try core.beginDownload(id: id, ticket: ticket, taskKey: "ios:\(task.taskIdentifier)") else {
                 task.cancel()
@@ -197,8 +196,10 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         return true
     }
 
-    private func makeTask(id: String, ticket: UInt64, url: URL) -> URLSessionDownloadTask {
-        var request = URLRequest(url: phoneAudioURL(url, supportsOpus: phoneSupportsOpus))
+    private func makeTask(id: String, ticket: UInt64, url: URL, originalOpus: Bool) -> URLSessionDownloadTask {
+        // Raw Opus downloads stay byte-original; never add an ALAC query to them.
+        let requestURL = originalOpus ? url : phoneAudioURL(url, supportsOpus: phoneSupportsOpus)
+        var request = URLRequest(url: requestURL)
         request.allowsCellularAccess = true
         request.allowsExpensiveNetworkAccess = true
         request.allowsConstrainedNetworkAccess = true
@@ -206,7 +207,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         request.networkServiceType = .background
         let task = session.downloadTask(with: request)
         task.priority = URLSessionTask.lowPriority
-        task.taskDescription = encodeJSON(["id": id, "ticket": ticket])
+        task.taskDescription = DownloadTransferTag.encode(id: id, ticket: ticket, originalOpus: originalOpus)
         return task
     }
 
@@ -239,25 +240,55 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
             changed(force: false)
         }
     }
-    // Tasks can outlive an app update. Never commit old AAC bytes under the new MP4 name.
-    private static func oldAACRequest(_ url: URL) -> Bool {
-        url.deletingLastPathComponent().path == "/api/fetch/audio"
+
+    /// Only old, untagged tasks need a metadata lookup. The normal path never
+    /// serializes the full catalog to start the app or finish a transfer.
+    private func legacySuffix(_ tag: DownloadTransferTag) -> String? {
+        guard !tag.isCurrent else { return nil }
+        for row in decodeRows((try? core.downloads()) ?? "[]") where row["ticket"] as? UInt64 == tag.ticket {
+            if let song = row["song"] as? [String: Any], song["id"] as? String == tag.id {
+                return song["suffix"] as? String
+            }
+        }
+        return nil
+    }
+
+    private static func expectedBytes(_ response: URLResponse?, task: URLSessionTask) -> Int64? {
+        guard let response else { return nil }
+        let declared = response.expectedContentLength
+        if declared > 0 { return declared }
+        let counted = task.countOfBytesExpectedToReceive
+        if counted > 0 { return counted }
+        return declared == 0 ? 0 : nil
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        let value = decodeJSON(downloadTask.taskDescription ?? "{}")
-        guard let id = value["id"] as? String, let ticket = value["ticket"] as? UInt64 else { return }
-        if let url = downloadTask.originalRequest?.url, Self.oldAACRequest(url) {
+        guard let tag = DownloadTransferTag.decode(downloadTask.taskDescription) else { return }
+        let id = tag.id, ticket = tag.ticket
+        // A completion can race session restoration or a newer retry. Ignore
+        // callbacks whose ticket is no longer the active transfer.
+        guard (try? core.downloadActive(id: id, ticket: ticket)) == true else { changed(); return }
+        guard DownloadTransferPolicy.belongsToServer(downloadTask.originalRequest?.url, server: server) else {
             try? core.failDownload(id: id, ticket: ticket, reason: "interrupted")
             changed()
             return
         }
-        let mime = downloadTask.response?.mimeType ?? ""
-        guard let response = downloadTask.response as? HTTPURLResponse, (200...299).contains(response.statusCode), !mime.contains("json"), !mime.contains("text/html") else {
-            try? core.failDownload(id: id, ticket: ticket, reason: "http"); changed(); return
+        let response = downloadTask.response as? HTTPURLResponse
+        let contentType = response?.value(forHTTPHeaderField: "Content-Type") ?? downloadTask.response?.mimeType
+        let info = DownloadTransferHTTPResponse(
+            statusCode: response?.statusCode, contentType: contentType,
+            expectedBytes: Self.expectedBytes(downloadTask.response, task: downloadTask))
+        let attributes = try? FileManager.default.attributesOfItem(atPath: location.path)
+        let actualBytes = (attributes?[.size] as? NSNumber)?.int64Value
+        switch DownloadTransferPolicy.completionDecision(
+            url: downloadTask.originalRequest?.url, tag: tag, songSuffix: legacySuffix(tag),
+            response: info, actualBytes: actualBytes) {
+        case .complete:
+            do { try core.completeDownload(id: id, ticket: ticket, temporaryFile: location.path) }
+            catch { try? core.failDownload(id: id, ticket: ticket, reason: "storage") }
+        case .fail(let reason):
+            try? core.failDownload(id: id, ticket: ticket, reason: reason)
         }
-        do { try core.completeDownload(id: id, ticket: ticket, temporaryFile: location.path) }
-        catch { try? core.failDownload(id: id, ticket: ticket, reason: "storage") }
         changed()
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {

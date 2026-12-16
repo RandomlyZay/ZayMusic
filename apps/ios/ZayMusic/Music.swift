@@ -579,7 +579,8 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     }
     /// Every queued AVPlayerItem is tracked so stale end and failure events are ignored.
     func makeItem(_ url: URL) -> AVPlayerItem {
-        let item = AVPlayerItem(url: url)
+        let item = url.isFileURL && url.pathExtension == "zopus"
+            ? OfflineOpusItem(file: url) : AVPlayerItem(url: url)
         if url.pathExtension == "m3u8" { item.preferredForwardBufferDuration = 8 }
         let key = ObjectIdentifier(item)
         managedItems.insert(key)
@@ -628,20 +629,21 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             }
             return
         }
-        let failedURL = (item.asset as? AVURLAsset)?.url
-        let local = failedURL?.isFileURL ?? false
+        let failedURL = (item as? OfflineOpusItem)?.file ?? (item.asset as? AVURLAsset)?.url
         var fallback: URL?
-        if wantsPlayback, let core, let failedURL, needsPhoneMP4(currentSong),
-           isLibraryStream(item) || (local && failedURL.pathExtension == "mp4") {
+        if wantsPlayback, let core, let failedURL {
             let json = encodeJSON(currentSong)
-            if !local, let text = try? core.mediaUrl(songJson: json, download: false),
-               let saved = URL(string: text), saved.isFileURL, saved.pathExtension == "m4a" {
+            // A queued file may have been retired, or a stream may have
+            // finished downloading since it was prepared. Prefer the new
+            // local copy in both cases, including in airplane mode.
+            if let text = try? core.mediaUrl(songJson: json, download: false),
+               let saved = URL(string: text), saved.isFileURL, saved != failedURL {
                 fallback = saved
-            } else if failedURL.query == nil,
+            } else if needsPhoneMP4(currentSong), failedURL.query == nil,
+                      isLibraryStream(item) || (failedURL.isFileURL && failedURL.pathExtension == "mp4"),
                       let text = try? core.mediaUrl(songJson: json, download: true), let remote = URL(string: text) {
                 fallback = phoneAudioURL(remote, supportsOpus: false)
             }
-            if fallback == failedURL { fallback = nil }
         }
         handleUnavailablePlayback(songID: currentSong["id"] as? String, fallback: fallback)
     }

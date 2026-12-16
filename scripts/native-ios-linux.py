@@ -7,7 +7,7 @@
   native-ios-linux.py swift-bin   print the directory of the Swift toolchain it uses
 
 Needs a Swift toolchain at least as new as the SDK and an Apple SDK unpacked by
-`xtool sdk install` (https://github.com/xtool-org/xtool), plus Rust and clang.
+`xtool sdk install` (https://github.com/xtool-org/xtool), plus Rust, clang and CMake.
 Defaults can be overridden with ZAY_SWIFT_BIN (directory holding swiftc) and
 ZAY_DARWIN_SDK (the darwin.xtoolsdk directory). ZAY_BUILD labels the build in the
 app's About section; it defaults to the current commit.
@@ -152,6 +152,7 @@ def ipa(tools):
          *project['settings']['base']['OTHER_LDFLAGS'], '-o', bundle / APP])
     (bundle / 'Info.plist').write_bytes(plistlib.dumps(info_plist(tools), fmt=plistlib.FMT_BINARY))
     (bundle / 'PkgInfo').write_bytes(b'APPL????')
+    shutil.copy2(IOS / APP / 'OpusNotices.txt', bundle / 'OpusNotices.txt')
     for icon in sorted((IOS / APP / 'AppIcon').glob('*.png')):
         shutil.copy2(icon, bundle / icon.name)
     verify(tools, bundle)

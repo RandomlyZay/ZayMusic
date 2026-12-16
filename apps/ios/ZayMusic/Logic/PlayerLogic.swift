@@ -134,7 +134,7 @@ func dominantPlayerColor(rgba: [UInt8]) -> PlayerRGB? {
 /// The previous phone build used M4A for these sources. Native M4A files stay unchanged.
 func needsPhoneMP4(_ song: [String: Any]) -> Bool {
     guard let suffix = song["suffix"] as? String else { return false }
-    return ["opus", "ogg", "oga", "webm"].contains(suffix)
+    return DownloadTransferPolicy.isOpusSong(song) || ["ogg", "oga", "webm"].contains(suffix)
 }
 
 func phoneAudioURL(_ url: URL, supportsOpus: Bool) -> URL {

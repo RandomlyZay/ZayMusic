@@ -18,7 +18,7 @@ struct OfflineLibrary {
     let listenLater: ListenLaterState
     let removed: Set<String>
     let revision: String
-    init?(_ response: [String: Any], supportsOpus: Bool = true) {
+    init?(_ response: [String: Any]) {
         guard let songs = response["songs"] as? [[String: Any]],
               let removed = response["removed"] as? [String],
               let revision = response["revision"] as? String, !revision.isEmpty else { return nil }
@@ -33,10 +33,13 @@ struct OfflineLibrary {
                   seen.insert(id).inserted else { return nil }
             if streamIDs.contains(id) { streams[id] = song; continue }
             let size = (song["size"] as? NSNumber)?.uint64Value ?? 0
-            let lossless = needsPhoneMP4(song) && (!supportsOpus || song["suffix"] as? String != "opus")
+            // Opus downloads are byte-original regardless of AVPlayer's streaming
+            // support. Only converted formats need room for an expanded copy.
+            let opus = DownloadTransferPolicy.isOpusSong(song)
             let seconds = min(max((song["duration"] as? NSNumber)?.doubleValue ?? 300, 1), 86_400)
-            let estimate = UInt64(seconds * (lossless ? 300_000 : 25_000))
-            tracks.append(Track(id: id, song: song, bytes: max(size, estimate),
+            let estimate = UInt64(seconds * (needsPhoneMP4(song) && !opus ? 300_000 : 25_000))
+            let bytes = opus && size > 0 ? size : max(size, estimate)
+            tracks.append(Track(id: id, song: song, bytes: bytes,
                                 liked: present(song["starred"])))
         }
         let fullLabels = response["labels"] as? [[String: Any]] ?? []
@@ -133,12 +136,40 @@ struct OfflineLibrary {
         removed.union(listenLater.streamOnlyIDs).intersection(marks.keys)
     }
 
+    /// Old AAC copies need their original audio. For Opus, also replace the
+    /// previous build's MP4 containers, including the expanded ALAC fallback.
+    private func needsUpgrade(_ track: Track, mark: DownloadMark?) -> Bool {
+        guard let mark else { return false }
+        return (mark.mp4 && DownloadTransferPolicy.isOpusSong(track.song))
+            || (mark.m4a && needsPhoneMP4(track.song))
+    }
+
+    func settledDownloads(in marks: [String: DownloadMark]) -> [String] {
+        tracks.compactMap { track in
+            guard let mark = marks[track.id], mark.state == "ready",
+                  !needsUpgrade(track, mark: mark) else { return nil }
+            return track.id
+        }
+    }
+
     struct Batch {
         var songs: [[String: Any]] = []
         var storageLimited = false
         var ready = 0
         var failed = 0
         var active = 0
+        var optimizingTotal = 0
+        var optimized = 0
+
+        func status(total: Int, retryScheduled: Bool = false) -> String {
+            if storageLimited { return "Low storage • Liked Songs first" }
+            if failed > 0, active == 0, songs.isEmpty {
+                return retryScheduled ? "Waiting to retry" : "Pull down to retry"
+            }
+            if ready == total, optimized < optimizingTotal { return "Optimizing downloads" }
+            if active > 0 || !songs.isEmpty || ready < total { return "Syncing your library" }
+            return total > 0 ? "Available offline" : "Save music to listen offline"
+        }
     }
 
     /// Keep enough room for iOS and the staged copy during commit. A bounded window avoids
@@ -147,28 +178,49 @@ struct OfflineLibrary {
         var result = Batch()
         var capacity = free - min(free, 1_000_000_000)
         var candidates: [Track] = []
-        var upgrades: [Track] = []
+        var inflatedUpgrades: [Track] = []
+        var legacyUpgrades: [Track] = []
+        var replacingMP4 = false
         for track in tracks {
             let state = marks[track.id]
-            let upgrade = state?.m4a == true && needsPhoneMP4(track.song)
-            if state?.ready == true {
-                result.ready += 1
-                if !upgrade { continue }
+            let upgrade = needsUpgrade(track, mark: state)
+            let current = state?.state == "ready" && !upgrade
+            if needsPhoneMP4(track.song) {
+                result.optimizingTotal += 1
+                if current { result.optimized += 1 }
             }
+            if state?.ready == true { result.ready += 1 }
             if state?.active == true {
                 result.active += 1
+                if upgrade, state?.mp4 == true { replacingMP4 = true }
                 capacity -= min(capacity, track.bytes)
-            } else if attempted.contains(track.id) {
+                continue
+            }
+            if current { continue }
+            if attempted.contains(track.id) {
                 result.failed += 1
-            } else if upgrade { upgrades.append(track) }
-            else { candidates.append(track) }
+                continue
+            }
+            if upgrade {
+                if state?.mp4 == true { inflatedUpgrades.append(track) }
+                else { legacyUpgrades.append(track) }
+            } else {
+                candidates.append(track)
+            }
         }
         guard !paused else { return result }
-        // Fill gaps before upgrading playable AAC copies.
-        for track in candidates + upgrades {
+        // Reclaim space immediately while the other slot fills gaps. Below
+        // 2 GB free, give both slots to the large old copies if possible.
+        let priority = capacity < 1_000_000_000 ? inflatedUpgrades.count : (replacingMP4 ? 0 : 1)
+        let ordered = inflatedUpgrades.prefix(priority) + candidates
+            + inflatedUpgrades.dropFirst(priority) + legacyUpgrades
+        for track in ordered {
             if result.songs.count + result.active >= limit { break }
-            // Below 2 GB remaining only start likes. Never evict an existing download.
-            guard (track.liked || capacity >= 1_000_000_000), track.bytes <= capacity / 2 else {
+            let isUpgrade = needsUpgrade(track, mark: marks[track.id])
+            // Below 2 GB remaining only start likes or replacement upgrades.
+            // Never evict an existing download; staging and the hard reserve still apply.
+            guard isUpgrade || track.liked || capacity >= 1_000_000_000,
+                  track.bytes <= capacity / 2 else {
                 result.storageLimited = true
                 continue
             }

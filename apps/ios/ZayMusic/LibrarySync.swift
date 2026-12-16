@@ -11,6 +11,7 @@ import UIKit
     var status: String { paused ? "Downloads paused" : syncStatus }
     @Published private(set) var total = 0
     @Published private(set) var ready = 0
+    @Published private(set) var optimization: (done: Int, total: Int)?
     @Published private(set) var labels: [[String: Any]] = []
     private weak var music: Music?
     private var subscriptions: Set<AnyCancellable> = []
@@ -19,6 +20,7 @@ import UIKit
     private var catalog: OfflineLibrary?
     private var retries = DownloadRetryTracker()
     private var syncFailures = 0
+    private var checkedOpusPlayback = false
     private var retryTask: Task<Void, Never>?
     private var running = false
     private var backgroundWake: UUID?
@@ -222,9 +224,9 @@ import UIKit
                         let states = try core.downloadStates(songIdsJson: "[]")
                         let marks = downloadMarks(decodeJSON(states))
                         var tracker = retries
-                        // Ready copies keep no retry debt (upgrades restart fresh);
-                        // failures without a sync attempt get a bounded schedule.
-                        tracker.forget(marks.filter { $0.value.ready }.map(\.key))
+                        // Only settled current files clear retry debt. Retained old
+                        // copies stay playable without forgetting a failed upgrade.
+                        tracker.forget(library.settledDownloads(in: marks))
                         tracker.observeFailed(marks.filter { $0.value.failed }.map(\.key), at: Date())
                         let obsolete = library.obsoleteDownloads(in: marks)
                         let batch = library.batch(marks: marks, attempted: tracker.blocked(at: Date()), free: Self.freeSpace(), paused: paused)
@@ -240,9 +242,24 @@ import UIKit
                         continue
                     }
                     if ready != batch.ready { ready = batch.ready }
+                    if ready == total, batch.optimized < batch.optimizingTotal {
+                        if optimization?.done != batch.optimized || optimization?.total != batch.optimizingTotal {
+                            optimization = (batch.optimized, batch.optimizingTotal)
+                        }
+                    } else if optimization != nil { optimization = nil }
                     // Metadata, removals and the ready count stay current while paused.
                     // The user may have paused during either await above.
                     guard !self.paused else { continue }
+                    if !checkedOpusPlayback, batch.songs.contains(where: DownloadTransferPolicy.isOpusSong) {
+                        let playable = await OfflineOpusItem.checkPlayback()
+                        guard music.core === core, music.downloads === downloads,
+                              !pendingRefresh, !self.paused else { continue }
+                        guard playable else {
+                            syncStatus = "Can’t verify offline playback"
+                            throw CocoaError(.fileReadUnsupportedScheme)
+                        }
+                        checkedOpusPlayback = true
+                    }
                     if !batch.songs.isEmpty {
                         let now = Date()
                         for song in batch.songs {
@@ -252,9 +269,9 @@ import UIKit
                         guard music.core === core, music.downloads === downloads else { continue }
                     }
                     report(batch)
-                    // Storage-limited batches get no timer: free space is
-                    // rechecked on the next sync trigger, never spun on.
-                    if !batch.storageLimited { scheduleRetry(refresh: false) }
+                    // Only a real pending retry gets a timer. An upgrade may
+                    // still be able to free space when new songs cannot fit.
+                    scheduleRetry(refresh: false)
                 } catch {
                     guard music.core === core, music.downloads === downloads else { continue }
                     syncFailures += 1
@@ -290,13 +307,7 @@ import UIKit
 
     private func report(_ batch: OfflineLibrary.Batch) {
         syncFailures = 0
-        if batch.storageLimited {
-            syncStatus = "Low storage • Liked Songs first"
-        } else if batch.active > 0 || !batch.songs.isEmpty || ready < total {
-            syncStatus = "Syncing your library"
-        } else {
-            syncStatus = total > 0 ? "Available offline" : "Save music to listen offline"
-        }
+        syncStatus = batch.status(total: total, retryScheduled: retries.nextDueDate(after: Date()) != nil)
     }
 
     nonisolated private static func readLibrary(_ core: NativeCore, existing: OfflineLibrary?) throws -> OfflineLibrary {
@@ -307,7 +318,7 @@ import UIKit
         let response = decodeJSON(text)
         if let existing, response["unchanged"] as? Bool == true,
            response["revision"] as? String == existing.revision { return existing }
-        guard let snapshot = OfflineLibrary(response, supportsOpus: phoneSupportsOpus) else {
+        guard let snapshot = OfflineLibrary(response) else {
             throw CocoaError(.fileReadCorruptFile)
         }
         if snapshot.revision != existing?.revision {

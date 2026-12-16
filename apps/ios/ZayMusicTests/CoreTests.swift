@@ -3,7 +3,7 @@ import Observation
 import XCTest
 @testable import ZayMusic
 final class CoreTests: XCTestCase {
-    func testPhoneStreamsAndSavesTheSameOriginalAudio() throws {
+    func testPhoneStreamsMP4AndDownloadsRawOpus() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let core = try NativeCore(server: "https://example.invalid", directory: root.path)
@@ -12,6 +12,8 @@ final class CoreTests: XCTestCase {
             XCTAssertEqual(try core.mediaUrl(songJson: song, download: download),
                            "https://example.invalid/api/fetch/audio/song/original.mp4")
         }
+        let plan = decodeJSON(try core.queueDownload(songJson: song))
+        XCTAssertEqual(plan["url"] as? String, "https://example.invalid/rest/download?id=song")
         let native = encodeJSON(["id": "native", "suffix": "flac"])
         XCTAssertTrue(try core.mediaUrl(songJson: native, download: false).contains("format=raw"))
     }
@@ -73,6 +75,33 @@ final class NativePlaybackTests: XCTestCase {
         XCTAssertEqual(music.player.volume, Float(pow(10, -2.0 / 20)), accuracy: 0.001)
     }
 
+    func testCompactOpusUsesTheLivePlaybackPathWithoutPlayingSound() async {
+        let playable = await OfflineOpusItem.checkPlayback()
+        XCTAssertTrue(playable)
+    }
+
+    func testFailedPreloadUsesTheReplacementWithoutContactingTheServer() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let core = try NativeCore(server: "https://example.invalid", directory: root.path)
+        let song: [String: Any] = ["id": "saved", "suffix": "opus", "duration": 0.25]
+        _ = try core.queueCommand(command: encodeJSON(["op": "set", "songs": [song]]))
+        try core.setAutoplay(enabled: false)
+        let music = Music()
+        music.core = core
+        music.rebuild(start: false, fallback: root.appendingPathComponent("retired.mp4"))
+        let stale = try XCTUnwrap(music.player.currentItem)
+        let source = root.appendingPathComponent("incoming")
+        try OpusPlaybackProbe.sample.write(to: source)
+        try core.registerDownload(songJson: encodeJSON(song), temporaryFile: source.path)
+        music.wantsPlayback = true
+        music.itemFailed(stale, error: CocoaError(.fileReadNoSuchFile))
+        let replacement = try XCTUnwrap(music.player.currentItem as? OfflineOpusItem)
+        XCTAssertEqual(replacement.file.pathExtension, "zopus")
+        XCTAssertEqual(try Data(contentsOf: replacement.file), OpusPlaybackProbe.sample)
+        music.pause()
+    }
+
     func testNativeQueueAutoAdvancesAcrossPreparedItems() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -80,13 +109,19 @@ final class NativePlaybackTests: XCTestCase {
         let core = try NativeCore(server: "https://example.invalid", directory: root.path)
         var songs: [[String: Any]] = []
         for (index, name) in ["A", "B", "C"].enumerated() {
-            let path = root.appendingPathComponent("\(name).wav")
-            try silentWav().write(to: path)
-            songs.append(["id": name, "title": name, "duration": 0.25, "suffix": "wav", "replayGain": ["trackGain": -6.0 * Double(index)]])
+            let path = root.appendingPathComponent(name)
+            let compact = index == 1
+            try (compact ? OpusPlaybackProbe.sample : silentWav()).write(to: path)
+            songs.append(["id": name, "title": name, "duration": 0.25, "suffix": compact ? "opus" : "wav",
+                          "replayGain": ["trackGain": -6.0 * Double(index)]])
         }
         for song in songs {
             let name = song["title"] as! String
-            try core.registerDownload(songJson: encodeJSON(song), temporaryFile: root.appendingPathComponent("\(name).wav").path)
+            try core.registerDownload(songJson: encodeJSON(song), temporaryFile: root.appendingPathComponent(name).path)
+            if name == "B" {
+                let local = try core.mediaUrl(songJson: encodeJSON(song), download: false)
+                XCTAssertTrue(local.hasPrefix("file:") && local.hasSuffix(".zopus"))
+            }
         }
         _ = try core.queueCommand(command: encodeJSON(["op": "set", "songs": songs]))
         try core.setAutoplay(enabled: false)
