@@ -100,6 +100,25 @@ final class DownloadTransferTests: XCTestCase {
             actualBytes: 100), .complete)
     }
 
+    func testRangeResumeRequiresTheWholeAssembledOpusFile() {
+        func check(_ range: String?, actual: Int64 = 100, expected: Int64? = 25) -> DownloadTransferCompletionDecision {
+            let response = DownloadTransferHTTPResponse(statusCode: 206, contentType: "audio/ogg",
+                                                        expectedBytes: expected, contentRange: range)
+            return DownloadTransferPolicy.completionDecision(
+                url: rawOpus, tag: currentTag(), songSuffix: nil, response: response, actualBytes: actual)
+        }
+        XCTAssertEqual(check("bytes 75-99/100"), .complete)
+        XCTAssertEqual(check("Bytes 75-99/100", expected: 100), .complete)
+        XCTAssertEqual(check("bytes 0-99/100", expected: nil), .complete)
+        XCTAssertEqual(check("bytes 75-99/100", actual: 25), .fail(reason: "http"))
+        XCTAssertEqual(check("bytes 75-99/100", actual: 99), .fail(reason: "http"))
+        for bad in [nil, "bytes */100", "bytes 0-24/100", "bytes 75-100/100", "bytes 101-99/100",
+                    "bytes 75-99/*", "bytes 75-99/101", "other 75-99/100", "bytes 75-99/100/100",
+                    "bytes -1-99/100", "bytes 100-99/100", "bytes 75-99/9999999999999999999999"] {
+            XCTAssertEqual(check(bad), .fail(reason: "http"))
+        }
+    }
+
     func testOriginalOpusRequiresCompleteSuccessfulResponse() {
         let tag = currentTag()
         for (status, mime, expected, actual) in [

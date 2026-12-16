@@ -277,7 +277,8 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         let contentType = response?.value(forHTTPHeaderField: "Content-Type") ?? downloadTask.response?.mimeType
         let info = DownloadTransferHTTPResponse(
             statusCode: response?.statusCode, contentType: contentType,
-            expectedBytes: Self.expectedBytes(downloadTask.response, task: downloadTask))
+            expectedBytes: Self.expectedBytes(downloadTask.response, task: downloadTask),
+            contentRange: response?.value(forHTTPHeaderField: "Content-Range"))
         let attributes = try? FileManager.default.attributesOfItem(atPath: location.path)
         let actualBytes = (attributes?[.size] as? NSNumber)?.int64Value
         switch DownloadTransferPolicy.completionDecision(

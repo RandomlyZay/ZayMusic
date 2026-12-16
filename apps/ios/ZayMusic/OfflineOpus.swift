@@ -7,10 +7,18 @@ final class OfflineOpusItem: AVPlayerItem, @unchecked Sendable {
     private let loader: OpusResourceLoader
     var file: URL { loader.file }
 
-    /// Ask AVFoundation to open the same virtual WAVE the queue uses before
-    /// scheduling replacements on this device. No playback or session activation.
-    static func checkPlayback() async -> Bool {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    /// Ask AVFoundation to open each required virtual format before scheduling
+    /// replacements on this device. No playback or session activation.
+    static func checkPlayback(_ formats: Set<OpusPlaybackFormat>) async -> Bool {
+        for format in formats {
+            guard await checkPlayback(format) else { return false }
+        }
+        return true
+    }
+
+    private static func checkPlayback(_ format: OpusPlaybackFormat) async -> Bool {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString + "." + format.downloadSuffix)
         defer { try? FileManager.default.removeItem(at: file) }
         do {
             try OpusPlaybackProbe.sample.write(to: file, options: .withoutOverwriting)
@@ -30,7 +38,7 @@ final class OfflineOpusItem: AVPlayerItem, @unchecked Sendable {
         let loader = OpusResourceLoader(file: file)
         self.loader = loader
         // Give repeated plays independent request lifetimes and seek positions.
-        let url = URL(string: "zay-opus://local/\(UUID().uuidString).wav")!
+        let url = URL(string: "zay-opus://local/\(UUID().uuidString).\(loader.format.rawValue)")!
         let asset = AVURLAsset(url: url)
         asset.resourceLoader.setDelegate(loader, queue: loader.queue)
         super.init(asset: asset, automaticallyLoadedAssetKeys: nil)
@@ -44,7 +52,12 @@ private final class OpusResourceLoader: NSObject, AVAssetResourceLoaderDelegate,
     let queue = DispatchQueue(label: "io.zaymusic.opus", qos: .userInitiated, autoreleaseFrequency: .workItem)
     private var source: OpusAudio?
 
-    init(file: URL) { self.file = file }
+    let format: OpusPlaybackFormat
+
+    init(file: URL) {
+        self.file = file
+        format = OpusPlaybackFormat(file: file)
+    }
 
     func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
                         shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
@@ -60,7 +73,7 @@ private final class OpusResourceLoader: NSObject, AVAssetResourceLoaderDelegate,
             guard !request.isCancelled, !request.isFinished else { return }
             let size = audio.contentLength()
             if let info = request.contentInformationRequest {
-                info.contentType = AVFileType.wav.rawValue
+                info.contentType = (format == .caf ? AVFileType.caf : AVFileType.wav).rawValue
                 info.contentLength = Int64(size)
                 info.isByteRangeAccessSupported = true
                 info.isEntireLengthAvailableOnDemand = true

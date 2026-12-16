@@ -76,7 +76,7 @@ final class NativePlaybackTests: XCTestCase {
     }
 
     func testCompactOpusUsesTheLivePlaybackPathWithoutPlayingSound() async {
-        let playable = await OfflineOpusItem.checkPlayback()
+        let playable = await OfflineOpusItem.checkPlayback(Set(OpusPlaybackFormat.allCases))
         XCTAssertTrue(playable)
     }
 

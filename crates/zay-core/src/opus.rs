@@ -1,5 +1,5 @@
 //! Offline iPhone audio. Keep the Ogg Opus file intact and expose a seekable,
-//! virtual 32-bit float WAVE to AVQueuePlayer. Only a page index and one decoded
+//! 32-bit float stream to AVQueuePlayer. Only a page index and one decoded
 //! packet stay in memory. Neither playback nor verification writes PCM to disk.
 use crate::{err, CoreError, Result};
 use ::opus::{packet, Channels, Decoder};
@@ -13,10 +13,11 @@ use std::{
 
 const RATE: u32 = 48_000;
 const MAX_FRAMES: usize = 5_760; // 120 ms per Opus packet
-                                 // RFC 7845 §4.6 requires at least 80 ms. Use a full second so the
-                                 // predictor also settles on sustained tones after random access.
+
+// RFC 7845 §4.6 requires at least 80 ms. Use a full second so the
+// predictor also settles on sustained tones after random access.
 const PREROLL: u64 = RATE as u64;
-const HEADER: u64 = 58;
+const WAVE_HEADER: u64 = 58;
 const READ_LIMIT: u32 = 128 * 1024;
 type Reader = PacketReader<BufReader<File>>;
 
@@ -135,8 +136,14 @@ impl Audio {
                 pages.push((frames, offset));
             }
         };
-        let length = HEADER + audible * u64::from(channels) * 4;
-        let header = wave_header(channels, length)?;
+        let pcm_bytes = audible
+            .checked_mul(u64::from(channels) * 4)
+            .ok_or_else(invalid)?;
+        let prefer_caf = path
+            .file_name()
+            .is_some_and(|n| n.as_encoded_bytes().ends_with(b".caf.zopus"));
+        let header = playback_header(channels, pcm_bytes, prefer_caf)?;
+        let length = header.len() as u64 + pcm_bytes;
         reader
             .seek_bytes(SeekFrom::Start(first))
             .map_err(|_| invalid())?;
@@ -193,12 +200,13 @@ impl Audio {
             return Ok(Vec::new());
         }
         let mut out = Vec::with_capacity(size);
-        if offset < HEADER {
-            let n = (HEADER - offset).min(size as u64) as usize;
+        let header_size = self.header.len() as u64;
+        if offset < header_size {
+            let n = (header_size - offset).min(size as u64) as usize;
             out.extend_from_slice(&self.header[offset as usize..][..n]);
         }
         let stride = u64::from(self.channels) * 4;
-        let mut pos = offset.saturating_sub(HEADER) + self.skip * stride;
+        let mut pos = offset.saturating_sub(header_size) + self.skip * stride;
         while out.len() < size {
             self.load_frame(pos / stride)?;
             let within = (pos - self.start * stride) as usize;
@@ -218,13 +226,41 @@ impl Audio {
     }
 }
 
+/// Keep ordinary songs on the existing WAVE path. Very long mixes can fit
+/// comfortably on disk as Opus but exceed RIFF's 32-bit decoded size. Use
+/// Apple's 64-bit Core Audio Format for those same interleaved float samples.
+fn playback_header(channels: u16, bytes: u64, prefer_caf: bool) -> Result<Vec<u8>> {
+    if !prefer_caf && bytes <= u64::from(u32::MAX) - WAVE_HEADER {
+        return wave_header(channels, WAVE_HEADER + bytes);
+    }
+    // Both the CAF chunk and AVFoundation's content length are signed 64-bit.
+    if bytes > i64::MAX as u64 - 68 {
+        return Err(invalid());
+    }
+    let mut h = Vec::with_capacity(68);
+    h.extend(b"caff\0\x01\0\0desc");
+    h.extend(32u64.to_be_bytes());
+    h.extend(f64::from(RATE).to_be_bytes());
+    h.extend(b"lpcm");
+    h.extend(3u32.to_be_bytes()); // float, little-endian
+    h.extend((u32::from(channels) * 4).to_be_bytes());
+    h.extend(1u32.to_be_bytes()); // one frame per packet
+    h.extend(u32::from(channels).to_be_bytes());
+    h.extend(32u32.to_be_bytes());
+    h.extend(b"data");
+    h.extend((bytes + 4).to_be_bytes());
+    h.extend(0u32.to_be_bytes()); // edit count
+    debug_assert_eq!(h.len(), 68);
+    Ok(h)
+}
+
 /// WAVE_FORMAT_IEEE_FLOAT with a fact chunk. libopus samples never pass
 /// through an integer quantizer, a resampler, or a second lossy codec.
 fn wave_header(channels: u16, length: u64) -> Result<Vec<u8>> {
     let length = u32::try_from(length).map_err(|_| invalid())?;
-    let data = length - HEADER as u32;
+    let data = length - WAVE_HEADER as u32;
     let stride = channels * 4;
-    let mut h = Vec::with_capacity(HEADER as usize);
+    let mut h = Vec::with_capacity(WAVE_HEADER as usize);
     h.extend(b"RIFF");
     h.extend((length - 8).to_le_bytes());
     h.extend(b"WAVEfmt ");
@@ -241,23 +277,34 @@ fn wave_header(channels: u16, length: u64) -> Result<Vec<u8>> {
     h.extend((data / u32::from(stride)).to_le_bytes());
     h.extend(b"data");
     h.extend(data.to_le_bytes());
-    debug_assert_eq!(h.len(), HEADER as usize);
+    debug_assert_eq!(h.len(), WAVE_HEADER as usize);
     Ok(h)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PlaybackFormat {
+    Wave,
+    Caf,
 }
 
 pub(crate) fn verify_download(
     path: &Path,
     expected_size: Option<u64>,
     duration: f64,
-) -> Result<()> {
+) -> Result<PlaybackFormat> {
     let audio = Audio::open(path, true, expected_size)?;
-    let seconds = (audio.length - HEADER) as f64 / (RATE as f64 * audio.channels as f64 * 4.);
+    let seconds = (audio.length - audio.header.len() as u64) as f64
+        / (RATE as f64 * audio.channels as f64 * 4.);
     // The server reports whole seconds. An otherwise valid short file must
     // never replace a full-length download.
     if duration > 0. && (seconds - duration).abs() > 2. {
         return Err(invalid());
     }
-    Ok(())
+    Ok(if audio.header.starts_with(b"caff") {
+        PlaybackFormat::Caf
+    } else {
+        PlaybackFormat::Wave
+    })
 }
 
 #[derive(uniffi::Object)]
@@ -364,7 +411,7 @@ pub(crate) mod tests {
             verify_download(&file.0, Some(bytes.len() as u64), 1.).unwrap();
             let audio = OpusAudio::new(file.0.to_string_lossy().into()).unwrap();
             let length = audio.content_length();
-            assert_eq!(length, HEADER + pcm.len() as u64);
+            assert_eq!(length, WAVE_HEADER + pcm.len() as u64);
             let mut wave = Vec::new();
             for chunk in [2, 5, 47, 7, 290, 16_387, 128 * 1024].into_iter().cycle() {
                 if wave.len() as u64 >= length {
@@ -380,7 +427,7 @@ pub(crate) mod tests {
                 u32::from_le_bytes(wave[54..58].try_into().unwrap()) as usize,
                 pcm.len()
             );
-            assert!(wave[HEADER as usize..] == pcm);
+            assert!(wave[WAVE_HEADER as usize..] == pcm);
             assert!(audio.read(length, 20).unwrap().is_empty());
             assert!(audio.read(u64::MAX, 1).unwrap().is_empty());
             assert!(audio.read(0, READ_LIMIT + 1).is_err());
@@ -398,7 +445,7 @@ pub(crate) mod tests {
         std::fs::remove_file(&file.0).unwrap();
         for frame in [124_080, 26_001, 110_999, 0] {
             let at = frame * 8;
-            let actual = audio.read(HEADER + at as u64, 12_800).unwrap();
+            let actual = audio.read(WAVE_HEADER + at as u64, 12_800).unwrap();
             let samples = |bytes: &[u8]| {
                 bytes
                     .as_chunks::<4>()
@@ -418,6 +465,70 @@ pub(crate) mod tests {
                 .sqrt();
             assert!(rms < 0.002, "seek drift at frame {frame}: {rms}");
         }
+    }
+
+    #[test]
+    fn long_mix_seeks_past_the_riff_limit_without_materializing_pcm() {
+        // Six 20 ms silence frames per packet. The Ogg fixture is under 2 MB
+        // and its 3h20m of decoded stereo audio span more than four GiB.
+        const SILENCE: &[u8] = &[
+            0xfb, 6, 255, 254, 255, 254, 255, 254, 255, 254, 255, 254, 255, 254,
+        ];
+        const PACKETS: u64 = 100_000;
+        let mut writer = PacketWriter::new(Vec::new());
+        writer
+            .write_packet(
+                b"OpusHead\x01\x02\x38\x01\x80\xbb\0\0\0\0\0".as_slice(),
+                1,
+                EndPage,
+                0,
+            )
+            .unwrap();
+        writer
+            .write_packet(b"OpusTags\0\0\0\0\0\0\0\0".as_slice(), 1, EndPage, 0)
+            .unwrap();
+        for i in 1..=PACKETS {
+            let end = if i == PACKETS {
+                EndStream
+            } else if i % 100 == 0 {
+                EndPage
+            } else {
+                NormalPacket
+            };
+            writer.write_packet(SILENCE, 1, end, i * 5_760).unwrap();
+        }
+        let bytes = writer.into_inner();
+        assert!(bytes.len() < 2_000_000);
+        let file = Temp::with(&bytes);
+        let audio = OpusAudio::new(file.0.to_string_lossy().into()).unwrap();
+        let length = 68 + (PACKETS * 5_760 - 312) * 8;
+        assert_eq!(audio.content_length(), length);
+        let header = audio.read(0, 68).unwrap();
+        assert_eq!(&header[..4], b"caff");
+        assert_eq!(&header[28..32], b"lpcm");
+        assert_eq!(
+            u64::from_be_bytes(header[56..64].try_into().unwrap()),
+            length - 64
+        );
+        assert_eq!(audio.read(1_u64 << 32, 4_096).unwrap().len(), 4_096);
+        assert_eq!(audio.read(length - 19, 4_096).unwrap().len(), 19);
+        assert_eq!(audio.read(0, 68).unwrap(), header);
+        assert_eq!(audio.read(65, 35).unwrap().len(), 35);
+    }
+
+    #[test]
+    fn caf_and_wave_expose_the_same_float_samples() {
+        let (bytes, pcm) = fixture(true, 12);
+        let file = Temp::with(&bytes);
+        let caf = Temp(file.0.with_extension("caf.zopus"));
+        std::fs::rename(&file.0, &caf.0).unwrap();
+        assert_eq!(
+            verify_download(&caf.0, None, 0.).unwrap(),
+            PlaybackFormat::Caf
+        );
+        let audio = OpusAudio::new(caf.0.to_string_lossy().into()).unwrap();
+        assert_eq!(audio.content_length(), 68 + pcm.len() as u64);
+        assert!(audio.read(68, READ_LIMIT).unwrap() == pcm);
     }
 
     #[test]

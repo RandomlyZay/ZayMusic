@@ -44,6 +44,26 @@ struct DownloadTransferHTTPResponse: Equatable {
     let contentType: String?
     /// nil (or a negative value) means iOS did not report a usable expected length.
     let expectedBytes: Int64?
+    var contentRange: String?
+
+    /// A resumed request describes just the tail, while URLSession hands us
+    /// the assembled file. Check the final range and the complete resource size.
+    func matchesCompletedFile(bytes: Int64) -> Bool {
+        guard bytes > 0 else { return false }
+        if statusCode == 200 {
+            guard let expectedBytes, expectedBytes >= 0 else { return true }
+            return expectedBytes == bytes
+        }
+        guard statusCode == 206, let contentRange else { return false }
+        let fields = contentRange.split(whereSeparator: \.isWhitespace)
+        guard fields.count == 2, fields[0].lowercased() == "bytes" else { return false }
+        let range = fields[1].split(separator: "/", omittingEmptySubsequences: false)
+        guard range.count == 2, Int64(range[1]) == bytes else { return false }
+        let bounds = range[0].split(separator: "-", omittingEmptySubsequences: false)
+        guard bounds.count == 2, let first = Int64(bounds[0]), first >= 0, first < bytes,
+              Int64(bounds[1]) == bytes - 1 else { return false }
+        return true
+    }
 }
 
 enum DownloadTransferCompletionDecision: Equatable {
@@ -98,11 +118,8 @@ enum DownloadTransferPolicy {
         guard let status = response.statusCode, (200...299).contains(status),
               !mime.contains("json"), !mime.contains("text/html") else { return .fail(reason: "http") }
         guard originalOpus else { return .complete }
-        guard status == 200, ["audio/ogg", "audio/opus", "application/ogg", "application/octet-stream"].contains(mime),
-              let actualBytes, actualBytes > 0 else { return .fail(reason: "http") }
-        if let expected = response.expectedBytes, expected >= 0, expected != actualBytes {
-            return .fail(reason: "http")
-        }
+        guard ["audio/ogg", "audio/opus", "application/ogg", "application/octet-stream"].contains(mime),
+              let actualBytes, response.matchesCompletedFile(bytes: actualBytes) else { return .fail(reason: "http") }
         return .complete
     }
 }

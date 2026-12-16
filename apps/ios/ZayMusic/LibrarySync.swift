@@ -20,7 +20,7 @@ import UIKit
     private var catalog: OfflineLibrary?
     private var retries = DownloadRetryTracker()
     private var syncFailures = 0
-    private var checkedOpusPlayback = false
+    private var checkedOpusPlayback = Set<OpusPlaybackFormat>()
     private var retryTask: Task<Void, Never>?
     private var running = false
     private var backgroundWake: UUID?
@@ -250,15 +250,16 @@ import UIKit
                     // Metadata, removals and the ready count stay current while paused.
                     // The user may have paused during either await above.
                     guard !self.paused else { continue }
-                    if !checkedOpusPlayback, batch.songs.contains(where: DownloadTransferPolicy.isOpusSong) {
-                        let playable = await OfflineOpusItem.checkPlayback()
+                    let checks = OpusPlaybackFormat.requiredChecks(for: batch.songs).subtracting(checkedOpusPlayback)
+                    if !checks.isEmpty {
+                        let playable = await OfflineOpusItem.checkPlayback(checks)
                         guard music.core === core, music.downloads === downloads,
                               !pendingRefresh, !self.paused else { continue }
                         guard playable else {
                             syncStatus = "Can’t verify offline playback"
                             throw CocoaError(.fileReadUnsupportedScheme)
                         }
-                        checkedOpusPlayback = true
+                        checkedOpusPlayback.formUnion(checks)
                     }
                     if !batch.songs.isEmpty {
                         let now = Date()

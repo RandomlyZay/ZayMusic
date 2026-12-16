@@ -302,7 +302,7 @@ extension OfflineLibraryTests {
             "old-m4a": ["state": "ready", "m4a": true],
         ])
         let tight = library.batch(marks: marks, attempted: [], free: 1_300_000_000, limit: 2)
-        XCTAssertEqual(tight.songs.compactMap { $0["id"] as? String }, ["old-mp4", "like"])
+        XCTAssertEqual(tight.songs.compactMap { $0["id"] as? String }, ["old-mp4", "old-m4a"])
         XCTAssertEqual(tight.ready, 2)
 
         let full = try opusLibrary([["id": "old-mp4", "suffix": "opus"], ["id": "old-m4a", "suffix": "opus"]])
@@ -320,6 +320,42 @@ extension OfflineLibraryTests {
         XCTAssertTrue(full.batch(marks: fullMarks, attempted: [], free: 1_010_000_000).songs.isEmpty)
         XCTAssertEqual(full.batch(marks: fullMarks, attempted: [], free: 1_050_000_000, limit: 1)
             .songs.compactMap { $0["id"] as? String }, ["old-mp4"])
+    }
+
+    func testLowStoragePrioritizesLegacyAACAndReservesEachTemporaryCopy() throws {
+        let library = try opusLibrary([
+            ["id": "favorite", "suffix": "opus", "size": 90_000_000, "starred": "1"],
+            ["id": "aac", "suffix": "opus", "size": 90_000_000],
+        ])
+        var marks = ["aac": DownloadMark(state: "ready", m4a: true)]
+        // Both files would fit individually but their two pairs of copies would not.
+        let low = library.batch(marks: marks, attempted: [], free: 1_300_000_000)
+        XCTAssertEqual(low.songs.compactMap { $0["id"] as? String }, ["aac"])
+        XCTAssertTrue(low.storageLimited)
+        let exact = library.batch(marks: marks, attempted: [], free: 1_360_000_000)
+        XCTAssertEqual(exact.songs.compactMap { $0["id"] as? String }, ["aac", "favorite"])
+        let normal = library.batch(marks: marks, attempted: [], free: 5_000_000_000)
+        XCTAssertEqual(normal.songs.compactMap { $0["id"] as? String }, ["favorite", "aac"])
+
+        marks["aac"] = DownloadMark(state: "downloading", m4a: true, retained: true)
+        let active = library.batch(marks: marks, attempted: [], free: 1_359_999_999)
+        XCTAssertTrue(active.songs.isEmpty)
+        XCTAssertEqual(active.active, 1)
+        XCTAssertEqual(active.ready, 1)
+        XCTAssertTrue(active.storageLimited)
+        XCTAssertEqual(library.batch(marks: marks, attempted: [], free: 1_360_000_000)
+            .songs.compactMap { $0["id"] as? String }, ["favorite"])
+    }
+
+    func testActiveDownloadCannotExhaustTheReserveByOverflowingItsSize() throws {
+        let library = try opusLibrary([
+            ["id": "huge", "suffix": "opus", "size": NSNumber(value: UInt64.max)],
+            ["id": "small", "suffix": "opus", "size": 128, "starred": "1"],
+        ])
+        let active = library.batch(marks: ["huge": DownloadMark(state: "downloading")],
+                                   attempted: [], free: 1_500_000_000)
+        XCTAssertTrue(active.songs.isEmpty)
+        XCTAssertTrue(active.storageLimited)
     }
 
     func testRetainedOldCopiesStayPlayableWithoutHidingActiveOrFailedState() throws {

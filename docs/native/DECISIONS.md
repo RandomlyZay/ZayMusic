@@ -206,7 +206,10 @@ are historical where they describe a supported web client or hosted Linux CI.
   more space without adding detail. Fetch the original Ogg Opus file once and
   store it under `.zopus` to distinguish it from unverified legacy files.
 - The Rust decoder presents seekable 48 kHz float WAVE ranges to AVQueuePlayer.
-  It keeps an Ogg page index and a packet buffer. Pre-skip, end trim and output
+  For decoded streams larger than RIFF can describe, a `.caf.zopus` suffix
+  tells the player to request the same samples in a 64-bit Core Audio Format
+  container. The phone still stores only the original Opus bytes. The decoder
+  keeps an Ogg page index and a packet buffer. Pre-skip, end trim and output
   gain come from the file. Streaming, ReplayGain, remote controls, queueing and
   the two-song lookahead keep their existing paths.
 - Before scheduling Opus downloads, ask AVFoundation to load a quarter-second
@@ -217,6 +220,9 @@ are historical where they describe a supported web client or hosted Linux CI.
   retries. A small SQLite journal records only the files whose removal might
   be interrupted by a crash.
 - Use one transfer slot to replace an old MP4 while the other fills library
-  gaps. Under 2 GB free, prioritize both slots for replacements while retaining
-  the 1 GB reserve and room for staging. Pause and the existing Wi-Fi and
-  cellular policy apply to both kinds of transfer.
+  gaps. Under 2 GB free, prioritize MP4 and AAC replacements ahead of new songs.
+  Leave a 1 GB reserve plus space for both the URLSession file and staged copy
+  for each transfer. A resumed HTTP 206 response can describe only the tail.
+  Compare the assembled file with the total in `Content-Range`, then run the
+  same catalog and decoder checks. Pause and the existing Wi-Fi and cellular
+  policy apply to both kinds of transfer.

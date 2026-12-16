@@ -354,7 +354,6 @@ impl NativeCore {
         };
         let song: Song =
             serde_json::from_str(&metadata).map_err(|_| err("Invalid download metadata"))?;
-        let name = format!("audio/{}-{}.{}", safe_id(&id), ticket, extension(&song));
         let incoming = self
             .root
             .join(format!("audio/{}-{ticket}.incoming", safe_id(&id)));
@@ -372,13 +371,20 @@ impl NativeCore {
                 .sync_all()
                 .map_err(|_| err("Cannot finish offline file"))?;
             drop(output);
+            let mut suffix = extension(&song);
             if compact_opus(&song) {
                 let expected = serde_json::from_str::<Value>(&metadata)
                     .ok()
                     .and_then(|v| v["size"].as_u64())
                     .filter(|size| *size > 0);
-                crate::opus::verify_download(&incoming, expected, song.duration)?;
+                let format = crate::opus::verify_download(&incoming, expected, song.duration)?;
+                if format == crate::opus::PlaybackFormat::Caf {
+                    // Leave the original bytes intact. Signal the virtual file
+                    // type before AVQueuePlayer requests data from the loader.
+                    suffix = "caf.zopus";
+                }
             }
+            let name = format!("audio/{}-{ticket}.{suffix}", safe_id(&id));
             let mut db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
             let active:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM downloads WHERE id=?1 AND generation=?2 AND state IN ('queued','downloading'))",params![id,ticket],|r|r.get(0)).map_err(|_|err("Cannot read download"))?;
             if !active {

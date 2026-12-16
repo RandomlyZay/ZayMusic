@@ -2,6 +2,17 @@ import XCTest
 @testable import ZayMusic
 
 final class OpusReadRangeTests: XCTestCase {
+    func testProbeSelectsBothFormatsOnlyForPotentiallyLongOpusSources() {
+        for format in OpusPlaybackFormat.allCases {
+            let path = URL(fileURLWithPath: "/audio/local." + format.downloadSuffix)
+            XCTAssertEqual(OpusPlaybackFormat(file: path), format)
+        }
+        XCTAssertEqual(OpusPlaybackFormat.requiredChecks(for: [["suffix": "flac", "duration": 30_000]]), [])
+        XCTAssertEqual(OpusPlaybackFormat.requiredChecks(for: [["suffix": "opus", "duration": 723]]), [.wav])
+        XCTAssertEqual(OpusPlaybackFormat.requiredChecks(for: [["suffix": "opus", "duration": 12_000]]), [.wav, .caf])
+        XCTAssertEqual(OpusPlaybackFormat.requiredChecks(for: [["suffix": "opus"]]), [.wav, .caf])
+    }
+
     func testPlaybackProbeNeedsBothPlayableAndCorrectLength() {
         XCTAssertTrue(OpusPlaybackProbe.accepts(playable: true, duration: 0.25))
         XCTAssertFalse(OpusPlaybackProbe.accepts(playable: false, duration: 0.25))

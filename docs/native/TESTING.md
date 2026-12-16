@@ -65,6 +65,9 @@ belong in native settings or test command lines.
    ReplayGain is unchanged. Start the update with older ALAC or AAC downloads,
    pause it partway through and confirm both old and new songs play offline.
    Resume it, watch storage fall, and check that a second refresh leaves it stable.
+   Interrupt a transfer mid-song, relaunch and verify that the assembled file
+   plays from start to end. For an Opus mix longer than four hours, also seek
+   past 3 h 10 min in airplane mode and check the last few seconds.
 4. Let the library sync on Wi-Fi. Relaunch in airplane mode, open a previously
    unvisited label and play a downloaded track. Check an album plays in order.
 5. Reach the server over Tailscale on Wi-Fi and cellular. Interrupt and restore

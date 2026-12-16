@@ -176,7 +176,12 @@ struct OfflineLibrary {
     /// handing thousands of simultaneous tasks to the OS or retrying failures in a loop.
     func batch(marks: [String: DownloadMark], attempted: Set<String>, free: UInt64, paused: Bool = false, limit: Int = 2) -> Batch {
         var result = Batch()
-        var capacity = free - min(free, 1_000_000_000)
+        // Budget in source bytes. Each transfer can own both a URLSession
+        // temporary file and a staged copy. Dividing up front also avoids
+        // multiplying a potentially invalid catalog size past UInt64.max.
+        let reserve: UInt64 = 1_000_000_000
+        var budget = (free - min(free, reserve)) / 2
+        let lowSpace = reserve / 2
         var candidates: [Track] = []
         var inflatedUpgrades: [Track] = []
         var legacyUpgrades: [Track] = []
@@ -193,7 +198,7 @@ struct OfflineLibrary {
             if state?.active == true {
                 result.active += 1
                 if upgrade, state?.mp4 == true { replacingMP4 = true }
-                capacity -= min(capacity, track.bytes)
+                budget -= min(budget, track.bytes)
                 continue
             }
             if current { continue }
@@ -209,23 +214,28 @@ struct OfflineLibrary {
             }
         }
         guard !paused else { return result }
-        // Reclaim space immediately while the other slot fills gaps. Below
-        // 2 GB free, give both slots to the large old copies if possible.
-        let priority = capacity < 1_000_000_000 ? inflatedUpgrades.count : (replacingMP4 ? 0 : 1)
-        let ordered = inflatedUpgrades.prefix(priority) + candidates
-            + inflatedUpgrades.dropFirst(priority) + legacyUpgrades
+        // Below 2 GB free, try both kinds of replacement before new likes.
+        // Otherwise one slot reclaims space while the other fills gaps.
+        let ordered: [Track]
+        if budget < lowSpace {
+            ordered = inflatedUpgrades + legacyUpgrades + candidates
+        } else {
+            let priority = replacingMP4 ? 0 : 1
+            ordered = Array(inflatedUpgrades.prefix(priority)) + candidates
+                + inflatedUpgrades.dropFirst(priority) + legacyUpgrades
+        }
         for track in ordered {
             if result.songs.count + result.active >= limit { break }
             let isUpgrade = needsUpgrade(track, mark: marks[track.id])
             // Below 2 GB remaining only start likes or replacement upgrades.
             // Never evict an existing download; staging and the hard reserve still apply.
-            guard isUpgrade || track.liked || capacity >= 1_000_000_000,
-                  track.bytes <= capacity / 2 else {
+            guard isUpgrade || track.liked || budget >= lowSpace,
+                  track.bytes <= budget else {
                 result.storageLimited = true
                 continue
             }
             result.songs.append(track.song)
-            capacity -= track.bytes
+            budget -= track.bytes
         }
         return result
     }

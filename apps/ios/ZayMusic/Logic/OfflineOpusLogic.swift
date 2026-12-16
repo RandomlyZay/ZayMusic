@@ -20,6 +20,30 @@ struct OpusReadRange: Equatable {
     }
 }
 
+/// This marker describes the player's virtual stream. Both kinds of
+/// download contain the same original Ogg Opus data.
+enum OpusPlaybackFormat: String, CaseIterable {
+    case wav, caf
+
+    init(file: URL) {
+        self = file.lastPathComponent.hasSuffix(".caf.zopus") ? .caf : .wav
+    }
+
+    var downloadSuffix: String { self == .caf ? "caf.zopus" : "zopus" }
+
+    static func requiredChecks(for songs: [[String: Any]]) -> Set<Self> {
+        var formats = Set<Self>()
+        for song in songs where DownloadTransferPolicy.isOpusSong(song) {
+            formats.insert(.wav)
+            // The core uses the exact decoded byte count. Check both formats
+            // ahead of time near the stereo RIFF limit or for unknown lengths.
+            let duration = (song["duration"] as? NSNumber)?.doubleValue ?? 0
+            if duration <= 0 || duration >= 3 * 3_600 { formats.insert(.caf) }
+        }
+        return formats
+    }
+}
+
 /// Thirteen 20 ms Opus silence packets (F8 FF FE) with pre-skip and end trim
 /// for exactly 12,000 stereo frames. Used to check the actual playback path
 /// without starting audio or touching any song in the library.

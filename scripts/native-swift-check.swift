@@ -18,7 +18,13 @@ struct NativeSwiftCheck {
         precondition(unaligned == wave[55..<178])
         let tail = try audio.read(offset: audio.contentLength() - 7, length: 1024)
         precondition(tail == wave.suffix(7))
-        print("Opus playback probe decoded through the Swift bridge")
+        let long = root.appendingPathComponent("probe.caf.zopus")
+        try OpusPlaybackProbe.sample.write(to: long)
+        let cafAudio = try OpusAudio(path: long.path)
+        let caf = try cafAudio.read(offset: 0, length: 128 * 1024)
+        precondition(caf.count == 68 + 12_000 * 8 && caf.prefix(4) == Data("caff".utf8))
+        precondition(caf.dropFirst(68) == wave.dropFirst(58))
+        print("Both Opus playback probes decoded identical samples through the Swift bridge")
         let initial = decodeJSON(try core.queueCommand(command: encodeJSON([
             "op": "set", "songs": [["id": "fake-a", "title": "First"], ["id": "fake-b", "title": "Second"]]
         ])))
