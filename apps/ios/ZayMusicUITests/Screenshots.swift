@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 final class Screenshots: XCTestCase {
@@ -110,6 +111,26 @@ final class Screenshots: XCTestCase {
         expectation(for: NSPredicate(format: format, "With this label"), evaluatedWith: choice)
         waitForExpectations(timeout: 20)
     }
+
+    /// A disabled button can still report the correct membership while dimming
+    /// its green check. Sample only the trailing quarter, well clear of artwork.
+    private func assertGreenCheck(_ choice: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        guard let image = choice.screenshot().image.cgImage,
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: 48, height: 48, bitsPerComponent: 8, bytesPerRow: 192,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else {
+            return XCTFail("Could not read the label row", file: file, line: line)
+        }
+        context.draw(image, in: CGRect(x: -144, y: 0, width: 192, height: 48))
+        let green = withExtendedLifetime(context) {
+            stride(from: 0, to: 48 * 48 * 4, by: 4).filter {
+                bytes[$0] < 95 && bytes[$0 + 1] > 175 && bytes[$0 + 2] < 145
+            }
+        }
+        XCTAssertGreaterThan(green.count, 10, "The selected label should keep its green check", file: file, line: line)
+    }
+
     /// A medium sheet dismisses from its body, a large one from its top bar; either must go.
     func dismissPicker(_ bar: XCUIElement, app: XCUIApplication) {
         let window = app.windows.firstMatch
@@ -172,6 +193,9 @@ final class Screenshots: XCTestCase {
         XCTAssertTrue(app.buttons["song-labels-yt:fixtureHCv1"].label.contains("YouTube video"))
         XCTAssertTrue(app.buttons["song-labels-yt:fixtureHCs2"].label.contains("YouTube Music song"))
         capture("SearchTrackDetails", app: app)
+        openLabelPicker(app.buttons["song-labels-yt:fixtureHCs2"], app: app)
+        XCTAssertTrue(app.staticTexts["YouTube Music song · 3:20"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["MEMODEMO · METRO JAMMERS"].exists)
     }
 
     func testArtistRadioOffersAStationAndALibraryShuffle() {
@@ -261,6 +285,7 @@ final class Screenshots: XCTestCase {
         waitForExpectations(timeout: 10)
         if choice.isEnabled { choice.tap() }
         expectLabel(choice, checked: true, app: app)
+        assertGreenCheck(choice)
         dismissPicker(app.navigationBars["Choose labels"], app: app)
 
         // The fixture leaves this request queued. Reopening must keep the
@@ -272,6 +297,7 @@ final class Screenshots: XCTestCase {
                                       "[0-9]+ songs?, With this label"), evaluatedWith: pending)
         waitForExpectations(timeout: 10)
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "download")).firstMatch.exists)
+        assertGreenCheck(pending)
         capture("LabelPickerQueued", app: app)
     }
 
@@ -487,6 +513,7 @@ final class Screenshots: XCTestCase {
         capture("LabelPicker", app: app)
         playlistChoice.tap()
         expectLabel(playlistChoice, checked: true, app: app)
+        assertGreenCheck(playlistChoice)
         dismissPicker(pickerBar, app: app)
         // Reopening shows the tap was saved without a second confirmation step.
         openLabelPicker(songForPlaylist, app: app)

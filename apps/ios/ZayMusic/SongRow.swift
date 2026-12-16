@@ -154,7 +154,7 @@ private struct SongRowContent: View {
 }
 
 /// Give the source and length their own line so a long credit can't push them offscreen.
-private struct SearchTrackSubtitle: View {
+struct SearchTrackSubtitle: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let details: SearchTrackDetails
 

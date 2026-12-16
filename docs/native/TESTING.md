@@ -75,9 +75,10 @@ belong in native settings or test command lines.
 8. Tap a label and swipe down. Check persistence after relaunch, add-only bulk
    edits, final-home confirmation, Undo and automatic recovery of the phone copy.
    Toggle the same label twice during a refresh and reopen it to verify the last
-   choice stuck. Save a new song to two labels. Check that each row stays checked
-   with its song count and that neither the sheet nor VoiceOver announces download
-   progress. After the transfer, check that each label contains the song once.
+   choice stuck. Save a new song to two labels. Check that each row keeps its
+   normal brightness, green checkmark and song count, including after reopening
+   the sheet. Neither the sheet nor VoiceOver should announce download progress.
+   After the transfer, check that each label contains the song once.
 9. Add a playlist from a pasted link on cellular. Confirm initial sync and audio upgrades
    keep transferring across a switch to Wi-Fi. Check that low storage preserves existing downloads.
    Check Settings has no YouTube Music row. With songs downloaded, verify Downloads

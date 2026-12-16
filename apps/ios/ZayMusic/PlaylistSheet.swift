@@ -191,7 +191,9 @@ private struct PlaylistSelectionHeader: View {
                 Text(title)
                     .font(.body.weight(.semibold))
                     .accessibilityIdentifier("playlist-selected-song")
-                if let subtitle, !subtitle.isEmpty {
+                if let singleSong, selection.collection == nil, !isLibrarySong(singleSong) {
+                    SearchTrackSubtitle(details: SearchTrackDetails(song: singleSong))
+                } else if let subtitle, !subtitle.isEmpty {
                     Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
                 }
             }
@@ -265,30 +267,41 @@ private struct PlaylistChoiceRow: View {
     }
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                ArtworkView(item: choice.artwork, kind: .playlist, size: 44)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(choice.name).fontWeight(.medium).lineLimit(2)
-                    Text(count).font(.subheadline).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 4)
-                Image(systemName: indicator.symbol)
-                    .font(.title2)
-                    .foregroundStyle(indicator.color)
-                    .accessibilityHidden(true)
-            }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .accessibilityRepresentation {
+        control.accessibilityRepresentation {
             Toggle(choice.name, isOn: Binding(get: { mark == .all }, set: { _ in action() }))
                 .disabled(disabled)
                 .accessibilityIdentifier("playlist-choice-\(choice.id)")
                 .accessibilityValue("\(count), \(indicator.description)")
         }
+    }
+
+    @ViewBuilder private var control: some View {
+        // A queued save or add-only selection still has a full-color check.
+        // Keep it out of a disabled Button, which dims the entire row.
+        if disabled && mark == .all {
+            content
+        } else {
+            Button(action: action) { content }
+                .buttonStyle(.plain)
+                .disabled(disabled)
+        }
+    }
+
+    private var content: some View {
+        HStack(spacing: 12) {
+            ArtworkView(item: choice.artwork, kind: .playlist, size: 44)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(choice.name).fontWeight(.medium).lineLimit(2)
+                Text(count).font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Image(systemName: indicator.symbol)
+                .font(.title2)
+                .foregroundStyle(indicator.color)
+                .accessibilityHidden(true)
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
 }
 
