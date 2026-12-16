@@ -232,5 +232,18 @@ struct NativeSwiftCheck {
         let saved = decodeJSON(try core.playlistCommand(command: edit))
         precondition(saved["queued"] as? Int == 1 && saved["added"] as? Int == 0,
                      "Labeling a discovery song still queues a background save")
+
+        let detailQuery = "huis clos memodemo"
+        var detailsProgress = SearchProgress()
+        for page in ["Search", "New music"] {
+            detailsProgress.receive(decodeJSON(try core.browse(page: page, query: detailQuery)), local: page == "Search")
+        }
+        let detailRows = detailsProgress.snapshot(query: detailQuery)["rows"] as! [[String: Any]]
+        precondition(detailRows.compactMap { $0["id"] as? String } == ["yt:fixtureHCv1", "yt:fixtureHCs2"],
+                     "Keep the video and the album track in the provider's order")
+        let videoDetails = SearchTrackDetails(song: detailRows[0])
+        precondition(videoDetails.summary == "YouTube video · 3:20" && videoDetails.credits == "MEMODEMO")
+        let songDetails = SearchTrackDetails(song: detailRows[1])
+        precondition(songDetails.summary == "YouTube Music song · 3:20" && songDetails.credits == "MEMODEMO · METRO JAMMERS")
     }
 }

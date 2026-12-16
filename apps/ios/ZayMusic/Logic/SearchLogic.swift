@@ -259,6 +259,40 @@ func musicResults(_ input: [[String: Any]], query: String) -> (rows: [[String: A
     return (rows, sections)
 }
 
+/// A video and the album recording can share a title, artist and even duration.
+/// Use the provider's source, never the artwork or a guess based on the title.
+struct SearchTrackDetails {
+    let credits: String
+    let source: String
+    let duration: String?
+    let explicit: Bool
+
+    init(song: [String: Any]) {
+        let candidate = song["candidate"] as? [String: Any]
+        credits = [tagText(song["artist"]), tagText(song["album"])]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        if isLibrarySong(song) {
+            source = "Library song"
+        } else {
+            switch candidate?["source"] as? String {
+            case "youtube": source = "YouTube video"
+            case "ytmusic": source = "YouTube Music song"
+            default: source = "Song"
+            }
+        }
+        let seconds = (song["duration"] as? NSNumber)?.doubleValue ?? 0
+        duration = seconds >= 1 && seconds < Double(Int.max) ? clockText(seconds) : nil
+        explicit = candidate?["explicit"] as? Bool == true || song["explicitStatus"] as? String == "explicit"
+    }
+
+    var summary: String { [source, duration].compactMap { $0 }.joined(separator: " · ") }
+
+    func accessibilityLabel(title: String) -> String {
+        [title, source, credits, explicit ? "Explicit" : "", duration ?? ""]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+}
+
 /// Feature the first ranked row once, retaining the original indices for every action.
 /// A resolved album or playlist keeps its track order and has its own header.
 func searchSections(_ sections: [[String: Any]], rowCount: Int, highlightFirst: Bool) -> [CatalogSection] {
@@ -267,7 +301,9 @@ func searchSections(_ sections: [[String: Any]], rowCount: Int, highlightFirst: 
     let top = CatalogSection(id: .init(title: "Top result", occurrence: 0), range: 0..<1)
     return [top] + groups.compactMap { group in
         let range = group.range.clamped(to: 1..<rowCount)
-        return range.isEmpty ? nil : CatalogSection(id: group.id, range: range)
+        guard !range.isEmpty else { return nil }
+        let title = group.title.isEmpty ? "More results" : group.title
+        return CatalogSection(id: .init(title: title, occurrence: group.id.occurrence), range: range)
     }
 }
 

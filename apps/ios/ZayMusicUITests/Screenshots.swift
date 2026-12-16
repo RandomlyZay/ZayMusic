@@ -151,6 +151,29 @@ final class Screenshots: XCTestCase {
         XCTAssertTrue(radio.waitForExistence(timeout: 5))
     }
 
+    func testSearchShowsDistinctTrackDetailsForBothSources() {
+        let app = launchFixtures()
+        select("Search", title: "Search", app: app)
+        let field = app.searchFields["Songs, artists or a YouTube link"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("huis clos memodemo\n")
+        let video = app.buttons["row-yt:fixtureHCv1"]
+        let song = app.buttons["row-yt:fixtureHCs2"]
+        XCTAssertTrue(video.waitForExistence(timeout: 10))
+        XCTAssertTrue(song.waitForExistence(timeout: 10))
+        XCTAssertLessThan(video.frame.midY, song.frame.midY)
+        XCTAssertTrue(app.staticTexts["More results"].exists)
+        XCTAssertTrue(video.label.contains("YouTube video"), video.label)
+        XCTAssertTrue(video.label.contains("3:20"), video.label)
+        XCTAssertTrue(song.label.contains("YouTube Music song"), song.label)
+        XCTAssertTrue(song.label.contains("METRO JAMMERS"), song.label)
+        XCTAssertTrue(song.label.contains("3:20"), song.label)
+        XCTAssertTrue(app.buttons["song-labels-yt:fixtureHCv1"].label.contains("YouTube video"))
+        XCTAssertTrue(app.buttons["song-labels-yt:fixtureHCs2"].label.contains("YouTube Music song"))
+        capture("SearchTrackDetails", app: app)
+    }
+
     func testArtistRadioOffersAStationAndALibraryShuffle() {
         let app = launchFixtures()
         select("Search", title: "Search", app: app)

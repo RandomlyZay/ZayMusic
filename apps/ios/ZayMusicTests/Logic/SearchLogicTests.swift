@@ -280,6 +280,46 @@ extension SearchLogicTests {
 }
 
 extension SearchLogicTests {
+    func testTrackDetailsUseTheReportedSourceEvenWithIdenticalMetadata() {
+        var song: [String: Any] = ["id": "yt:stream", "title": "Huis Clos", "artist": " MEMODEMO ",
+                                   "album": "METRO JAMMERS", "duration": 200.0]
+        song["candidate"] = ["source": "youtube"]
+        let video = SearchTrackDetails(song: song)
+        XCTAssertEqual(video.summary, "YouTube video · 3:20")
+        XCTAssertEqual(video.credits, "MEMODEMO · METRO JAMMERS")
+        song["candidate"] = ["source": "ytmusic", "explicit": true]
+        let track = SearchTrackDetails(song: song)
+        XCTAssertEqual(track.summary, "YouTube Music song · 3:20")
+        XCTAssertTrue(track.explicit)
+        XCTAssertEqual(track.accessibilityLabel(title: "Huis Clos"),
+                       "Huis Clos, YouTube Music song, MEMODEMO · METRO JAMMERS, Explicit, 3:20")
+        song["id"] = "saved"
+        XCTAssertEqual(SearchTrackDetails(song: song).summary, "Library song · 3:20")
+    }
+
+    func testTrackDetailsOmitUnknownValuesWithoutInferringTheSource() {
+        let sparse = SearchTrackDetails(song: ["id": "yt:old", "artist": "  ", "album": NSNull(),
+                                               "title": "Official Video", "duration": 0])
+        XCTAssertEqual(sparse.credits, "")
+        XCTAssertEqual(sparse.summary, "Song")
+        XCTAssertEqual(sparse.accessibilityLabel(title: "Official Video"), "Official Video, Song")
+        XCTAssertFalse(sparse.explicit)
+        let saved = SearchTrackDetails(song: ["id": "local", "artist": "Singer", "album": "",
+                                              "duration": Double.infinity, "explicitStatus": "explicit"])
+        XCTAssertEqual(saved.credits, "Singer")
+        XCTAssertEqual(saved.summary, "Library song")
+        XCTAssertTrue(saved.explicit)
+    }
+
+    func testMixedHitsHaveTheirOwnHeadingAfterTheTopResult() {
+        let sections: [[String: Any]] = [["title": "", "start": 0, "count": 3],
+                                        ["title": "Songs", "start": 3, "count": 1]]
+        let groups = searchSections(sections, rowCount: 4, highlightFirst: true)
+        XCTAssertEqual(groups.map(\.title), ["Top result", "More results", "Songs"])
+        XCTAssertEqual(groups.map(\.range), [0..<1, 1..<3, 3..<4])
+        XCTAssertEqual(searchSections([], rowCount: 2, highlightFirst: false).map(\.title), [""])
+    }
+
     func testTopResultKeepsIndicesAndDoesNotDuplicateSmallGroups() {
         let sections: [[String: Any]] = [["title": "Songs", "start": 0, "count": 1],
                                         ["title": "Albums", "start": 1, "count": 2]]

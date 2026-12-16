@@ -13,6 +13,7 @@ struct SongRow: View {
     var trackNumber: Int?
     var trailingAction: TrailingAction?
     var featured = false
+    var searchDetails: SearchTrackDetails?
     let play: () -> Void
 
     private var id: String { song["id"] as? String ?? "unknown" }
@@ -21,7 +22,7 @@ struct SongRow: View {
     var body: some View {
         HStack(spacing: 4) {
             playButton
-            LabelSongButton(song: song)
+            LabelSongButton(song: song, searchDetails: searchDetails)
         }
         .listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 12))
@@ -44,26 +45,37 @@ struct SongRow: View {
         }
     }
 
-    private var playButton: some View {
-        Button(action: play) {
-            SongRowContent(song: song, selected: selected, trackNumber: trackNumber, current: current, featured: featured)
+    @ViewBuilder private var playControl: some View {
+        let button = Button(action: play) {
+            SongRowContent(song: song, selected: selected, trackNumber: trackNumber, current: current,
+                           featured: featured, searchDetails: searchDetails)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .contextMenu { SongMenu(song: song, context: context, trailingAction: trailingAction) }
-        .accessibilityIdentifier("row-\(id)")
-        .accessibilityAddTraits(selected == true ? .isSelected : [])
-        .accessibilityValue(accessibilityStatus)
-        .accessibilityActions {
-            Button("Play next") { music.action("playNext", song) }
-            Button("Add to queue") { music.action("playLast", song) }
-            if canStartSongRadio(song) {
-                Button("Start Radio") { music.startSongRadio(song) }
-            }
-            SongLikeButton(song: song, context: context)
-            SongListenLaterButton(song: song)
+        if let searchDetails {
+            button.accessibilityLabel(searchDetails.accessibilityLabel(title: rowTitle(song)))
+                .accessibilityHint("Plays audio")
+        } else {
+            button
         }
+    }
+
+    private var playButton: some View {
+        playControl
+            .buttonStyle(.plain)
+            .contextMenu { SongMenu(song: song, context: context, trailingAction: trailingAction) }
+            .accessibilityIdentifier("row-\(id)")
+            .accessibilityAddTraits(selected == true ? .isSelected : [])
+            .accessibilityValue(accessibilityStatus)
+            .accessibilityActions {
+                Button("Play next") { music.action("playNext", song) }
+                Button("Add to queue") { music.action("playLast", song) }
+                if canStartSongRadio(song) {
+                    Button("Start Radio") { music.startSongRadio(song) }
+                }
+                SongLikeButton(song: song, context: context)
+                SongListenLaterButton(song: song)
+            }
     }
 
     private var accessibilityStatus: String {
@@ -81,6 +93,12 @@ private struct SongRowContent: View {
     let trackNumber: Int?
     let current: Bool
     let featured: Bool
+    let searchDetails: SearchTrackDetails?
+
+    private var artworkSize: CGFloat {
+        if featured { return typeSize.isAccessibilitySize ? 56 : 84 }
+        return searchDetails == nil ? 48 : 56
+    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -97,7 +115,7 @@ private struct SongRowContent: View {
                     .frame(minWidth: 24)
                     .accessibilityLabel("Track \(trackNumber)")
             } else {
-                ArtworkView(item: song, size: featured ? (typeSize.isAccessibilitySize ? 56 : 84) : 48)
+                ArtworkView(item: song, size: artworkSize)
             }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
@@ -115,11 +133,15 @@ private struct SongRowContent: View {
         }
     }
 
-    private var subtitle: some View {
-        Text(song["artist"] as? String ?? "")
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+    @ViewBuilder private var subtitle: some View {
+        if let searchDetails {
+            SearchTrackSubtitle(details: searchDetails)
+        } else {
+            Text(song["artist"] as? String ?? "")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+        }
     }
 
     @ViewBuilder private var duration: some View {
@@ -131,6 +153,31 @@ private struct SongRowContent: View {
     }
 }
 
+/// Give the source and length their own line so a long credit can't push them offscreen.
+private struct SearchTrackSubtitle: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let details: SearchTrackDetails
+
+    var body: some View {
+        if !details.credits.isEmpty {
+            Text(details.credits)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+        }
+        HStack(spacing: 4) {
+            if details.explicit {
+                Image(systemName: "e.square.fill").accessibilityLabel("Explicit")
+            }
+            Text(details.summary)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+    }
+}
+
 struct LabelSongButton: View {
     @Environment(Music.self) private var music
     @EnvironmentObject private var presenter: Presenter
@@ -138,6 +185,13 @@ struct LabelSongButton: View {
     let song: [String: Any]
 
     var player = false
+    var searchDetails: SearchTrackDetails?
+
+    private var accessibilityTitle: String {
+        if player { return "Choose labels" }
+        let title = rowTitle(song)
+        return "Choose labels for \(searchDetails?.accessibilityLabel(title: title) ?? title)"
+    }
 
     var body: some View {
         let match = music.savedSongs.match(song)
@@ -152,7 +206,7 @@ struct LabelSongButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(player ? "Choose labels" : "Choose labels for \(rowTitle(song))")
+        .accessibilityLabel(accessibilityTitle)
         .accessibilityValue(saved ? "In library" : "Not in library")
         .accessibilityIdentifier(player ? "current-labels" : "song-labels-\(song["id"] as? String ?? "unknown")")
     }
@@ -176,6 +230,12 @@ struct CollectionRow: View {
     var libraryItem = false
     var featured = false
 
+    private var artworkSize: CGFloat {
+        if featured { return typeSize.isAccessibilitySize ? 56 : 84 }
+        if page == "Search" { return 56 }
+        return libraryItem ? 52 : 48
+    }
+
     var body: some View {
         openButton
             .listRowSeparator(.hidden)
@@ -184,8 +244,8 @@ struct CollectionRow: View {
 
     private var openButton: some View {
         Button { router.openCollection(kind, row: item) } label: {
-            HStack(spacing: 12) {
-                ArtworkView(item: item, kind: ArtKind(catalogKind: kind), size: featured ? (typeSize.isAccessibilitySize ? 56 : 84) : (libraryItem ? 52 : 48))
+            HStack(spacing: page == "Search" ? 10 : 12) {
+                ArtworkView(item: item, kind: ArtKind(catalogKind: kind), size: artworkSize)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(rowTitle(item)).font(featured ? .title3.bold() : .body).foregroundStyle(.primary)
                     Text(rowSubtitle(item, kind: kind)).font(.subheadline).foregroundStyle(.secondary)

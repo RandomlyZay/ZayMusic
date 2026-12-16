@@ -76,7 +76,9 @@ clients use the same palette.
 - Search reads library matches and any saved results immediately, then uses
   YouTube Music’s live order for songs, albums and artists. A matching saved recording takes the
   online result’s position. The top result gets larger artwork and a prominent
-  title. Tapping a song starts one recording, keeps the explicit queue and
+  title. Search distinguishes YouTube videos from YouTube Music songs even
+  when the title and artist match. Track rows show the album and duration
+  when available. Tapping either version plays its audio, keeps the explicit queue and
   lets Autoplay supply related music afterwards. Playback retries silently
   before skipping.
 - An artist opens with its portrait and any saved tracks. The first five

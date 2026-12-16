@@ -283,6 +283,15 @@ class Handler(BaseHTTPRequestHandler):
                         result = {'album': album, 'candidates': [dict(t, album=album['title']) for t in tracks]}
                     else:
                         status, result = 502, {'detail': 'Could not load this album'}
+            elif url.path == '/api/fetch/search' and field('q') == 'huis clos memodemo':
+                art = f"http://{self.headers.get('host', '127.0.0.1')}/rest/getCoverArt?size=300&id="
+                video = dict(candidate('fixtureHCv1', 'Huis Clos', album=None, art=art + 'video'),
+                             source='youtube', channel='MEMODEMO', durationSec=200)
+                song = dict(candidate('fixtureHCs2', 'Huis Clos', album='METRO JAMMERS', art=art + 'album'),
+                            channel='MEMODEMO', durationSec=200)
+                result = {'candidates': [song, video],
+                          'searchOrder': [{'type': 'song', 'id': video['videoId']},
+                                          {'type': 'song', 'id': song['videoId']}]}
             elif url.path == '/api/fetch/search' and field('q') in ('ZayMusic', 'Late ranking'):
                 result = {
                     'candidates': [candidate('fixtureNew1', 'Fixture discovery song')],
@@ -503,7 +512,7 @@ class Handler(BaseHTTPRequestHandler):
             return 200, {'id': 'PLfixture', 'title': 'Fixture YouTube playlist', 'tracks': playlist_tracks(art + 'yt-PLfixture')}
         if path == 'search':
             STATE['searches'].append(['discovery', field('q')])
-            if field('q') == 'ZayMusic':
+            if field('q') in ('ZayMusic', 'huis clos memodemo'):
                 return None  # Share the mixed result with the Swift bridge fixture.
             query = normalize(field('q'))
             known = any(query in normalize(s['title']) for s in SONGS)

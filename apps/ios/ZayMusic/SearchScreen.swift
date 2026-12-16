@@ -271,7 +271,7 @@ private struct SearchResults: View {
                             .tag(entry.id.item)
                     }
                 } else {
-                    SearchRows(catalog: catalog, rows: shown.rows, sections: shown.sections, highlightFirst: !resolved,
+                    SearchRows(catalog: catalog, rows: shown.rows, sections: shown.sections, isSearch: !resolved,
                                tapped: tapped)
                 }
             }
@@ -430,23 +430,17 @@ private struct SearchRows: View {
     @ObservedObject var catalog: Catalog
     let rows: [[String: Any]]
     let sections: [[String: Any]]
-    let highlightFirst: Bool
+    let isSearch: Bool
     let tapped: () -> Void
 
-    private var groups: [CatalogSection] { searchSections(sections, rowCount: rows.count, highlightFirst: highlightFirst) }
+    private var groups: [CatalogSection] { searchSections(sections, rowCount: rows.count, highlightFirst: isSearch) }
 
     var body: some View {
         ForEach(groups) { section in
             Section {
                 ForEach(CatalogRow.entries(Array(rows[section.range]), kind: catalog.kind,
                                            startingAt: section.range.lowerBound)) { entry in
-                    if highlightFirst && entry.index == 0 {
-                        SearchResultRow(entry: entry, featured: true, tapped: tapped)
-                            .accessibilityElement(children: .contain)
-                            .accessibilityIdentifier("search-top-result")
-                    } else {
-                        SearchResultRow(entry: entry, tapped: tapped)
-                    }
+                    SearchResultRow(entry: entry, isSearch: isSearch, tapped: tapped)
                 }
             } header: {
                 if !section.title.isEmpty {
@@ -460,12 +454,24 @@ private struct SearchRows: View {
 private struct SearchResultRow: View {
     @Environment(Music.self) private var music
     let entry: CatalogRow
-    var featured = false
+    let isSearch: Bool
     let tapped: () -> Void
 
+    private var featured: Bool { isSearch && entry.index == 0 }
+
     var body: some View {
+        if featured {
+            row.accessibilityElement(children: .contain)
+                .accessibilityIdentifier("search-top-result")
+        } else {
+            row
+        }
+    }
+
+    @ViewBuilder private var row: some View {
         if entry.id.kind == "songs" {
-            SongRow(song: entry.value, featured: featured) {
+            SongRow(song: entry.value, featured: featured,
+                    searchDetails: isSearch ? SearchTrackDetails(song: entry.value) : nil) {
                 tapped()
                 music.playSearchResult(entry.value)
             }
