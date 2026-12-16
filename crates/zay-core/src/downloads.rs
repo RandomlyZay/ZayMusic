@@ -41,6 +41,10 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS download_tickets(id INTEGER PRIMARY KEY AUTOINCREMENT)",
     )
     .map_err(|_| err("Cannot initialize transfer tickets"))?;
+    // Files an iPhone replacement may leave behind if the app dies between the
+    // file system and catalog steps. Only these exact paths are ever swept.
+    db.execute_batch("CREATE TABLE IF NOT EXISTS download_leftovers(path TEXT PRIMARY KEY)")
+        .map_err(|_| err("Cannot initialize download recovery"))?;
     db.execute("UPDATE downloads SET state='failed',error='Download interrupted; retry.',task_key='' WHERE state='downloading' AND task_key LIKE 'desktop:%'",[]).map_err(|_|err("Cannot recover interrupted transfers"))?;
     Ok(())
 }
@@ -68,8 +72,34 @@ pub(crate) fn clean_partial_files(root: &Path) -> Result<()> {
     }
     Ok(())
 }
-pub(crate) fn needs_iphone_mp4(song: &Song) -> bool {
+#[cfg(test)]
+thread_local! {
+    /// Lets host tests run the iPhone storage policy on their own thread.
+    static TEST_IPHONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+fn iphone() -> bool {
+    #[cfg(test)]
+    if TEST_IPHONE.get() {
+        return true;
+    }
     cfg!(target_os = "ios")
+}
+/// Original Ogg Opus, kept byte for byte and decoded on the phone. The private
+/// extension separates it from the raw `.opus` files of the oldest builds.
+const COMPACT: &str = "zopus";
+fn compact_opus(song: &Song) -> bool {
+    iphone()
+        && song.preview_url.as_deref().is_none_or(str::is_empty)
+        && song.suffix.as_deref() == Some("opus")
+}
+/// A ready file from an older iPhone build that should be fetched again.
+fn outdated_copy(song: &Song, path: &str) -> bool {
+    legacy_audio(path)
+        || (needs_iphone_mp4(song) && path.ends_with(".m4a"))
+        || (compact_opus(song) && (path.ends_with(".m4a") || path.ends_with(".mp4")))
+}
+pub(crate) fn needs_iphone_mp4(song: &Song) -> bool {
+    iphone()
         && song.preview_url.is_none()
         && matches!(
             song.suffix.as_deref(),
@@ -77,9 +107,21 @@ pub(crate) fn needs_iphone_mp4(song: &Song) -> bool {
         )
 }
 pub(crate) fn legacy_audio(path: &str) -> bool {
-    cfg!(target_os = "ios") && matches!(path.rsplit('.').next(), Some("opus" | "ogg" | "oga"))
+    iphone() && matches!(path.rsplit('.').next(), Some("opus" | "ogg" | "oga"))
+}
+/// The size of the earlier copy that an unfinished iPhone replacement still plays.
+/// The catalog keeps its path until the new file commits.
+pub(crate) fn retained_bytes(root: &Path, path: &str) -> Option<u64> {
+    if !iphone() || !owned_path(path) || legacy_audio(path) {
+        return None;
+    }
+    let file = root.join(path).metadata().ok()?;
+    (file.is_file() && file.len() > 0).then_some(file.len())
 }
 fn extension(song: &Song) -> &str {
+    if compact_opus(song) {
+        return COMPACT;
+    }
     if needs_iphone_mp4(song) {
         return "mp4";
     }
@@ -100,6 +142,17 @@ fn extension(song: &Song) -> &str {
             "audio/wav" => "wav",
             _ => "media",
         },
+    }
+}
+/// Remove a recorded leftover and its record. A file that cannot be removed yet,
+/// such as one in protected storage, stays recorded for the next recovery.
+fn remove_leftover(db: &Connection, root: &Path, path: &str) {
+    let gone = match std::fs::remove_file(root.join(path)) {
+        Ok(()) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    };
+    if gone {
+        let _ = db.execute("DELETE FROM download_leftovers WHERE path=?1", [path]);
     }
 }
 fn owned_path(path: &str) -> bool {
@@ -137,10 +190,20 @@ impl NativeCore {
             } else {
                 state
             };
+            let retained = state != "ready"
+                && state != "legacy"
+                && retained_bytes(&self.root, &path).is_some();
             let mut mark = json!({"state":state,"progress":progress,"error":error});
-            // The phone compares this with the original format in its sync snapshot.
-            if cfg!(target_os = "ios") && path.ends_with(".m4a") {
-                mark["m4a"] = Value::Bool(true);
+            if retained {
+                mark["retained"] = Value::Bool(true);
+            }
+            // The phone compares these with the original format in its sync snapshot.
+            if iphone() && (state == "ready" || retained) {
+                for format in ["m4a", "mp4"] {
+                    if Path::new(&path).extension().is_some_and(|e| e == format) {
+                        mark[format] = Value::Bool(true);
+                    }
+                }
             }
             states.insert(id, mark);
         }
@@ -180,7 +243,14 @@ impl NativeCore {
             }
         }
         let song_json = metadata.to_string();
-        let url = self.media_url(song_json.clone(), true)?;
+        // Streaming retries still use the converted MP4; only offline copies are original.
+        let url = if compact_opus(&song) {
+            let mut url = self.endpoint("rest", "download")?;
+            url.query_pairs_mut().append_pair("id", &song.id);
+            url.to_string()
+        } else {
+            self.media_url(song_json.clone(), true)?
+        };
         let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
         let existing: Option<(String, String, u64)> = db
             .query_row(
@@ -191,12 +261,12 @@ impl NativeCore {
             .optional()
             .map_err(|_| err("Cannot read download"))?;
         if let Some((state, path, ticket)) = &existing {
-            if state == "ready"
-                && !legacy_audio(path)
-                && !(needs_iphone_mp4(&song) && path.ends_with(".m4a"))
-                && owned_path(path)
-                && self.root.join(path).is_file()
-            {
+            let file = self.root.join(path);
+            // An inaccessible compact file on a locked phone is not a missing one.
+            let present = file.is_file()
+                || (path.ends_with(&format!(".{COMPACT}"))
+                    && !matches!(file.try_exists(), Ok(false)));
+            if state == "ready" && !outdated_copy(&song, path) && owned_path(path) && present {
                 return Ok(json!({"id":song.id,"ticket":ticket,"ready":true,"url":url}).to_string());
             }
             if state == "queued" || state == "downloading" {
@@ -301,19 +371,64 @@ impl NativeCore {
                 .sync_all()
                 .map_err(|_| err("Cannot finish offline file"))?;
             drop(output);
-            let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
+            if compact_opus(&song) {
+                let expected = serde_json::from_str::<Value>(&metadata)
+                    .ok()
+                    .and_then(|v| v["size"].as_u64())
+                    .filter(|size| *size > 0);
+                if expected.is_some_and(|size| size != bytes) {
+                    return Err(err("Downloaded file does not match the original"));
+                }
+                #[cfg(target_os = "ios")]
+                crate::opus::verify_download(&incoming, expected, song.duration)?;
+            }
+            let mut db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
             let active:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM downloads WHERE id=?1 AND generation=?2 AND state IN ('queued','downloading'))",params![id,ticket],|r|r.get(0)).map_err(|_|err("Cannot read download"))?;
             if !active {
                 return Err(err("Download was cancelled or superseded"));
             }
             let target = self.root.join(&name);
-            std::fs::rename(&incoming, &target).map_err(|_| err("Cannot commit offline file"))?;
-            if db.execute("UPDATE downloads SET state='ready',path=?3,bytes=?4,total=?4,progress=1,error=NULL,task_key='' WHERE id=?1 AND generation=?2",params![id,ticket,name,bytes]).is_err(){let _=std::fs::remove_file(target);return Err(err("Cannot commit offline catalog"));}
-            if (legacy_audio(&previous) || (needs_iphone_mp4(&song) && previous.ends_with(".m4a")))
+            let replaced = (iphone()
+                && previous != name
                 && owned_path(&previous)
-                && previous.starts_with(&format!("audio/{}-", safe_id(&id)))
-            {
-                let _ = std::fs::remove_file(self.root.join(&previous));
+                && previous.starts_with(&format!("audio/{}-", safe_id(&id))))
+            .then_some(&previous);
+            if iphone() {
+                // Recorded first, so a crash before the catalog commit leaves no orphan.
+                db.execute(
+                    "INSERT OR IGNORE INTO download_leftovers VALUES(?1)",
+                    [&name],
+                )
+                .map_err(|_| err("Cannot prepare offline file"))?;
+            }
+            if std::fs::rename(&incoming, &target).is_err() {
+                let _ = db.execute("DELETE FROM download_leftovers WHERE path=?1", [&name]);
+                return Err(err("Cannot commit offline file"));
+            }
+            if iphone() {
+                // Make the new name durable before the catalog points to it.
+                let _ = std::fs::File::open(self.root.join("audio")).and_then(|d| d.sync_all());
+            }
+            let committed = (|| {
+                let tx = db.transaction()?;
+                tx.execute("UPDATE downloads SET state='ready',path=?3,bytes=?4,total=?4,progress=1,error=NULL,task_key='' WHERE id=?1 AND generation=?2",params![id,ticket,name,bytes])?;
+                if iphone() {
+                    tx.execute("DELETE FROM download_leftovers WHERE path=?1", [&name])?;
+                }
+                if let Some(path) = replaced {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO download_leftovers VALUES(?1)",
+                        [path],
+                    )?;
+                }
+                tx.commit()
+            })();
+            if committed.is_err() {
+                remove_leftover(&db, &self.root, &name);
+                return Err(err("Cannot commit offline catalog"));
+            }
+            if let Some(path) = replaced {
+                remove_leftover(&db, &self.root, path);
             }
             Ok(())
         })();
@@ -377,6 +492,8 @@ impl NativeCore {
     pub fn recover_downloads(&self, active_json: String) -> Result<()> {
         let active: Vec<Value> =
             serde_json::from_str(&active_json).map_err(|_| err("Invalid active download list"))?;
+        // Leftovers only waste space; they must never block transfer recovery.
+        let _ = self.remove_leftovers();
         let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
         let mut statement = db
             .prepare("SELECT id,generation FROM downloads WHERE state IN ('queued','downloading')")
@@ -428,18 +545,35 @@ impl NativeCore {
         Ok(())
     }
     pub fn storage_stats(&self) -> Result<String> {
-        let rows: Value = serde_json::from_str(&self.downloads()?)
-            .map_err(|_| err("Invalid download catalog"))?;
+        let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
+        let mut statement = db
+            .prepare("SELECT state,bytes,path FROM downloads")
+            .map_err(|_| err("Cannot read downloads"))?;
+        let rows = statement
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|_| err("Cannot read downloads"))?;
         let mut stats = json!({"readyBytes":0_u64,"readyCount":0_u64,"queued":0_u64,"downloading":0_u64,"failed":0_u64,"cancelled":0_u64});
-        for row in rows.as_array().unwrap_or(&vec![]) {
-            let state = row["state"].as_str().unwrap_or("");
-            if state == "ready" {
-                stats["readyBytes"] = json!(
-                    stats["readyBytes"].as_u64().unwrap() + row["bytes"].as_u64().unwrap_or(0)
-                );
+        for row in rows {
+            let (state, bytes, path) = row.map_err(|_| err("Invalid download record"))?;
+            // During a replacement `bytes` is transfer progress; the old copy still
+            // takes its own space and still plays.
+            let playable = if state == "ready" {
+                Some(bytes)
+            } else {
+                retained_bytes(&self.root, &path)
+            };
+            if let Some(bytes) = playable {
+                stats["readyBytes"] = json!(stats["readyBytes"].as_u64().unwrap() + bytes);
                 stats["readyCount"] = json!(stats["readyCount"].as_u64().unwrap() + 1);
-            } else if ["queued", "downloading", "failed", "cancelled"].contains(&state) {
-                stats[state] = json!(stats[state].as_u64().unwrap() + 1);
+            }
+            if ["queued", "downloading", "failed", "cancelled"].contains(&state.as_str()) {
+                stats[&state] = json!(stats[&state].as_u64().unwrap() + 1);
             }
         }
         Ok(stats.to_string())
@@ -541,6 +675,26 @@ impl NativeCore {
 }
 
 impl NativeCore {
+    /// Finish the file removals that an interrupted iPhone replacement recorded.
+    fn remove_leftovers(&self) -> Result<()> {
+        let _commit = self
+            .download_commit
+            .lock()
+            .map_err(|_| err("Offline storage unavailable"))?;
+        let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
+        let paths = db
+            .prepare("SELECT path FROM download_leftovers WHERE path NOT IN (SELECT path FROM downloads)")
+            .and_then(|mut statement| {
+                statement
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<std::result::Result<Vec<_>, _>>()
+            })
+            .map_err(|_| err("Cannot recover downloads"))?;
+        for path in paths.iter().filter(|path| owned_path(path)) {
+            remove_leftover(&db, &self.root, path);
+        }
+        Ok(())
+    }
     fn transfer_download(&self, plan: Value) -> Result<()> {
         let id = plan["id"].as_str().unwrap_or("").to_string();
         let ticket = plan["ticket"].as_u64().unwrap_or(0);
@@ -602,5 +756,312 @@ impl NativeCore {
             let _ = self.fail_download(id, ticket, "transport".into());
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{path::PathBuf, sync::Arc};
+
+    /// A core running the iPhone policy, with a song saved by an older build.
+    struct Phone {
+        core: Arc<NativeCore>,
+        root: PathBuf,
+    }
+    const OLD: &[u8] = b"an inflated older copy";
+    const NEW: &[u8] = b"OggS original";
+    impl Phone {
+        fn new() -> Self {
+            TEST_IPHONE.set(true);
+            let root = std::env::temp_dir().join(format!("zay-compact-{}", rand::random::<u64>()));
+            Self {
+                core: Self::open(&root),
+                root,
+            }
+        }
+        fn open(root: &Path) -> Arc<NativeCore> {
+            NativeCore::new(
+                "https://example.invalid".into(),
+                root.to_string_lossy().into(),
+            )
+            .unwrap()
+        }
+        fn restart(&mut self) {
+            self.core = Self::open(&self.root);
+            self.core.recover_downloads("[]".into()).unwrap();
+        }
+        fn with_old(extension: &str) -> (Self, String) {
+            let phone = Self::new();
+            let path = phone.save_old("song", 900, extension);
+            (phone, path)
+        }
+        fn save_old(&self, id: &str, ticket: u64, extension: &str) -> String {
+            let path = format!("audio/{}-{ticket}.{extension}", safe_id(id));
+            std::fs::write(self.root.join(&path), OLD).unwrap();
+            self.core
+                .db
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO downloads(id,state,path,meta,bytes,total,progress,generation) VALUES(?1,'ready',?2,?3,?4,?4,1,?5)",
+                    params![id, path, song(id, "opus").to_string(), OLD.len() as u64, ticket],
+                )
+                .unwrap();
+            path
+        }
+        fn queue(&self, song: Value) -> Value {
+            serde_json::from_str(&self.core.queue_download(song.to_string()).unwrap()).unwrap()
+        }
+        fn start(&self) -> u64 {
+            let ticket = self.queue(song("song", "opus"))["ticket"].as_u64().unwrap();
+            assert!(self
+                .core
+                .begin_download("song".into(), ticket, "ios:1".into())
+                .unwrap());
+            ticket
+        }
+        fn complete(&self, ticket: u64, data: &[u8]) -> Result<()> {
+            let file = self.root.join("transfer");
+            std::fs::write(&file, data).unwrap();
+            self.core
+                .complete_download("song".into(), ticket, file.to_string_lossy().into())
+        }
+        fn mark(&self) -> Value {
+            let all: Value =
+                serde_json::from_str(&self.core.download_states("[]".into()).unwrap()).unwrap();
+            all["song"].clone()
+        }
+        fn stats(&self) -> Value {
+            serde_json::from_str(&self.core.storage_stats().unwrap()).unwrap()
+        }
+        /// What playback gets from a row that does not know the original format.
+        fn playing(&self) -> Option<Vec<u8>> {
+            let url = self
+                .core
+                .media_url(json!({"id":"song"}).to_string(), false)
+                .unwrap();
+            let file = url::Url::parse(&url).unwrap().to_file_path().ok()?;
+            Some(std::fs::read(file).unwrap())
+        }
+        fn files(&self) -> Vec<String> {
+            let mut names: Vec<_> = std::fs::read_dir(self.root.join("audio"))
+                .unwrap()
+                .map(|f| format!("audio/{}", f.unwrap().file_name().to_string_lossy()))
+                .collect();
+            names.sort();
+            names
+        }
+        fn leftovers(&self) -> u64 {
+            let db = self.core.db.lock().unwrap();
+            db.query_row("SELECT count(*) FROM download_leftovers", [], |r| r.get(0))
+                .unwrap()
+        }
+        fn assert_retained(&self, state: &str, path: &str) {
+            let mark = self.mark();
+            assert_eq!(mark["state"], state);
+            assert_eq!(mark["retained"], true);
+            assert_eq!(mark[path.rsplit('.').next().unwrap()], true);
+            assert_eq!(self.playing().as_deref(), Some(OLD));
+            assert_eq!(self.files(), [path]);
+            let stats = self.stats();
+            assert_eq!(stats["readyBytes"], OLD.len());
+            assert_eq!(stats["readyCount"], 1);
+            assert_eq!(stats[state], 1);
+        }
+    }
+    impl Drop for Phone {
+        fn drop(&mut self) {
+            TEST_IPHONE.set(false);
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+    fn song(id: &str, suffix: &str) -> Value {
+        json!({"id":id,"title":"Song","suffix":suffix,"size":NEW.len(),"duration":1})
+    }
+
+    #[test]
+    fn older_copies_upgrade_once_to_the_original_opus() {
+        for extension in ["mp4", "m4a"] {
+            let (phone, old) = Phone::with_old(extension);
+            let ready = phone.mark();
+            assert_eq!(ready["state"], "ready");
+            assert_eq!(ready[extension], true);
+            assert!(ready["retained"].is_null());
+            let plan = phone.queue(song("song", "opus"));
+            assert_eq!(plan["ready"], false);
+            assert_eq!(plan["url"], "https://example.invalid/rest/download?id=song");
+            phone.assert_retained("queued", &old);
+            let ticket = phone.start();
+            assert_eq!(plan["ticket"], ticket);
+            phone
+                .core
+                .download_progress("song".into(), ticket, 5, 10)
+                .unwrap();
+            phone.assert_retained("downloading", &old);
+
+            phone.complete(ticket, NEW).unwrap();
+            let compact = format!("audio/{}-{ticket}.zopus", safe_id("song"));
+            assert_eq!(phone.files(), [compact]);
+            assert_eq!(phone.playing().as_deref(), Some(NEW));
+            assert_eq!(
+                phone.mark(),
+                json!({"state":"ready","progress":1.0,"error":null})
+            );
+            assert_eq!(phone.stats()["readyBytes"], NEW.len());
+            assert_eq!(phone.leftovers(), 0);
+            assert_eq!(phone.queue(song("song", "opus"))["ready"], true);
+        }
+    }
+
+    #[test]
+    fn failed_cancelled_and_stale_upgrades_keep_the_old_copy() {
+        let (mut phone, old) = Phone::with_old("mp4");
+        let first = phone.start();
+        // The wrong bytes, such as an MP4 transfer queued by an older build.
+        assert!(phone.complete(first, b"not the original").is_err());
+        phone.assert_retained("downloading", &old);
+        phone
+            .core
+            .fail_download("song".into(), first, "storage".into())
+            .unwrap();
+        phone.assert_retained("failed", &old);
+
+        let second = phone.start();
+        assert_ne!(second, first);
+        assert!(phone.complete(first, NEW).is_err());
+        phone.assert_retained("downloading", &old);
+        phone.core.cancel_download("song".into()).unwrap();
+        assert!(phone.complete(second, NEW).is_err());
+        phone.assert_retained("cancelled", &old);
+
+        let third = phone.start();
+        phone.restart();
+        phone.assert_retained("failed", &old);
+        assert!(phone.complete(third, NEW).is_err());
+        let fourth = phone.start();
+        phone.complete(fourth, NEW).unwrap();
+        assert_eq!(phone.playing().as_deref(), Some(NEW));
+        assert_eq!(phone.files().len(), 1);
+    }
+
+    #[test]
+    fn catalog_failure_rolls_back_the_new_file_and_keeps_the_old_one() {
+        let (phone, old) = Phone::with_old("mp4");
+        let ticket = phone.start();
+        let trigger = "CREATE TRIGGER refuse BEFORE UPDATE ON downloads WHEN NEW.state='ready' BEGIN SELECT RAISE(ABORT,'full'); END";
+        phone
+            .core
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch(trigger)
+            .unwrap();
+        assert!(phone.complete(ticket, NEW).is_err());
+        phone.assert_retained("downloading", &old);
+        assert_eq!(phone.leftovers(), 0);
+        phone
+            .core
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER refuse")
+            .unwrap();
+        phone.complete(ticket, NEW).unwrap();
+        assert_eq!(phone.files().len(), 1);
+    }
+
+    #[test]
+    fn recovery_removes_only_recorded_leftovers() {
+        // Stopped after the new file was renamed, before the catalog commit.
+        let (mut phone, old) = Phone::with_old("mp4");
+        let ticket = phone.start();
+        let renamed = format!("audio/{}-{ticket}.zopus", safe_id("song"));
+        let stranger = "audio/unrelated.mp4";
+        std::fs::write(phone.root.join(&renamed), NEW).unwrap();
+        std::fs::write(phone.root.join(stranger), OLD).unwrap();
+        // A stale record must never remove the file that the catalog plays.
+        phone
+            .core
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO download_leftovers VALUES(?1),(?2)",
+                [&renamed, &old],
+            )
+            .unwrap();
+        phone.restart();
+        assert_eq!(phone.files(), [old.as_str(), stranger]);
+        assert_eq!(phone.playing().as_deref(), Some(OLD));
+
+        // The old file could not be removed after the commit.
+        std::fs::remove_file(phone.root.join(&old)).unwrap();
+        std::fs::create_dir(phone.root.join(&old)).unwrap();
+        let ticket = phone.start();
+        phone.complete(ticket, NEW).unwrap();
+        assert_eq!(phone.playing().as_deref(), Some(NEW));
+        assert_eq!(phone.leftovers(), 1);
+        std::fs::remove_dir(phone.root.join(&old)).unwrap();
+        std::fs::write(phone.root.join(&old), OLD).unwrap();
+        phone.restart();
+        assert!(!phone.root.join(&old).exists());
+        assert!(phone.root.join(stranger).exists());
+        assert_eq!(phone.playing().as_deref(), Some(NEW));
+        assert_eq!(phone.leftovers(), 0);
+    }
+
+    #[test]
+    fn a_missing_old_copy_is_not_reported_as_retained() {
+        let (mut phone, old) = Phone::with_old("mp4");
+        std::fs::remove_file(phone.root.join(&old)).unwrap();
+        phone.restart();
+        let mark = phone.mark();
+        assert_eq!(mark["state"], "failed");
+        assert!(mark["retained"].is_null() && mark["mp4"].is_null());
+        assert_eq!(phone.playing(), None);
+        assert_eq!(phone.stats()["readyBytes"], 0);
+        let ticket = phone.start();
+        phone.complete(ticket, NEW).unwrap();
+        assert_eq!(phone.playing().as_deref(), Some(NEW));
+    }
+
+    #[test]
+    fn raw_legacy_files_are_fetched_again_and_never_played() {
+        let (phone, _) = Phone::with_old("opus");
+        assert_eq!(phone.mark()["state"], "legacy");
+        let ticket = phone.start();
+        assert!(phone.mark()["retained"].is_null());
+        assert_eq!(phone.playing(), None);
+        phone.complete(ticket, NEW).unwrap();
+        assert_eq!(phone.files().len(), 1);
+        assert_eq!(phone.playing().as_deref(), Some(NEW));
+    }
+
+    #[test]
+    fn other_formats_and_streaming_keep_their_behavior() {
+        let (phone, _) = Phone::with_old("mp4");
+        assert_eq!(phone.queue(song("song", "webm"))["ready"], true);
+        assert_eq!(phone.queue(song("song", "ogg"))["ready"], true);
+        phone.save_old("native", 901, "m4a");
+        assert_eq!(phone.queue(song("native", "m4a"))["ready"], true);
+        phone.save_old("aac", 902, "m4a");
+        let plan = phone.queue(song("aac", "webm"));
+        assert_eq!(plan["ready"], false);
+        let converted = "https://example.invalid/api/fetch/audio/aac/original.mp4";
+        assert_eq!(plan["url"], converted);
+        let stream = song("aac", "opus").to_string();
+        assert_eq!(phone.core.media_url(stream, true).unwrap(), converted);
+        let plan = phone.queue(song("flac", "flac"));
+        assert_eq!(plan["url"], "https://example.invalid/rest/download?id=flac");
+
+        TEST_IPHONE.set(false);
+        let desktop = serde_json::from_value(song("song", "opus")).unwrap();
+        assert_eq!(extension(&desktop), "opus");
+        assert_eq!(phone.queue(song("song", "opus"))["ready"], true);
+        assert_eq!(
+            phone.mark(),
+            json!({"state":"ready","progress":1.0,"error":null})
+        );
     }
 }

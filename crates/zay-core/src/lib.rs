@@ -663,15 +663,17 @@ impl NativeCore {
                 }
             }
             let db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
-            if let Ok(path) = db.query_row(
+            if let Ok((saved, state)) = db.query_row(
+                "SELECT path,state FROM downloads WHERE id=?1",
+                [&s.id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            ) {
+                let path = self.root.join(&saved);
                 // During a quality upgrade the old copy is still playable until
                 // the new ticket commits, even after a failed or cancelled transfer.
-                "SELECT path FROM downloads WHERE id=?1 AND (state='ready' OR (?2 AND path LIKE 'audio/%.m4a'))",
-                params![s.id, downloads::needs_iphone_mp4(&s)],
-                |r| r.get::<_, String>(0),
-            ) {
-                let path = self.root.join(path);
-                if path.is_file() && !downloads::legacy_audio(&path.to_string_lossy()) {
+                let playable =
+                    state == "ready" || downloads::retained_bytes(&self.root, &saved).is_some();
+                if playable && path.is_file() && !downloads::legacy_audio(&path.to_string_lossy()) {
                     return url::Url::from_file_path(path)
                         .map(String::from)
                         .map_err(|_| err("Invalid offline path"));
