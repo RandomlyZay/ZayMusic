@@ -251,6 +251,169 @@ extension OfflineLibraryTests {
 }
 
 extension OfflineLibraryTests {
+    private func opusLibrary(_ songs: [[String: Any]], supportsOpus: Bool = true) throws -> OfflineLibrary {
+        try XCTUnwrap(OfflineLibrary(["songs": songs, "removed": [String](), "revision": "opus"], supportsOpus: supportsOpus))
+    }
+
+    func testOpusAlwaysBudgetsRawOriginalSizeForBothCapabilities() throws {
+        let response: [String: Any] = [
+            "songs": [["id": "op", "suffix": "opus", "duration": 300]], "removed": [String](), "revision": "v"
+        ]
+        for supportsOpus in [true, false] {
+            let library = try XCTUnwrap(OfflineLibrary(response, supportsOpus: supportsOpus))
+            XCTAssertEqual(library.tracks.first?.bytes, 7_500_000)
+        }
+        let ogg = try XCTUnwrap(OfflineLibrary(
+            ["songs": [["id": "ogg", "suffix": "ogg", "duration": 300]], "removed": [String](), "revision": "v"],
+            supportsOpus: true))
+        XCTAssertEqual(ogg.tracks.first?.bytes, 90_000_000)
+    }
+
+    func testOpusUpgradesPriorMP4AndM4AButLeavesNativeFormatsAlone() throws {
+        let library = try opusLibrary([
+            ["id": "old-mp4", "suffix": "opus"],
+            ["id": "old-m4a", "suffix": "opus"],
+            ["id": "compact", "suffix": "opus"],
+            ["id": "native-m4a", "suffix": "m4a"],
+            ["id": "native-mp4", "suffix": "mp4"],
+            ["id": "flac", "suffix": "flac"],
+            ["id": "ogg", "suffix": "ogg"],
+        ])
+        let marks = downloadMarks([
+            "old-mp4": ["state": "ready", "mp4": true],
+            "old-m4a": ["state": "ready", "m4a": true],
+            "compact": ["state": "ready"],
+            "native-m4a": ["state": "ready", "m4a": true],
+            "native-mp4": ["state": "ready", "mp4": true],
+            "flac": ["state": "ready"],
+            "ogg": ["state": "ready", "m4a": true],
+        ])
+        let batch = library.batch(marks: marks, attempted: [], free: 5_000_000_000, limit: 7)
+        XCTAssertEqual(batch.songs.compactMap { $0["id"] as? String }, ["old-mp4", "old-m4a", "ogg"])
+        XCTAssertEqual(batch.ready, 7)
+        XCTAssertEqual(batch.optimizingTotal, 4)
+        XCTAssertEqual(batch.optimized, 1)
+    }
+
+    func testTightStorageReclaimsInflatedMP4FirstAndAllowsUpgradesNearReserve() throws {
+        let library = try opusLibrary([
+            ["id": "old-mp4", "suffix": "opus"],
+            ["id": "old-m4a", "suffix": "opus"],
+            ["id": "like", "suffix": "opus", "starred": "1"],
+            ["id": "miss", "suffix": "opus"],
+        ])
+        let marks = downloadMarks([
+            "old-mp4": ["state": "ready", "mp4": true],
+            "old-m4a": ["state": "ready", "m4a": true],
+        ])
+        let tight = library.batch(marks: marks, attempted: [], free: 1_300_000_000, limit: 2)
+        XCTAssertEqual(tight.songs.compactMap { $0["id"] as? String }, ["old-mp4", "like"])
+        XCTAssertEqual(tight.ready, 2)
+
+        let full = try opusLibrary([["id": "old-mp4", "suffix": "opus"], ["id": "old-m4a", "suffix": "opus"]])
+        let fullMarks = downloadMarks([
+            "old-mp4": ["state": "ready", "mp4": true],
+            "old-m4a": ["state": "ready", "m4a": true],
+        ])
+        let nearReserve = full.batch(marks: fullMarks, attempted: [], free: 1_300_000_000, limit: 2)
+        XCTAssertEqual(nearReserve.songs.compactMap { $0["id"] as? String }, ["old-mp4", "old-m4a"])
+        XCTAssertFalse(nearReserve.storageLimited)
+        XCTAssertEqual(nearReserve.status(total: 2), "Optimizing downloads • 0 of 2")
+
+        // Hard reserve and staging room still apply below 2 GB.
+        XCTAssertTrue(full.batch(marks: fullMarks, attempted: [], free: 1_000_000_000).songs.isEmpty)
+        XCTAssertTrue(full.batch(marks: fullMarks, attempted: [], free: 1_010_000_000).songs.isEmpty)
+        XCTAssertEqual(full.batch(marks: fullMarks, attempted: [], free: 1_050_000_000, limit: 1)
+            .songs.compactMap { $0["id"] as? String }, ["old-mp4"])
+    }
+
+    func testRetainedOldCopiesStayPlayableWithoutHidingActiveOrFailedState() throws {
+        let library = try opusLibrary([["id": "old", "suffix": "opus"]])
+        let active = downloadMarks(["old": ["state": "downloading", "progress": 0.4, "mp4": true, "retained": true]])
+        let paused = library.batch(marks: active, attempted: [], free: 5_000_000_000, paused: true)
+        XCTAssertTrue(paused.songs.isEmpty)
+        XCTAssertEqual(paused.ready, 1)
+        XCTAssertEqual(paused.active, 1)
+        XCTAssertEqual(paused.failed, 0)
+        let live = library.batch(marks: active, attempted: [], free: 5_000_000_000)
+        XCTAssertTrue(live.songs.isEmpty)
+        XCTAssertEqual(live.ready, 1)
+        XCTAssertEqual(live.active, 1)
+        XCTAssertEqual(live.status(total: 1), "Optimizing downloads • 0 of 1")
+
+        let failed = downloadMarks(["old": ["state": "failed", "error": "transport", "m4a": true, "retained": true]])
+        let blocked = library.batch(marks: failed, attempted: ["old"], free: 5_000_000_000)
+        XCTAssertTrue(blocked.songs.isEmpty)
+        XCTAssertEqual(blocked.ready, 1)
+        XCTAssertEqual(blocked.failed, 1)
+        let retried = library.batch(marks: failed, attempted: [], free: 5_000_000_000)
+        XCTAssertEqual(retried.songs.compactMap { $0["id"] as? String }, ["old"])
+        XCTAssertEqual(retried.ready, 1)
+        XCTAssertEqual(retried.failed, 0)
+
+        let cancelled = downloadMarks(["old": ["state": "cancelled", "mp4": true, "retained": true]])
+        let restarted = library.batch(marks: cancelled, attempted: [], free: 5_000_000_000)
+        XCTAssertEqual(restarted.songs.compactMap { $0["id"] as? String }, ["old"])
+        XCTAssertEqual(restarted.ready, 1)
+        XCTAssertEqual(restarted.active, 0)
+    }
+
+    func testFullCatalogOptimizationProgressAndFailedRetryDebt() throws {
+        let library = try opusLibrary([
+            ["id": "old-mp4", "suffix": "opus"],
+            ["id": "old-m4a", "suffix": "opus"],
+            ["id": "native", "suffix": "m4a"],
+        ])
+        let start = Date(timeIntervalSince1970: 1_000)
+        var tracker = DownloadRetryTracker()
+        var marks = downloadMarks([
+            "old-mp4": ["state": "ready", "mp4": true],
+            "old-m4a": ["state": "ready", "m4a": true],
+            "native": ["state": "ready", "m4a": true],
+        ])
+        let initial = library.batch(marks: marks, attempted: [], free: 5_000_000_000)
+        XCTAssertEqual(initial.ready, 3)
+        XCTAssertEqual(initial.optimizingTotal, 2)
+        XCTAssertEqual(initial.optimized, 0)
+        XCTAssertEqual(initial.status(total: 3), "Optimizing downloads • 0 of 2")
+        XCTAssertEqual(initial.songs.compactMap { $0["id"] as? String }, ["old-mp4", "old-m4a"])
+
+        tracker.recordAttempt("old-mp4", at: start)
+        tracker.recordAttempt("old-m4a", at: start)
+        marks = downloadMarks([
+            "old-mp4": ["state": "ready"],
+            "old-m4a": ["state": "failed", "error": "transport", "m4a": true, "retained": true],
+            "native": ["state": "ready", "m4a": true],
+        ])
+        tracker.forget(library.settledDownloads(in: marks))
+        XCTAssertEqual(tracker.attemptCount(for: "old-mp4"), 0)
+        XCTAssertEqual(tracker.attemptCount(for: "old-m4a"), 1)
+        tracker.observeFailed(marks.filter { $0.value.failed }.map(\.key), at: start)
+        let mid = library.batch(marks: marks, attempted: tracker.blocked(at: start.addingTimeInterval(1)),
+                                free: 5_000_000_000)
+        XCTAssertEqual(mid.ready, 3)
+        XCTAssertEqual(mid.failed, 1)
+        XCTAssertTrue(mid.songs.isEmpty)
+        XCTAssertEqual(mid.optimized, 1)
+        XCTAssertEqual(mid.optimizingTotal, 2)
+        XCTAssertEqual(mid.status(total: 3), "Optimizing downloads • 1 of 2")
+        let due = library.batch(marks: marks, attempted: tracker.blocked(at: start.addingTimeInterval(2)),
+                                free: 5_000_000_000)
+        XCTAssertEqual(due.songs.compactMap { $0["id"] as? String }, ["old-m4a"])
+
+        marks = downloadMarks([
+            "old-mp4": ["state": "ready"],
+            "old-m4a": ["state": "ready"],
+            "native": ["state": "ready", "m4a": true],
+        ])
+        let done = library.batch(marks: marks, attempted: [], free: 5_000_000_000)
+        XCTAssertEqual(done.optimized, 2)
+        XCTAssertEqual(done.optimizingTotal, 2)
+        XCTAssertEqual(done.status(total: 3), "Available offline")
+    }
+}
+
+extension OfflineLibraryTests {
     func testRemovalChecksSavedAlbumsAndRegularLabelsOnly() throws {
         var response = snapshot
         response["labels"] = [["name": "Listen (M)", "id": "inbox", "songIds": ["a"]],

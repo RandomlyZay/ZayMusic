@@ -39,6 +39,31 @@ final class DownloadLogicTests: XCTestCase {
         XCTAssertNil(marks["bad"])
     }
 
+    func testMarksParsePriorFormatsAndTreatRetainedAsPlayable() {
+        let marks = downloadMarks([
+            "aac": ["state": "ready", "m4a": true],
+            "mp4": ["state": "ready", "mp4": true],
+            "moving": ["state": "downloading", "progress": 0.4, "mp4": true, "retained": true],
+            "new": ["state": "downloading", "progress": 0.5],
+            "broken": ["state": "failed", "error": "transport", "m4a": true, "retained": true],
+            "cancelled": ["state": "cancelled", "retained": true],
+        ])
+        XCTAssertTrue(marks["aac"]?.m4a ?? false)
+        XCTAssertTrue(marks["mp4"]?.mp4 ?? false)
+        let moving = marks["moving"]
+        XCTAssertEqual(moving?.ready, true)
+        XCTAssertEqual(moving?.playable, true)
+        XCTAssertEqual(moving?.active, true)
+        let broken = marks["broken"]
+        XCTAssertEqual(broken?.ready, true)
+        XCTAssertEqual(broken?.failed, true)
+        XCTAssertEqual(marks["cancelled"]?.ready, true)
+        // Old copies remain playable for collection toggles while a replacement runs.
+        XCTAssertEqual(collectionDownload(songs("moving"), marks: marks), .ready)
+        XCTAssertEqual(collectionDownload(songs("broken"), marks: marks), .ready)
+        XCTAssertEqual(collectionDownload(songs("moving", "new"), marks: marks), .active(0.75))
+    }
+
     func testCollectionIsReadyOnlyWhenEverySongIs() {
         XCTAssertEqual(collectionDownload(songs("a", "a"), marks: marks), .ready)
         XCTAssertEqual(collectionDownload(songs("a", "yt:preview"), marks: marks), .ready)

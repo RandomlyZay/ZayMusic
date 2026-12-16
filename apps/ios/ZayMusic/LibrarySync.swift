@@ -222,9 +222,9 @@ import UIKit
                         let states = try core.downloadStates(songIdsJson: "[]")
                         let marks = downloadMarks(decodeJSON(states))
                         var tracker = retries
-                        // Ready copies keep no retry debt (upgrades restart fresh);
-                        // failures without a sync attempt get a bounded schedule.
-                        tracker.forget(marks.filter { $0.value.ready }.map(\.key))
+                        // Only settled current files clear retry debt. Retained old
+                        // copies stay playable without forgetting a failed upgrade.
+                        tracker.forget(library.settledDownloads(in: marks))
                         tracker.observeFailed(marks.filter { $0.value.failed }.map(\.key), at: Date())
                         let obsolete = library.obsoleteDownloads(in: marks)
                         let batch = library.batch(marks: marks, attempted: tracker.blocked(at: Date()), free: Self.freeSpace(), paused: paused)
@@ -290,13 +290,7 @@ import UIKit
 
     private func report(_ batch: OfflineLibrary.Batch) {
         syncFailures = 0
-        if batch.storageLimited {
-            syncStatus = "Low storage • Liked Songs first"
-        } else if batch.active > 0 || !batch.songs.isEmpty || ready < total {
-            syncStatus = "Syncing your library"
-        } else {
-            syncStatus = total > 0 ? "Available offline" : "Save music to listen offline"
-        }
+        syncStatus = batch.status(total: total)
     }
 
     nonisolated private static func readLibrary(_ core: NativeCore, existing: OfflineLibrary?) throws -> OfflineLibrary {

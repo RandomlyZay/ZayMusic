@@ -34,10 +34,17 @@ struct DownloadMark: Equatable {
     var progress: Double = 0
     var error: String?
     var m4a = false
+    var mp4 = false
+    var retained = false
 
-    var ready: Bool { state == "ready" }
+    /// Playable offline: either the current file or an old copy kept during a
+    /// replacement. Active and failed still describe the replacement itself.
+    var ready: Bool { state == "ready" || retained }
+    var playable: Bool { ready }
     var active: Bool { state == "queued" || state == "downloading" }
     var failed: Bool { state == "failed" }
+    /// A finished download in the phone's current format, without pending work.
+    var settled: Bool { state == "ready" && !retained }
 }
 
 /// Parses the core's `downloadStates` reply, keyed by song ID.
@@ -45,7 +52,9 @@ func downloadMarks(_ value: [String: Any]) -> [String: DownloadMark] {
     value.compactMapValues { entry in
         guard let entry = entry as? [String: Any], let state = entry["state"] as? String else { return nil }
         return DownloadMark(state: state, progress: (entry["progress"] as? NSNumber)?.doubleValue ?? 0, error: entry["error"] as? String,
-                            m4a: entry["m4a"] as? Bool ?? false)
+                            m4a: entry["m4a"] as? Bool ?? false,
+                            mp4: entry["mp4"] as? Bool ?? false,
+                            retained: entry["retained"] as? Bool ?? false)
     }
 }
 
