@@ -2,12 +2,7 @@ import Foundation
 
 func canStartSongRadio(_ song: [String: Any]) -> Bool {
     guard isSongRow(song), let id = song["id"] as? String else { return false }
-    if id.hasPrefix("yt:") {
-        let video = id.dropFirst(3)
-        return video.utf8.count == 11 && video.allSatisfy {
-            $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")
-        }
-    }
+    if id.hasPrefix("yt:") { return isYouTubeVideoID(id.dropFirst(3)) }
     return !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 }
 

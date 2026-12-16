@@ -180,6 +180,32 @@ extension SearchLogicTests {
         }
     }
 
+    func testSavedAlbumSongStaysDistinctFromADifferentUpload() throws {
+        let albumID = "album123456"
+        let videoID = "video123456"
+        let saved: [String: Any] = ["id": "saved", "title": "Huis Clos", "artist": "MEMODEMO",
+                                    "duration": 199, "sourceVideoId": albumID, "suffix": "m4a"]
+        let local: [String: Any] = ["rows": [saved]]
+        var video: [String: Any] = ["id": "yt:\(videoID)", "title": "Huis Clos", "artist": "MEMODEMO",
+                                    "duration": 200, "searchRank": 0]
+        var album: [String: Any] = ["id": "yt:\(albumID)", "title": "Huis Clos", "artist": "MEMODEMO",
+                                    "duration": 200, "searchRank": 1]
+        for localFirst in [true, false] {
+            let online: [String: Any] = ["rows": [video, album]]
+            var progress = SearchProgress()
+            progress.receive(localFirst ? local : online, local: localFirst)
+            progress.receive(localFirst ? online : local, local: !localFirst)
+            let rows = try XCTUnwrap(progress.snapshot(query: "Huis Clos MEMODEMO")["rows"] as? [[String: Any]])
+            XCTAssertEqual(rows.compactMap { $0["id"] as? String }, ["yt:\(videoID)", "saved"])
+            XCTAssertEqual(rows.last?["sourceVideoId"] as? String, albumID)
+            XCTAssertEqual(rows.last?["suffix"] as? String, "m4a")
+        }
+        video["searchRank"] = 1
+        album["searchRank"] = 0
+        let swapped = musicResults([saved, video, album], query: "Huis Clos MEMODEMO").rows
+        XCTAssertEqual(swapped.compactMap { $0["id"] as? String }, ["saved", "yt:\(videoID)"])
+    }
+
     func testUnifiedResultsPreferExactSongsAndKeepDifferentVersions() {
         let rows: [[String: Any]] = [
             ["id": "library", "title": "Love (Live)", "artist": "Musiq Soulchild", "duration": 303],

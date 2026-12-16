@@ -193,6 +193,9 @@ func musicResults(_ input: [[String: Any]], query: String) -> (rows: [[String: A
     }
     let term = normalized(query)
     var saved: [[String]: [(index: Int, length: Double)]] = [:]
+    // A saved recording's embedded source proves the exact upload; rows without
+    // one still fall back to title, artist and duration.
+    var savedVideos: [String: Int] = [:]
     var artists: [String: Int] = [:]
     var hits: [Hit] = []
     for row in input {
@@ -213,13 +216,17 @@ func musicResults(_ input: [[String: Any]], query: String) -> (rows: [[String: A
             guard isSongRow(row) else { continue }
             group = .songs
             let length = (row["duration"] as? NSNumber)?.doubleValue ?? 0
-            if length > 0 && !artist.isEmpty && !title.isEmpty {
-                let key = [artist, title]
-                if isLibrarySong(row) {
-                    saved[key, default: []].append((hits.count, length))
-                } else {
-                    duplicate = saved[key]?.first { abs($0.length - length) <= 2 }?.index
+            if isLibrarySong(row) {
+                if let video = row["sourceVideoId"] as? String, isYouTubeVideoID(video) {
+                    let id = "yt:\(video)"
+                    if savedVideos[id] == nil { savedVideos[id] = hits.count }
+                } else if length > 0 && !artist.isEmpty && !title.isEmpty {
+                    saved[[artist, title], default: []].append((hits.count, length))
                 }
+            } else if let id = row["id"] as? String, let index = savedVideos[id] {
+                duplicate = index
+            } else if length > 0 && !artist.isEmpty && !title.isEmpty {
+                duplicate = saved[[artist, title]]?.first { abs($0.length - length) <= 2 }?.index
             }
         }
         if let index = duplicate {

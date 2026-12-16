@@ -26,6 +26,13 @@ func present(_ value: Any?) -> Bool {
 /// Mixed search rows carry a non-song `browseKind`; only song rows may enter the queue.
 func isSongRow(_ row: [String: Any]) -> Bool { (row["browseKind"] as? String).map { $0 == "songs" } ?? true }
 func playableRows(_ rows: [[String: Any]]) -> [[String: Any]] { rows.filter(isSongRow) }
+
+func isYouTubeVideoID(_ value: some StringProtocol) -> Bool {
+    value.utf8.count == 11 && value.allSatisfy {
+        $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")
+    }
+}
+
 /// Server-library songs. YouTube previews must be added to the library before saving or downloading.
 func isLibrarySong(_ row: [String: Any]) -> Bool {
     guard isSongRow(row), let id = row["id"] as? String, !id.isEmpty else { return false }
