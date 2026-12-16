@@ -283,22 +283,33 @@ final class Screenshots: XCTestCase {
         expectation(for: NSPredicate(format: "enabled == true OR value CONTAINS %@", "With this label"),
                     evaluatedWith: choice)
         waitForExpectations(timeout: 10)
-        if choice.isEnabled { choice.tap() }
+        if (choice.value as? String)?.contains("With this label") != true { choice.tap() }
         expectLabel(choice, checked: true, app: app)
         assertGreenCheck(choice)
         dismissPicker(app.navigationBars["Choose labels"], app: app)
 
-        // The fixture leaves this request queued. Reopening must keep the
-        // ordinary count and membership value while a second save is blocked.
+        // The fixture leaves this request queued. A second tap must undo it
+        // immediately, without waiting for an ID or showing a last-label alert.
         openLabelPicker(labels, app: app)
         let pending = labelChoice("fixture-playlist", app: app)
         XCTAssertTrue(pending.waitForExistence(timeout: 10))
-        expectation(for: NSPredicate(format: "enabled == false AND value MATCHES %@",
+        expectation(for: NSPredicate(format: "enabled == true AND value MATCHES %@",
                                       "[0-9]+ songs?, With this label"), evaluatedWith: pending)
         waitForExpectations(timeout: 10)
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "download")).firstMatch.exists)
         assertGreenCheck(pending)
         capture("LabelPickerQueued", app: app)
+        pending.tap()
+        expectLabel(pending, checked: false, app: app)
+        XCTAssertFalse(app.buttons["Remove label"].exists)
+        dismissPicker(app.navigationBars["Choose labels"], app: app)
+        openLabelPicker(labels, app: app)
+        let undone = labelChoice("fixture-playlist", app: app)
+        XCTAssertTrue(undone.waitForExistence(timeout: 10))
+        expectLabel(undone, checked: false, app: app)
+        undone.tap()
+        expectLabel(undone, checked: true, app: app)
+        assertGreenCheck(undone)
     }
 
     func testCollectionNavigationAndSearch() {

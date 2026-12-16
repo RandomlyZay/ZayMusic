@@ -78,7 +78,9 @@ belong in native settings or test command lines.
    choice stuck. Save a new song to two labels. Check that each row keeps its
    normal brightness, green checkmark and song count, including after reopening
    the sheet. Neither the sheet nor VoiceOver should announce download progress.
-   After the transfer, check that each label contains the song once.
+   Tap one label again during a save and close the sheet. Check on reopening
+   that it stays unchecked, the other label stays green, and the counts agree.
+   After the transfer, only the selected label should contain the song, once.
 9. Add a playlist from a pasted link on cellular. Confirm initial sync and audio upgrades
    keep transferring across a switch to Wi-Fi. Check that low storage preserves existing downloads.
    Check Settings has no YouTube Music row. With songs downloaded, verify Downloads

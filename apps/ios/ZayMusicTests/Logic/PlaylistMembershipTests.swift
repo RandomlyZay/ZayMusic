@@ -111,6 +111,51 @@ final class PlaylistMembershipTests: XCTestCase {
         XCTAssertEqual(state.request(.remove), .remove)
     }
 
+    func testSinglePreviewCanBeUncheckedBeforeTheServerAcknowledgesItsAdd() {
+        var state = PlaylistMembership(selectionCount: 1, songCount: 8, contains: 0)
+        XCTAssertEqual(state.request(.add, needsDownload: true), .add)
+        XCTAssertFalse(state.blocksEditing(needsDownload: true))
+        XCTAssertEqual(state.songCount, 9)
+        XCTAssertNil(state.request(.remove, needsDownload: true))
+        XCTAssertEqual(state.mark, .none)
+        XCTAssertEqual(state.songCount, 8)
+        XCTAssertEqual(state.finish(.added(count: 0, queued: 1)), .remove)
+        XCTAssertEqual(state.mark, .none, "A late add receipt must not put the check back")
+        XCTAssertNil(state.finish(.removed(count: 1)))
+        XCTAssertEqual(state.songCount, 8, "The unconfirmed addition never increased the confirmed count")
+        XCTAssertEqual(state.mark, .none)
+        XCTAssertFalse(state.awaitingDownload)
+    }
+
+    func testReopenedSinglePreviewCanBeUncheckedAndRechecked() {
+        var state = PlaylistMembership(selectionCount: 1, songCount: 8, contains: 0, awaitingDownload: true)
+        XCTAssertEqual(state.mark, .all)
+        XCTAssertEqual(state.request(.remove, needsDownload: true), .remove)
+        XCTAssertEqual(state.mark, .none)
+        XCTAssertEqual(state.songCount, 8)
+        state.cancelUnsent(.remove)
+        XCTAssertEqual(state.mark, .all)
+        XCTAssertEqual(state.songCount, 9)
+        XCTAssertTrue(state.awaitingDownload)
+        XCTAssertEqual(state.request(.remove, needsDownload: true), .remove)
+        XCTAssertNil(state.finish(.removed(count: 0)))
+        XCTAssertEqual(state.mark, .none)
+        XCTAssertEqual(state.songCount, 8)
+        XCTAssertFalse(state.awaitingDownload)
+    }
+
+    func testCancelingARecheckKeepsTheAlreadySentUncheck() {
+        var state = PlaylistMembership(selectionCount: 1, songCount: 3, contains: 0, awaitingDownload: true)
+        XCTAssertEqual(state.request(.remove, needsDownload: true), .remove)
+        XCTAssertNil(state.request(.add, needsDownload: true))
+        XCTAssertEqual(state.mark, .all)
+        state.cancelUnsent(.add)
+        XCTAssertEqual(state.mark, .none)
+        XCTAssertEqual(state.saving, .remove)
+        XCTAssertNil(state.finish(.removed(count: 1)))
+        XCTAssertEqual(state.songCount, 3)
+    }
+
     func testFailedDownloadReturnsToActualPartialMembershipAndAllowsRetry() {
         var state = PlaylistMembership(selectionCount: 3, songCount: 8, contains: 1, awaitingDownload: true)
         state.refresh(selectionCount: 3, songCount: 9, contains: 2, download: .failed)

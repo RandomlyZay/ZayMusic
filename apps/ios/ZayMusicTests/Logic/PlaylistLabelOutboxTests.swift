@@ -66,6 +66,43 @@ final class PlaylistLabelOutboxTests: XCTestCase {
         XCTAssertEqual(LabelOutbox.backoffDelay(attempts: 0), 0)
     }
 
+    func testPendingUncheckSurvivesRelaunchAndDoesNotDelayAnotherLabel() throws {
+        let now = Date(timeIntervalSinceReferenceDate: 10)
+        var outbox = LabelOutbox()
+        let undo = outbox.enqueue(kind: .remove, playlistID: "first", songIDs: ["yt:a"],
+                                  songsJSON: "{}", selectionKey: ["yt:a"])
+        outbox.recordFailure(id: undo.id, now: now)
+        let other = outbox.enqueue(kind: .add, playlistID: "second", songIDs: ["yt:a"], selectionKey: ["yt:a"])
+        var restored = try XCTUnwrap(outbox.encoded().flatMap(LabelOutbox.init(encoded:)))
+        XCTAssertEqual(restored.next(at: now), other)
+        restored.dequeue(id: other.id)
+        XCTAssertEqual(restored.next(at: now)?.nextAttemptAt, 11)
+        restored.resolveRemoval(id: undo.id, libraryID: "yt:wrong")
+        XCTAssertEqual(restored.head?.previewToResolve, "yt:a")
+        restored.resolveRemoval(id: undo.id, libraryID: "saved")
+        let ready = try XCTUnwrap(restored.next(at: now))
+        XCTAssertEqual(ready.songIDs, ["saved"])
+        XCTAssertEqual(ready.playlistID, "first")
+        XCTAssertTrue(ready.isPreviewUndo)
+        XCTAssertNil(ready.previewToResolve)
+        XCTAssertNil(ready.nextAttemptAt)
+        XCTAssertFalse(restored.cancelPreviewRemoval(playlistID: "first", selectionKey: ["yt:a"]))
+        restored.recordFailure(id: ready.id, now: now)
+        enqueue(&restored, .add, "third")
+        XCTAssertEqual(restored.next(at: now)?.id, ready.id, "Ordinary writes still retry in order")
+    }
+
+    func testRecheckCancelsOnlyItsOwnUnresolvedRemovalAndIgnoresALateLookup() {
+        var outbox = LabelOutbox()
+        let old = outbox.enqueue(kind: .remove, playlistID: "first", songIDs: ["yt:a"], selectionKey: ["yt:a"])
+        let other = outbox.enqueue(kind: .remove, playlistID: "second", songIDs: ["yt:a"], selectionKey: ["yt:a"])
+        XCTAssertFalse(outbox.cancelPreviewRemoval(playlistID: "first", selectionKey: ["yt:b"]))
+        XCTAssertTrue(outbox.cancelPreviewRemoval(playlistID: "first", selectionKey: ["yt:a"]))
+        let last = outbox.enqueue(kind: .remove, playlistID: "first", songIDs: ["yt:a"], selectionKey: ["yt:a"])
+        outbox.resolveRemoval(id: old.id, libraryID: "saved")
+        XCTAssertEqual(outbox.operations, [other, last])
+    }
+
     func testStoreRoundTripsAcrossRestart() {
         var store = LabelEditStore()
         store.outbox.enqueue(kind: .create, playlistID: "new:1", playlistName: "Pop", songsJSON: "[{\"id\":\"s1\"}]", selectionKey: ["s1"])
@@ -119,6 +156,18 @@ final class PlaylistLabelOutboxTests: XCTestCase {
 }
 
 final class LabelMembershipReadTests: XCTestCase {
+    func testUncheckWaitsForTheTargetLabelAndNeverUsesAnUnrelatedSong() throws {
+        let read = try XCTUnwrap(LabelMembershipRead([
+            "playlists": [["id": "first", "matchedIds": ["other"]], ["id": "second", "matchedIds": ["local"]]],
+            "savedAlbumIds": [String](), "resolvedPreviews": ["yt:a": "local"], "failedPreviews": ["yt:b"]
+        ], previous: [:]))
+        XCTAssertEqual(read.removal(of: "yt:a", from: "first"), .waiting)
+        XCTAssertEqual(read.removal(of: "yt:a", from: "second"), .remove("local"))
+        XCTAssertEqual(read.removal(of: "yt:a", from: "gone"), .unnecessary)
+        XCTAssertEqual(read.removal(of: "yt:b", from: "first"), .unnecessary)
+        XCTAssertEqual(read.removal(of: "yt:c", from: "second"), .waiting)
+    }
+
     func testOnlyPreviewIdentityIsSentAndAJobAloneIsNotArrival() throws {
         let query = LabelMembershipRead.request([
             ["id": "lib", "title": "Library", "album": "album"],

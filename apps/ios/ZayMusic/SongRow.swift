@@ -197,7 +197,10 @@ struct LabelSongButton: View {
         let match = music.savedSongs.match(song)
         let saved = match != nil
         Button {
-            presenter.present(.playlist(PlaylistSelection(song: match ?? music.listenLater.canonical(song))), from: host)
+            // File the canonical copy, but keep the artwork and source the listener tapped.
+            let selection = PlaylistSelection(song: match ?? music.listenLater.canonical(song),
+                                              displayedSong: searchDetails == nil ? nil : song)
+            presenter.present(.playlist(selection), from: host)
         } label: {
             Image(systemName: saved ? "checkmark.circle.fill" : "plus.circle")
                 .font(player ? .title2 : .title3)

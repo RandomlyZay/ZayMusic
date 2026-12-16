@@ -74,8 +74,9 @@ clients use the same palette.
 - Home, Search and Library have independent navigation stacks. Home has recent music,
   quick shuffles and a short set of recommendations. Settings lives on Home.
 - Search reads library matches and any saved results immediately, then uses
-  YouTube Music’s live order for songs, albums and artists. A matching saved recording takes the
-  online result’s position. The top result gets larger artwork and a prominent
+  YouTube Music’s live order for songs, albums and artists. A saved recording
+  takes the matching upload’s position. If the original upload ID is known,
+  a separate video keeps its own place. The top result gets larger artwork and a prominent
   title. Search distinguishes YouTube videos from YouTube Music songs even
   when the title and artist match. Track rows show the album and duration
   when available. Tapping either version plays its audio, keeps the explicit queue and
@@ -98,13 +99,14 @@ clients use the same palette.
   current song keeps its position when selected. YouTube Music supplies the
   order and refills, even with Autoplay off. If the station is unavailable,
   the song keeps playing and the queue shows the error.
-- The + button opens labels. Each tap saves immediately, including offline.
-  The checkmark and count update while the transfer runs in the background.
+- The + button opens labels. Each tap updates the green checkmark and count
+  immediately, including offline. Tap again to undo a new song’s label even
+  while the song is saving. Closing the sheet keeps the latest choice.
   Bulk edits only add labels. A heart is independent and requires a home for the song.
 - Labels and Liked Songs shuffle. Saved albums stay in track order and count as
   a home. The album + applies labels to all tracks. A label mix matches all
   the selected labels by default and can switch to any.
-- Confirm removal of the last label when no saved album remains. Undo can
+- Confirm removal of a previously saved song’s last label when no saved album remains. Undo can
   restore a song. The server retains it for seven days from removal.
 - Account imports have ended. Pasted playlist links still work in Search.
 - Library audio syncs automatically on Wi-Fi and cellular, including the first

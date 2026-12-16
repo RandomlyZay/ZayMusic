@@ -1,8 +1,7 @@
 import Foundation
 
-/// One durable label edit. Operations run strictly in enqueue order, so a
-/// removal queued after an addition can never undo a song's last home before
-/// its new home has been accepted by the server.
+/// One durable label edit. Writes run in order. Other edits can continue
+/// while an uncheck is waiting for a new recording to reach its label.
 struct LabelOutboxOperation: Codable, Equatable, Identifiable {
     enum Kind: String, Codable { case create, add, remove, insert, like }
 
@@ -14,7 +13,8 @@ struct LabelOutboxOperation: Codable, Equatable, Identifiable {
     var playlistName: String?
     /// Remove targets, inserted song IDs (undo), or the liked song's ID.
     var songIDs: [String]
-    /// Add: `encodeJSON(songs)`. Like: `encodeJSON(song)`.
+    /// Add stores the songs, Like stores the song, and an undo of a pending
+    /// preview stores its small label-membership request until it resolves.
     var songsJSON: String?
     /// Insert only: `encodeJSON(positions)`, each with `songId` and `index`.
     var positionsJSON: String?
@@ -30,6 +30,15 @@ struct LabelOutboxOperation: Codable, Equatable, Identifiable {
         case .remove: return .remove
         default: return nil
         }
+    }
+
+    /// A second tap on a single preview. Keep the selection key even after
+    /// replacing the target with the library ID required by labelRemove.
+    var isPreviewUndo: Bool { kind == .remove && songsJSON != nil }
+
+    var previewToResolve: String? {
+        guard kind == .remove, songIDs.count == 1, let id = songIDs.first, id.hasPrefix("yt:") else { return nil }
+        return id
     }
 }
 
@@ -50,6 +59,18 @@ struct LabelOutbox: Codable, Equatable {
 
     var head: LabelOutboxOperation? { operations.first }
     var isEmpty: Bool { operations.isEmpty }
+
+    /// A pending download must not stall other labels. A removal becomes an
+    /// ordinary ordered write as soon as its exact library target is known.
+    func next(at now: Date) -> LabelOutboxOperation? {
+        var earliest: LabelOutboxOperation?
+        for op in operations {
+            guard let due = op.nextAttemptAt, due > now.timeIntervalSinceReferenceDate else { return op }
+            if due < (earliest?.nextAttemptAt ?? .infinity) { earliest = op }
+            if op.previewToResolve == nil { break }
+        }
+        return earliest
+    }
 
     /// Exponential backoff capped at a minute: 1, 2, 4, … seconds.
     static func backoffDelay(attempts: Int) -> TimeInterval {
@@ -82,6 +103,24 @@ struct LabelOutbox: Codable, Equatable {
 
     mutating func dequeue(id: String) {
         operations.removeAll { $0.id == id }
+    }
+
+    /// While the lookup is in flight another tap can keep the original add.
+    /// Only change the operation whose lookup just finished.
+    mutating func resolveRemoval(id: String, libraryID: String) {
+        guard !libraryID.isEmpty, !libraryID.hasPrefix("yt:"),
+              let index = operations.firstIndex(where: { $0.id == id && $0.previewToResolve != nil }) else { return }
+        operations[index].songIDs = [libraryID]
+        operations[index].attempts = 0
+        operations[index].nextAttemptAt = nil
+    }
+
+    mutating func cancelPreviewRemoval(playlistID: String, selectionKey: [String]) -> Bool {
+        guard let op = operations.last(where: {
+            $0.playlistID == playlistID && $0.selectionKey == selectionKey && $0.previewToResolve != nil
+        }) else { return false }
+        dequeue(id: op.id)
+        return true
     }
 
     /// Remove every pending edit for one label (an unstarted new label being

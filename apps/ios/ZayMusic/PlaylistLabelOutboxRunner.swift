@@ -39,6 +39,9 @@ import Network
     private weak var music: Music?
     private weak var loadedCore: NativeCore?
     private var draining = false
+    // Only a tap made in this process and never dispatched is safe to drop.
+    // After a restart an apparently new operation may have lost its reply.
+    private var unsentAdds = Set<String>()
     private var wake: Task<Void, Never>?
     private var monitor: NWPathMonitor?
     private var undoBundle: [String: [[String: Any]]] = [:]
@@ -46,8 +49,18 @@ import Network
 
     var operations: [LabelOutboxOperation] { store.outbox.operations }
 
+    /// A reopened picker may now be looking at the library ID even though
+    /// the original tap was made on the preview.
+    func matches(_ op: LabelOutboxOperation, selectionKey: [String]) -> Bool {
+        if op.selectionKey == selectionKey { return true }
+        guard op.isPreviewUndo, selectionKey.count == 1 else { return false }
+        if op.songIDs == selectionKey { return true }
+        guard let preview = op.previewToResolve else { return false }
+        return resolutions(for: [preview])[preview] == selectionKey.first
+    }
+
     func pendingEdits(selectionKey: [String]) -> [LabelOutboxOperation] {
-        store.outbox.pendingEdits(selectionKey: selectionKey)
+        operations.filter { $0.edit != nil && matches($0, selectionKey: selectionKey) }
     }
 
     func pendingCreates(selectionKey: [String]) -> [LabelOutboxOperation] {
@@ -74,6 +87,7 @@ import Network
         guard let core = music.core else { return }
         if loadedCore !== core {
             loadedCore = core
+            unsentAdds.removeAll()
             store = (try? core.setting(key: Self.storeKey, value: nil)).flatMap { LabelEditStore(encoded: $0) } ?? LabelEditStore()
             revision += 1
         }
@@ -112,9 +126,13 @@ import Network
         if let name = createName {
             store.outbox.enqueue(kind: .create, playlistID: playlistID, playlistName: name, selectionKey: selectionKey)
         }
-        store.outbox.enqueue(kind: .add, playlistID: playlistID,
-                             songIDs: songs.compactMap { $0["id"] as? String },
-                             songsJSON: encodeJSON(LabelOutbox.members(songs)), selectionKey: selectionKey)
+        let sequence = store.outbox.nextSequence
+        let add = store.outbox.enqueue(kind: .add, playlistID: playlistID,
+                                       songIDs: songs.compactMap { $0["id"] as? String },
+                                       songsJSON: encodeJSON(LabelOutbox.members(songs)), selectionKey: selectionKey)
+        if add.sequence == sequence, !like, songs.count == 1, add.songIDs.first?.hasPrefix("yt:") == true {
+            unsentAdds.insert(add.id)
+        }
         if like, let song = songs.first, let id = song["id"] as? String {
             store.outbox.enqueue(kind: .like, playlistID: "", songIDs: [id],
                                  songsJSON: encodeJSON(song), selectionKey: selectionKey)
@@ -122,11 +140,31 @@ import Network
         persist()
     }
 
-    @discardableResult
-    func enqueueRemove(playlistID: String, songIDs: [String], selectionKey: [String]) -> LabelOutboxOperation {
-        let op = store.outbox.enqueue(kind: .remove, playlistID: playlistID, songIDs: songIDs, selectionKey: selectionKey)
+    func cancelUnsentAdd(playlistID: String, selectionKey: [String]) -> Bool {
+        guard let op = pendingEdits(selectionKey: selectionKey).last(where: { $0.playlistID == playlistID }),
+              unsentAdds.remove(op.id) != nil else { return false }
+        store.outbox.dequeue(id: op.id)
         persist()
-        return op
+        drain()
+        return true
+    }
+
+    func cancelPreviewRemoval(playlistID: String, selectionKey: [String]) -> Bool {
+        guard let undo = operations.last(where: {
+            $0.playlistID == playlistID && $0.previewToResolve != nil && matches($0, selectionKey: selectionKey)
+        }), store.outbox.cancelPreviewRemoval(playlistID: playlistID, selectionKey: undo.selectionKey) else { return false }
+        persist()
+        drain()
+        return true
+    }
+
+    func enqueueRemove(playlistID: String, songs: [[String: Any]], selectionKey: [String]) {
+        let ids = songs.compactMap { $0["id"] as? String }
+        let preview = ids.count == 1 && ids[0].hasPrefix("yt:")
+        store.outbox.enqueue(kind: .remove, playlistID: playlistID, songIDs: ids,
+                             songsJSON: preview ? encodeJSON(LabelMembershipRead.request(songs)) : nil,
+                             selectionKey: selectionKey)
+        persist()
     }
 
     @discardableResult
@@ -160,6 +198,7 @@ import Network
     func cancelUnstartedCreate(tempID: String) -> Bool {
         guard let create = store.outbox.operations.first(where: { $0.kind == .create && $0.playlistID == tempID }),
               create.id != inFlightID else { return false }
+        unsentAdds.subtract(operations.filter { $0.playlistID == tempID }.map(\.id))
         store.outbox.cancelPlaylist(tempID)
         persist()
         drain()
@@ -199,7 +238,7 @@ import Network
         guard let music, let core = music.core, loadedCore === core else { return }
         wake?.cancel()
         wake = nil
-        guard !draining, let head = store.outbox.head else { return }
+        guard !draining, let head = store.outbox.next(at: Date()) else { return }
         if let due = head.nextAttemptAt {
             let delay = due - Date().timeIntervalSinceReferenceDate
             if delay > 0 {
@@ -213,11 +252,17 @@ import Network
         draining = true
         Task { [weak self] in
             guard let self else { return }
-            while let op = self.store.outbox.head {
+            while let op = self.store.outbox.next(at: Date()) {
                 guard let music = self.music, music.core === core else { break }
                 if let due = op.nextAttemptAt, due > Date().timeIntervalSinceReferenceDate { break }
                 self.inFlightID = op.id
+                self.unsentAdds.remove(op.id)
                 do {
+                    if let previewID = op.previewToResolve {
+                        try await self.resolveRemoval(op, previewID: previewID, core: core)
+                        self.inFlightID = nil
+                        continue
+                    }
                     let event = try await Self.execute(op, core: core)
                     self.inFlightID = nil
                     guard music.core === core else { break }
@@ -234,6 +279,31 @@ import Network
             self.draining = false
             if self.store.outbox.head != nil { self.drain() }
         }
+    }
+
+    /// Never send a yt: ID to labelRemove. Resolve in the durable runner so
+    /// dismissing the picker or restarting the app can't lose the second tap.
+    private func resolveRemoval(_ op: LabelOutboxOperation, previewID: String, core: NativeCore) async throws {
+        let known = resolutions(for: [previewID])
+        let request = known[previewID].map { encodeJSON(["songIds": [$0]]) }
+            ?? op.songsJSON ?? encodeJSON(["songIds": [previewID], "previews": [previewID: [:]]])
+        let text = try await Task.detached {
+            try core.api(service: "fetch", endpoint: "library/label-membership", method: "POST", parameters: request)
+        }.value
+        guard music?.core === core, store.outbox.operation(id: op.id) != nil else { return }
+        guard let read = LabelMembershipRead(decodeJSON(text), previous: known) else { throw CocoaError(.fileReadCorruptFile) }
+        switch read.removal(of: previewID, from: op.playlistID) {
+        case .waiting:
+            store.outbox.recordFailure(id: op.id, now: Date())
+        case .unnecessary:
+            store.outbox.dequeue(id: op.id)
+            store.forgetPendingPreviews(selectionKey: op.selectionKey, playlistID: op.playlistID)
+            _ = onEvent?(.removed(op, positions: [], removedIDs: []))
+        case .remove(let libraryID):
+            store.mergeResolvedPreviews([previewID: libraryID])
+            store.outbox.resolveRemoval(id: op.id, libraryID: libraryID)
+        }
+        persist()
     }
 
     private enum Outcome {
@@ -294,7 +364,7 @@ import Network
         case .added(let count, let queued): handled = onEvent?(.added(op, count: count, queued: queued)) ?? false
         case .removed(let positions, let removedIDs):
             handled = onEvent?(.removed(op, positions: positions, removedIDs: removedIDs)) ?? false
-            if !handled, !positions.isEmpty { accumulateUndo(playlistID: op.playlistID, positions: positions) }
+            if !handled, !op.isPreviewUndo, !positions.isEmpty { accumulateUndo(playlistID: op.playlistID, positions: positions) }
         case .inserted: handled = onEvent?(.inserted(op, restored: op.songIDs.count)) ?? false
         case .liked: handled = onEvent?(.liked(op)) ?? false
         }

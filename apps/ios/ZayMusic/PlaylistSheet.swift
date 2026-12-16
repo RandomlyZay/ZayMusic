@@ -8,10 +8,12 @@ struct PlaylistSelection: Identifiable {
     let kind: String?
 
     private(set) var likeAfterFiling = false
+    private(set) var displayedSong: [String: Any]?
 
-    init(song: [String: Any], likeAfterFiling: Bool = false) {
+    init(song: [String: Any], likeAfterFiling: Bool = false, displayedSong: [String: Any]? = nil) {
         self.init(songs: [song])
         self.likeAfterFiling = likeAfterFiling
+        self.displayedSong = displayedSong
     }
     init(songs: [[String: Any]]) { self.init(songs: songs, title: nil) }
     init(songs: [[String: Any]], title: String?) {
@@ -169,7 +171,7 @@ private struct PlaylistSelectionHeader: View {
     let count: Int?
 
     private var singleSong: [String: Any]? {
-        selection.songs.count == 1 ? selection.songs.first : nil
+        selection.displayedSong ?? (selection.songs.count == 1 ? selection.songs.first : nil)
     }
     private var title: String {
         if let collection = selection.collection { return rowTitle(collection) }
@@ -191,7 +193,7 @@ private struct PlaylistSelectionHeader: View {
                 Text(title)
                     .font(.body.weight(.semibold))
                     .accessibilityIdentifier("playlist-selected-song")
-                if let singleSong, selection.collection == nil, !isLibrarySong(singleSong) {
+                if let singleSong, selection.collection == nil, selection.displayedSong != nil || !isLibrarySong(singleSong) {
                     SearchTrackSubtitle(details: SearchTrackDetails(song: singleSong))
                 } else if let subtitle, !subtitle.isEmpty {
                     Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
@@ -276,8 +278,8 @@ private struct PlaylistChoiceRow: View {
     }
 
     @ViewBuilder private var control: some View {
-        // A queued save or add-only selection still has a full-color check.
-        // Keep it out of a disabled Button, which dims the entire row.
+        // Add-only selections keep a full-color check. A disabled Button
+        // would dim the entire row, even though the label is selected.
         if disabled && mark == .all {
             content
         } else {
@@ -343,6 +345,7 @@ private struct PlaylistChoice: Identifiable {
     private var sourceSongs: [[String: Any]] = []
     private var selectionKey: [String] = []
     private var songs: [[String: Any]] = []
+    private var newPreviewLabels = Set<String>()
     private var songsHavePreviews = false
     private var sourceWasOffline = false
     private weak var loadedCore: NativeCore?
@@ -466,7 +469,11 @@ private struct PlaylistChoice: Identifiable {
         guard let current = choices.first(where: { $0.id == choice.id }),
               canToggle(current, selection: selection) else { return }
         let edit: PlaylistMembership.Edit = current.membership.mark == .all ? .remove : .add
-        if edit == .remove, needsLastLabelConfirmation(choiceID: choice.id) {
+        // A download can finish between two taps in the same sheet. Undo
+        // that new choice just as directly as when the download is pending.
+        if edit == .remove, !newPreviewLabels.contains(choice.id),
+           !current.membership.pendingPreview(needsDownload: songsHavePreviews),
+           needsLastLabelConfirmation(choiceID: choice.id) {
             confirmationChoiceID = choice.id
             return
         }
@@ -483,6 +490,8 @@ private struct PlaylistChoice: Identifiable {
 
     private func applyToggle(id: String, edit: PlaylistMembership.Edit) {
         guard canInteract, let index = choices.firstIndex(where: { $0.id == id }) else { return }
+        if edit == .remove { newPreviewLabels.remove(id) }
+        else if songsHavePreviews && songs.count == 1 { newPreviewLabels.insert(id) }
         // Unchecking a new label whose create has not started cancels both.
         if edit == .remove, runner.cancelUnstartedCreate(tempID: id) {
             choices.remove(at: index)
@@ -492,6 +501,16 @@ private struct PlaylistChoice: Identifiable {
         }
         guard !choices[index].membership.blocksEditing(needsDownload: songsHavePreviews) else { return }
         var copy = choices[index]
+        let pending = copy.membership.pendingPreview(needsDownload: songsHavePreviews)
+        let canceled = edit == .remove
+            ? pending && runner.cancelUnsentAdd(playlistID: id, selectionKey: selectionKey)
+            : runner.cancelPreviewRemoval(playlistID: id, selectionKey: selectionKey)
+        if canceled, copy.membership.saving != nil {
+            copy.membership.cancelUnsent(edit == .add ? .remove : .add)
+            choices[index] = copy
+            revision += 1
+            return
+        }
         let started = copy.membership.request(edit, needsDownload: songsHavePreviews)
         guard started != nil || copy.membership.saving != nil else { return }
         choices[index] = copy
@@ -501,7 +520,7 @@ private struct PlaylistChoice: Identifiable {
             runner.enqueueAdd(playlistID: id, songs: songs, selectionKey: selectionKey,
                               like: activeSelection?.likeAfterFiling == true)
         case .remove:
-            runner.enqueueRemove(playlistID: id, songIDs: songs.compactMap { $0["id"] as? String }, selectionKey: selectionKey)
+            runner.enqueueRemove(playlistID: id, songs: pending ? sourceSongs : songs, selectionKey: selectionKey)
         }
         runner.drain()
     }
@@ -516,6 +535,7 @@ private struct PlaylistChoice: Identifiable {
         let tempID = "new:\(UUID().uuidString)"
         guard var choice = PlaylistChoice(row: ["id": tempID, "name": name, "songCount": 0], selectionCount: songs.count) else { return }
         _ = choice.membership.request(.add, needsDownload: songsHavePreviews)
+        if songsHavePreviews && songs.count == 1 { newPreviewLabels.insert(tempID) }
         revision += 1
         choices.insert(choice, at: 0)
         createdID = tempID
@@ -553,7 +573,7 @@ private struct PlaylistChoice: Identifiable {
     private func handle(_ event: PlaylistLabelOutboxRunner.Event) -> Bool {
         switch event {
         case .added(let op, _, _), .removed(let op, _, _), .inserted(let op, _), .liked(let op):
-            guard op.selectionKey == selectionKey else { return false }
+            guard runner.matches(op, selectionKey: selectionKey) else { return false }
         case .created(let tempID, _, _):
             guard choices.contains(where: { $0.id == tempID }) else { return false }
         }
@@ -561,6 +581,7 @@ private struct PlaylistChoice: Identifiable {
         switch event {
         case .created(let tempID, let realID, let name):
             guard let index = choices.firstIndex(where: { $0.id == tempID }) else { return true }
+            if newPreviewLabels.remove(tempID) != nil { newPreviewLabels.insert(realID) }
             let old = choices[index]
             var row = old.artwork
             row["id"] = realID
@@ -582,7 +603,7 @@ private struct PlaylistChoice: Identifiable {
                 _ = copy.membership.finish(.removed(count: positions.count))
                 choices[index] = copy
             }
-            if !positions.isEmpty { accumulateUndo(playlistID: op.playlistID, positions: positions) }
+            if !op.isPreviewUndo, !positions.isEmpty { accumulateUndo(playlistID: op.playlistID, positions: positions) }
         case .inserted(let op, let restored):
             guard let index = choices.firstIndex(where: { $0.id == op.playlistID }),
                   choices[index].membership.saving == .add else { return true }

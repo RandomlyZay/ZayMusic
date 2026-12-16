@@ -26,11 +26,11 @@ struct PlaylistMembership: Equatable {
     }
 
     var mark: Mark {
-        if awaitingDownload { return .all }
         switch nextEdit ?? saving {
         case .add: return .all
         case .remove: return .none
         case nil:
+            if awaitingDownload { return .all }
             if confirmedContains == 0 { return .none }
             return confirmedContains == selectionCount ? .all : .some
         }
@@ -46,8 +46,19 @@ struct PlaylistMembership: Equatable {
 
     var requestedEdit: Edit { mark == .all ? .remove : .add }
 
-    func blocksEditing(needsDownload: Bool) -> Bool {
+    func pendingPreview(needsDownload: Bool) -> Bool {
         awaitingDownload || (needsDownload && saving == .add)
+    }
+
+    func blocksEditing(needsDownload: Bool) -> Bool {
+        selectionCount != 1 && pendingPreview(needsDownload: needsDownload)
+    }
+
+    /// A tap can retract an unsent write without disturbing an earlier
+    /// request that already reached the server.
+    mutating func cancelUnsent(_ edit: Edit) {
+        if nextEdit == edit { nextEdit = nil }
+        else if saving == edit { saving = nil }
     }
 
     mutating func request(_ edit: Edit, needsDownload: Bool = false) -> Edit? {
@@ -69,14 +80,15 @@ struct PlaylistMembership: Equatable {
             awaitingDownload = queued > 0
         case .removed(let count):
             confirmedContains = 0
-            confirmedCount = max(0, confirmedCount - count)
+            if !awaitingDownload { confirmedCount = max(0, confirmedCount - count) }
+            awaitingDownload = false
         case .failed:
             break
         }
         saving = nil
         let edit = nextEdit
         nextEdit = nil
-        guard !awaitingDownload, let edit else { return nil }
+        guard let edit else { return nil }
         return start(edit)
     }
 
@@ -88,6 +100,11 @@ struct PlaylistMembership: Equatable {
     }
 
     private mutating func start(_ edit: Edit) -> Edit? {
+        if awaitingDownload {
+            guard selectionCount == 1, edit == .remove else { return nil }
+            saving = .remove
+            return .remove
+        }
         switch edit {
         case .add where confirmedContains == selectionCount, .remove where confirmedContains == 0:
             return nil
@@ -105,6 +122,21 @@ struct LabelMembershipRead {
     let savedAlbumIDs: Set<String>
     let resolved: [String: String]
     private let failed: Set<String>
+
+    enum PreviewRemoval: Equatable { case waiting, unnecessary, remove(String) }
+
+    /// A finished download can still be waiting to join the requested label.
+    /// Never detach a preview ID, another recording, or a different label.
+    func removal(of previewID: String, from playlistID: String) -> PreviewRemoval {
+        guard let row = playlists.first(where: { $0["id"] as? String == playlistID }) else { return .unnecessary }
+        switch downloadResult(for: [previewID], in: row) {
+        case .waiting: return .waiting
+        case .failed: return .unnecessary
+        case .arrived:
+            guard let id = resolved[previewID], !id.isEmpty, !id.hasPrefix("yt:") else { return .waiting }
+            return .remove(id)
+        }
+    }
 
     static func request(_ songs: [[String: Any]]) -> [String: Any] {
         var previews: [String: [String: String]] = [:]

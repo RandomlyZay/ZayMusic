@@ -72,6 +72,7 @@ struct NativeSwiftCheck {
         let server = ProcessInfo.processInfo.environment["NATIVE_FIXTURE_URL"]!
         try checkSongRadio(NativeCore(server: server, directory: root.appendingPathComponent("song-radio").path))
         try checkArtistRadio(NativeCore(server: server, directory: root.appendingPathComponent("radio").path))
+        try checkPreviewUndo(NativeCore(server: server, directory: root.appendingPathComponent("label-undo").path))
         let playlists = try NativeCore(server: server, directory: root.appendingPathComponent("playlists").path)
         try checkSearch(playlists)
         func edit(_ command: [String: Any]) throws -> [String: Any] { decodeJSON(try playlists.playlistCommand(command: encodeJSON(command))) }
@@ -180,6 +181,29 @@ struct NativeSwiftCheck {
         let extended = try core.ensureRadio()
         let end = decodeJSON(try core.queueCommand(command: encodeJSON(["op": "next"])))
         precondition(!extended && end["continue"] as? Bool == false && end["autoplay"] as? Bool == true)
+    }
+
+    static func checkPreviewUndo(_ core: NativeCore) throws {
+        let preview = "yt:fixtureHCs2", label = "fixture-playlist", saved = "fixture-4"
+        var outbox = LabelOutbox()
+        let undo = outbox.enqueue(kind: .remove, playlistID: label, songIDs: [preview], selectionKey: [preview])
+        func membership() throws -> LabelMembershipRead {
+            let request = encodeJSON(["songIds": [saved, "fixture-3"]])
+            let text = try core.api(service: "fetch", endpoint: "library/label-membership", method: "POST", parameters: request)
+            return LabelMembershipRead(decodeJSON(text), previous: [preview: saved])!
+        }
+        let before = try membership()
+        precondition(before.removal(of: preview, from: label) == .waiting)
+        // The background save has now put the indexed song in this exact label.
+        _ = try core.playlistCommand(command: encodeJSON(["op": "labelAdd", "id": label, "songs": [["id": saved]]]))
+        let arrived = try membership()
+        guard case .remove(let id) = arrived.removal(of: preview, from: label) else { preconditionFailure("Missing label target") }
+        outbox.resolveRemoval(id: undo.id, libraryID: id)
+        let write = outbox.head!
+        _ = try core.playlistCommand(command: encodeJSON(["op": "labelRemove", "id": write.playlistID, "songIds": write.songIDs]))
+        let after = try membership()
+        let row = after.playlists.first { $0["id"] as? String == label }
+        precondition(row?["matchedIds"] as? [String] == ["fixture-3"], "Uncheck removes only the selected recording")
     }
 
     static func checkSearch(_ core: NativeCore) throws {
