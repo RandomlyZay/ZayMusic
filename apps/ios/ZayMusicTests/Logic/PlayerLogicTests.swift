@@ -24,24 +24,6 @@ final class PlayerLogicTests: XCTestCase {
                        PlayerHeaderText(caption: "PLAYING FROM ALBUM", title: "Morning"))
     }
 
-    func testPlayerVolumeRaisesQuietTracksFourDecibels() {
-        XCTAssertEqual(playerVolume(gain: pow(10, -6.0 / 20), volume: 1), Float(pow(10, -2.0 / 20)), accuracy: 0.0001)
-        XCTAssertEqual(playerVolume(gain: pow(10, -18.0 / 20), volume: 1), Float(pow(10, -14.0 / 20)), accuracy: 0.0001)
-    }
-
-    func testPlayerVolumeNeverPassesUnityOrTheListenerVolume() {
-        XCTAssertEqual(playerVolume(gain: 1, volume: 1), 1, "A track at its original level is never amplified")
-        XCTAssertEqual(playerVolume(gain: pow(10, -1.0 / 20), volume: 1), 1, accuracy: 0.0001)
-        // A loud track at half volume stays at half: the song is already at unity, so the
-        // listener's setting survives the cap instead of being multiplied away.
-        XCTAssertEqual(playerVolume(gain: 0.5, volume: 0.5), 0.5, accuracy: 0.0001)
-        // A quiet track at half volume still gains the 4 dB within the listener's level.
-        XCTAssertEqual(playerVolume(gain: 0.25, volume: 0.5), Float(0.25 * pow(10, 4.0 / 20)), accuracy: 0.0001)
-        XCTAssertEqual(playerVolume(gain: 0.5, volume: 0), 0)
-        XCTAssertEqual(playerVolume(gain: -1, volume: 1), 0)
-        XCTAssertEqual(playerVolume(gain: .nan, volume: .nan), 1)
-    }
-
     func testArtworkTintDarkensBrightColorsForPlayerText() {
         let green = PlayerRGB(red: 0.118, green: 0.843, blue: 0.376)
         let yellow = PlayerRGB(red: 1, green: 0.9, blue: 0)

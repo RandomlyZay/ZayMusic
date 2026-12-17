@@ -53,19 +53,6 @@ func playerHeaderText(context: [String: Any], viaRadio: Bool) -> PlayerHeaderTex
     return PlayerHeaderText(caption: caption, title: name, collectionKind: id.isEmpty ? nil : kind)
 }
 
-/// The iPhone plays 4 dB hotter than the shared ReplayGain target. Unity stays the ceiling,
-/// so a track already at its original level is never amplified.
-let playerGainBoost = pow(10.0, 4.0 / 20.0)
-
-/// `gain` is the core's combined value (song ReplayGain attenuated by the listener's volume)
-/// and `volume` is that volume on its own. Capping at `volume` instead of at 1 keeps the
-/// listener's setting intact when the 4 dB boost would otherwise pass unity.
-func playerVolume(gain: Double, volume: Double) -> Float {
-    let ceiling = volume.isFinite ? min(max(volume, 0), 1) : 1
-    let bounded = gain.isFinite ? min(max(gain, 0), 1) : 1
-    return Float(min(ceiling, bounded * playerGainBoost))
-}
-
 /// Channels are normalized, nonlinear sRGB values.
 struct PlayerRGB: Equatable {
     let red: Double

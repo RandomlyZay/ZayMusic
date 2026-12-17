@@ -32,6 +32,8 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     private(set) var playbackTask: Task<Void, Never>?
     private var storageRead: Task<Void, Never>?
     var downloadObserver: NSObjectProtocol?
+    /// Keep the player's default unity gain. Only the iPhone controls volume,
+    /// even when the queue carries ReplayGain tags or a legacy slider value.
     var player = AVQueuePlayer()
     var core: NativeCore?
     var audioObservers: [NSObjectProtocol] = []
@@ -73,7 +75,6 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             Task { @MainActor in self?.downloadsChanged() }
         }
         observePlaybackClock()
-        if let core { Task { await resetSavedVolume(for: core) } }
         // The session is activated when playback starts, so opening the app never stops other audio.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         configureRemoteCommands()
@@ -145,24 +146,6 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             preparePlaybackEnd()
         }
         nowPlaying()
-    }
-    func resetSavedVolume(for core: NativeCore) async {
-        let snapshot = await Task.detached(priority: .utility) {
-            guard core.volume() != 1 else { return [String: Any]() }
-            do {
-                try core.setVolume(volume: 1)
-                return decodeJSON(try core.queueCommand(command: playbackQueueView))
-            } catch { return [:] }
-        }.value
-        guard self.core === core, (snapshot["playbackEpoch"] as? NSNumber)?.uint64Value == playbackEpoch,
-              snapshot["gain"] is NSNumber else { return }
-        applyGain(snapshot)
-    }
-    /// Applies the phone's hotter ReplayGain target, never past unity or the listener's volume.
-    private func applyGain(_ snapshot: [String: Any]) {
-        let gain = (snapshot["gain"] as? NSNumber)?.doubleValue ?? 1
-        let volume = (snapshot["volume"] as? NSNumber)?.doubleValue ?? 1
-        player.volume = playerVolume(gain: gain, volume: volume)
     }
     private func configureRemoteCommands() {
         let commands = MPRemoteCommandCenter.shared()
@@ -425,7 +408,6 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         discardUpcoming(from: 1)
         currentSong = song
         current = song["title"] as? String ?? current
-        applyGain(snapshot)
         savePosition()
         if wantsPlayback && !playing { resume() }
         else { updatePlaybackStatus() }
@@ -801,7 +783,6 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
                 pendingResume = (ObjectIdentifier(item), resumeAt)
                 player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600))
             }
-            applyGain(snapshot)
             // Play first. Upcoming items are primed afterwards (see
             // scheduleUpcomingPriming), so their URL preparation and warming
             // cannot compete with this song's first audio.
@@ -868,7 +849,6 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     }
 
     private func finishHandoff(_ snapshot: [String: Any]) {
-        applyGain(snapshot)
         nowPlaying()
         topUpUpcoming(snapshot: snapshot)
         updatePlaybackStatus()

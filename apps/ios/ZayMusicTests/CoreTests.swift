@@ -59,21 +59,33 @@ final class CoreTests: XCTestCase {
 
 @MainActor
 final class NativePlaybackTests: XCTestCase {
-    func testLaunchVolumeResetKeepsReplayGain() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let core = try NativeCore(server: "https://example.invalid", directory: root.path)
+    func testOriginalLevelIgnoresLegacyMuteAndReplayGain() throws {
+        let music = try preparedQueue()
+        let core = try XCTUnwrap(music.core)
         try core.setVolume(volume: 0)
-        _ = try core.queueCommand(command: encodeJSON([
-            "op": "set", "songs": [["id": "a", "title": "A", "replayGain": ["trackGain": -6.0]]],
-        ]))
-        let music = Music()
-        music.core = core
-        music.applyModes(decodeJSON(try core.queueCommand(command: "{}")))
-        await music.resetSavedVolume(for: core)
-        XCTAssertEqual(core.volume(), 1)
-        // The phone targets 4 dB hotter, so a -6 dB track lands at -2 dB.
-        XCTAssertEqual(music.player.volume, Float(pow(10, -2.0 / 20)), accuracy: 0.001)
+        let songs: [[String: Any]] = [
+            ["id": "A", "title": "A", "replayGain": ["trackGain": -18.0]],
+            ["id": "B", "title": "B", "replayGain": ["fallbackGain": -12.0, "baseGain": -2.0]],
+            ["id": "C", "title": "C"],
+        ]
+        let snapshot = music.command(["op": "set", "songs": songs])
+        XCTAssertEqual((snapshot["gain"] as? NSNumber)?.doubleValue, 0)
+        music.rebuild(start: false, snapshot: snapshot)
+        XCTAssertEqual(music.player.volume, 1)
+        XCTAssertNil(try XCTUnwrap(music.player.currentItem).audioMix)
+
+        try core.setVolume(volume: 1)
+        music.refreshUpcoming()
+        music.advance()
+        XCTAssertEqual(music.current, "B")
+        XCTAssertEqual(music.player.volume, 1)
+        music.mediaServicesReset()
+        XCTAssertEqual(music.current, "B")
+        XCTAssertEqual(music.player.volume, 1)
+        XCTAssertNil(try XCTUnwrap(music.player.currentItem).audioMix)
+        music.advance()
+        XCTAssertEqual(music.current, "C")
+        XCTAssertEqual(music.player.volume, 1)
     }
 
     func testCompactOpusUsesTheLivePlaybackPathWithoutPlayingSound() async {
@@ -273,8 +285,7 @@ final class NativePlaybackTests: XCTestCase {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTAssertEqual(recents.compactMap { $0["id"] as? String }, ["C", "B", "A"])
-        // Auto-advance applies the same +4 dB target: -12 dB becomes -8 dB.
-        XCTAssertEqual(music.player.volume, Float(pow(10, -8.0 / 20)), accuracy: 0.001)
+        XCTAssertEqual(music.player.volume, 1, "Auto-advance must ignore the last song’s −12 dB tag")
     }
     private func silentWav(samples: UInt32 = 11025, toneFrames: UInt32 = 0) -> Data {
         var data = Data()

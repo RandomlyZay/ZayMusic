@@ -30,7 +30,7 @@ impossible. Evidence levels used below:
 | Liked Songs, like/unlike song/album/artist | Core test (metadata survives queue/history) | Linux driver (unlike, save, follow) | Simulator (Liked Songs) and current-song like unit test |
 | Playlist browse/play/create/rename/delete/add/remove/reorder | Seven core tests; live dev CRUD | Linux driver (full CRUD and reorder) | Simulator (full CRUD, restoration) |
 | Play/pause, previous/next, seek | Shared queue; core test | Handoff driver and MPRIS smoke | Simulator unit tests; lock screen on device pending |
-| Volume, persisted and combined with ReplayGain | Core test | Handoff driver (MPRIS volume × gain) | No in-app volume by design: the hardware buttons control it, and a saved level is reset |
+| Volume, persisted and combined with ReplayGain | Core test | Handoff driver (MPRIS volume × gain) | iPhone volume controls only. A saved app volume is ignored. |
 | Queue, history and position persisted, restored paused | Stale-clock and resume core tests | Code audit (restore on launch) | Unit test (saved position resumes same track only) |
 | Shuffle off/random; repeat off/all/one | Core test | Linux driver (shuffle) | Unit test (track taps keep shuffle except albums) |
 | Priority play next/play last/append | Core test | Linux driver (play next into priority lane) | Unit test (queue edits) |
@@ -41,7 +41,7 @@ impossible. Evidence levels used below:
 | Start Radio from a song | YouTube Music order, continuation, restore and late response tests | Paused | Swift logic and bridge tests, uninterrupted playback pending on iPhone |
 | YouTube preview playback, warm next URLs | Next-two warming; core test | Code audit | Code audit |
 | Gapless native playback | Stable shared lookahead | Handoff driver (three offline items advance); audible gaps need listening | Unit test (AVQueuePlayer prepared items); audible gaps need listening |
-| ReplayGain attenuation only | Core test | Handoff driver (per-track gain) | Per-item gain with a +4 dB target adjustment capped at unity (Swift logic tests) |
+| ReplayGain attenuation only | Core test | Handoff driver (per-track gain) | iPhone plays at the recorded level. Native tests cover tagged tracks, handoffs and player resets. |
 | MPRIS / desktop media keys | Platform | MPRIS calls verified headless; hardware keys on mypc pending | N/A: iOS uses remote commands (next row) |
 | Lock screen, remote commands, interruption, route change | Platform | N/A: MPRIS covers desktop | Play/pause/toggle/stop/next/previous/scrub, artwork; interruption unit test. Track buttons are kept instead of web's ±10 s skip (DECISIONS) |
 | Background audio, pause >30 s, locked auto-next | Platform | N/A | Audio background mode in IPA; device pending |

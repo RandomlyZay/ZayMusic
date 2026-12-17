@@ -66,9 +66,11 @@ belong in native settings or test command lines.
 3. Listen to a continuous album on iPhone and mypc, including real Navidrome Opus/AAC.
    Repeat with shuffle/repeat and priority insertions. Silent WAV tests cannot
    establish whether real audio has a gap. Check a cold Opus stream, a seek near
-   the end and a newly synced Opus song in airplane mode. Compare the same tagged
-   song before and after the update at a moderate hardware volume. Check that
-   ReplayGain is unchanged. Start the update with older ALAC or AAC downloads,
+   the end and a newly synced Opus song in airplane mode. At moderate iPhone
+   volume, compare a song with a negative ReplayGain tag to the same recording
+   played without normalization. Check the stream and the download, skip away
+   and back, then start radio from the song. Its level should stay the same.
+   Start the update with older ALAC or AAC downloads,
    pause it partway through and confirm both old and new songs play offline.
    Resume it, watch storage fall, and check that a second refresh leaves it stable.
    Interrupt a transfer mid-song, relaunch and verify that the assembled file
@@ -80,7 +82,7 @@ belong in native settings or test command lines.
    connectivity during playback and background downloads.
 6. On mypc verify MPRIS metadata, play/pause, next/previous, seek and hardware media
    keys while another application has keyboard focus.
-7. Check calls, Bluetooth/headphone removal, ReplayGain, automatic retries,
+7. Check calls, Bluetooth/headphone removal, automatic retries,
    large/concurrently edited playlists and downloads while suspended.
 8. Tap a label and swipe down. Check persistence after relaunch, add-only bulk
    edits, final-home confirmation, Undo and automatic recovery of the phone copy.

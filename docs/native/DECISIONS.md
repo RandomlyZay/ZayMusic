@@ -210,7 +210,7 @@ are historical where they describe a supported web client or hosted Linux CI.
   tells the player to request the same samples in a 64-bit Core Audio Format
   container. The phone still stores only the original Opus bytes. The decoder
   keeps an Ogg page index and a packet buffer. Pre-skip, end trim and output
-  gain come from the file. Streaming, ReplayGain, remote controls, queueing and
+  gain come from the file. Streaming, remote controls, queueing and
   the two-song lookahead keep their existing paths.
 - Before scheduling Opus downloads, ask AVFoundation to load a quarter-second
   silent sample through the actual resource loader. Each incoming song must
@@ -229,6 +229,10 @@ are historical where they describe a supported web client or hosted Linux CI.
 
 ## iPhone track transitions
 
+- Leave AVQueuePlayer at unity for every recording. The phone ignores the
+  shared queue's ReplayGain and old volume slider values. This applies to
+  streams, previews and existing downloads. The decoder still honors the
+  output gain encoded in the Opus header.
 - Keep each prepared player item with its queue song ID in order. The native
   current item tells us which song has started. An end notification can reach
   the main actor before or after that change. Consume each departed item once,
