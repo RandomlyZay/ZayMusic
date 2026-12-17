@@ -1,4 +1,5 @@
 import AVFoundation
+import MediaPlayer
 import Observation
 import XCTest
 @testable import ZayMusic
@@ -102,6 +103,125 @@ final class NativePlaybackTests: XCTestCase {
         music.pause()
     }
 
+    private func preparedQueue() throws -> Music {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let core = try NativeCore(server: "https://example.invalid", directory: root.path)
+        let songs = ["A", "B", "C", "D"].map { ["id": $0, "title": $0, "suffix": "wav"] }
+        for song in songs {
+            let path = root.appendingPathComponent(try XCTUnwrap(song["id"]))
+            try silentWav().write(to: path)
+            try core.registerDownload(songJson: encodeJSON(song), temporaryFile: path.path)
+        }
+        _ = try core.queueCommand(command: encodeJSON(["op": "set", "songs": songs]))
+        try core.setAutoplay(enabled: false)
+        let music = Music()
+        music.core = core
+        music.autoplay = false
+        music.rebuild(start: false)
+        music.refreshUpcoming()
+        XCTAssertEqual(music.player.items().count, 3)
+        return music
+    }
+
+    func testGaplessHandoffUpdatesTitleAndClockBeforeDelayedEnd() async throws {
+        let music = try preparedQueue()
+        let initial = music.player.items()
+        let epoch = music.playbackEpoch
+        let changed = expectation(description: "The current item observation updates the title")
+        _ = withObservationTracking { music.current } onChange: { changed.fulfill() }
+        music.player.advanceToNextItem()
+        await fulfillment(of: [changed], timeout: 3)
+        XCTAssertTrue(music.player.currentItem === initial[1])
+        XCTAssertEqual(music.current, "B")
+        XCTAssertEqual(music.playbackEpoch, epoch + 1)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyTitle] as? String, "B")
+        music.didFinish(initial[0])
+        music.didFinish(initial[0])
+        XCTAssertEqual(music.playbackEpoch, epoch + 1)
+        XCTAssertEqual(music.player.items().count, 3)
+        XCTAssertTrue(music.player.items()[1] === initial[2])
+        music.player.advanceToNextItem()
+        music.synchronizePlayback()
+        XCTAssertEqual(music.current, "C")
+        XCTAssertEqual(music.player.items().count, 2)
+    }
+
+    func testQuickManualSkipsPreservePreloadsAndIgnoreOldNotifications() throws {
+        let music = try preparedQueue()
+        let original = music.player.items()
+        music.advance()
+        XCTAssertTrue(music.player.currentItem === original[1])
+        music.advance()
+        XCTAssertTrue(music.player.currentItem === original[2])
+        music.didFinish(original[0])
+        music.didFinish(original[1])
+        XCTAssertEqual(music.current, "C")
+        XCTAssertFalse(music.playing)
+        XCTAssertEqual(music.player.rate, 0)
+        XCTAssertEqual(music.player.items().count, 2)
+    }
+
+    func testEarlyEndAndFailedPreloadCannotSkipTheNextSong() throws {
+        let music = try preparedQueue()
+        let first = try XCTUnwrap(music.player.currentItem)
+        let broken = music.player.items()[1]
+        music.itemFailed(broken, error: URLError(.cannotDecodeContentData))
+        XCTAssertEqual(music.player.items().count, 1)
+        music.didFinish(first)
+        XCTAssertEqual(music.current, "A", "The first item's clock is still active")
+        music.player.advanceToNextItem()
+        music.synchronizePlayback()
+        XCTAssertEqual(music.current, "B")
+        XCTAssertNotNil(music.player.currentItem)
+        XCTAssertFalse(music.player.currentItem === broken)
+        music.didFinish(first)
+        music.itemFailed(broken, error: URLError(.timedOut))
+        XCTAssertEqual(music.current, "B")
+    }
+
+    func testReorderedQueueNeverLabelsTheWrongAudio() throws {
+        let music = try preparedQueue()
+        let original = music.player.items()
+        // Simulate a changed plan that arrives before the prepared queue refresh.
+        _ = try music.core?.queueCommand(command: encodeJSON(["op": "remove", "index": 1]))
+        music.player.advanceToNextItem()
+        music.synchronizePlayback()
+        XCTAssertEqual(music.current, "C")
+        XCTAssertNotNil(music.player.currentItem)
+        XCTAssertFalse(music.player.currentItem === original[1])
+        music.didFinish(original[0])
+        XCTAssertEqual(music.current, "C")
+        let epoch = music.playbackEpoch
+        music.applyModes([:])
+        XCTAssertEqual(music.playbackEpoch, epoch)
+    }
+
+    func testActualWaveTailAndNativeClockAgree() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: path) }
+        let wave = silentWav(samples: 3 * 44_100, toneFrames: 44_100)
+        try wave.write(to: path)
+        let boundary = await PlaybackAudio.endTime(url: path, duration: 3)
+        XCTAssertEqual(try XCTUnwrap(boundary), 1.2, accuracy: 0.01)
+        let mismatched = await PlaybackAudio.endTime(url: path, duration: 7)
+        XCTAssertNil(mismatched)
+        XCTAssertEqual(try Data(contentsOf: path), wave)
+    }
+
+    func testRangedTailDecodesOnlyWithEnoughBytes() throws {
+        let wave = silentWav(samples: 24 * 44_100, toneFrames: 21 * 44_100)
+        let size = Int64(wave.count)
+        let prefix = wave.prefix(PlaybackRanges.prefixSize)
+        let length = PlaybackRanges.suffixSize(fileSize: size, duration: 24)
+        let ranges = try XCTUnwrap(PlaybackRanges(size: size, prefix: prefix, suffix: wave.suffix(length)))
+        let boundary = PlaybackAudio.endTime(ranges: ranges, duration: 24)
+        XCTAssertEqual(try XCTUnwrap(boundary), 21.2, accuracy: 0.01)
+        let incomplete = try XCTUnwrap(PlaybackRanges(size: size, prefix: prefix, suffix: wave.suffix(10)))
+        XCTAssertNil(PlaybackAudio.endTime(ranges: incomplete, duration: 24))
+    }
+
     func testNativeQueueAutoAdvancesAcrossPreparedItems() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -143,6 +263,8 @@ final class NativePlaybackTests: XCTestCase {
         XCTAssertEqual(state?["index"] as? Int, 2)
         XCTAssertEqual(music.current, "C")
         XCTAssertFalse(music.playing)
+        XCTAssertEqual(music.elapsed, music.duration, accuracy: 0.01)
+        XCTAssertEqual(music.progressFraction, 1)
         // History must come from the actual AVQueuePlayer end events, including short items.
         var recents: [[String: Any]] = []
         for _ in 0..<50 {
@@ -154,8 +276,7 @@ final class NativePlaybackTests: XCTestCase {
         // Auto-advance applies the same +4 dB target: -12 dB becomes -8 dB.
         XCTAssertEqual(music.player.volume, Float(pow(10, -8.0 / 20)), accuracy: 0.001)
     }
-    private func silentWav() -> Data {
-        let samples: UInt32 = 11025
+    private func silentWav(samples: UInt32 = 11025, toneFrames: UInt32 = 0) -> Data {
         var data = Data()
         func text(_ value: String) { data.append(contentsOf: value.utf8) }
         func number<T: FixedWidthInteger>(_ value: T) {
@@ -165,7 +286,11 @@ final class NativePlaybackTests: XCTestCase {
         text("RIFF"); number(UInt32(36 + samples * 2)); text("WAVEfmt ")
         number(UInt32(16)); number(UInt16(1)); number(UInt16(1))
         number(UInt32(44100)); number(UInt32(88200)); number(UInt16(2)); number(UInt16(16))
-        text("data"); number(samples * 2); data.append(Data(repeating: 0, count: Int(samples) * 2))
+        text("data"); number(samples * 2)
+        for frame in 0..<toneFrames {
+            number(Int16(8_000 * sin(Double(frame) * 440 * 2 * .pi / 44_100)))
+        }
+        data.append(Data(repeating: 0, count: Int(samples - toneFrames) * 2))
         return data
     }
 }

@@ -34,6 +34,15 @@ final class MusicStateTests: XCTestCase {
         XCTAssertFalse(art.changed)
     }
 
+    @MainActor func testNewPlayClearsScrubbingEvenWhenTheSongRepeats() async {
+        let music = MusicStub()
+        let play = Read { _ = music.playbackEpoch }
+        let labels = Read { _ = music.savedSongs }
+        music.playbackEpoch += 1
+        XCTAssertTrue(play.changed)
+        XCTAssertFalse(labels.changed)
+    }
+
     @MainActor func testLibraryEditsDoNotInvalidatePlaybackControlsOrCovers() async {
         let music = MusicStub()
         let art = Read { _ = music.artwork }

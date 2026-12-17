@@ -26,7 +26,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     var radioTask: Task<Void, Never>?
     var timeObserver: Any?
     private var playbackStatusObserver: NSKeyValueObservation?
-    var playbackEpoch: UInt64 = 0
+    private var currentItemObserver: NSKeyValueObservation?
     /// Increments for each explicit playback action or stop, so stale async starts are dropped.
     private var playbackIntent: UInt64 = 0
     private(set) var playbackTask: Task<Void, Never>?
@@ -37,14 +37,15 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     var audioObservers: [NSObjectProtocol] = []
     var resumeAfterInterruption = false
     var observer: NSObjectProtocol?
-    var managedItems: Set<ObjectIdentifier> = []
-    private var activeItemID: ObjectIdentifier?
+    private var sequence = PlaybackSequence<AVPlayerItem>()
     /// Silent, bounded retry-then-skip bookkeeping for unavailable songs.
     var recovery = PlaybackRecovery()
     private let playbackLog = Logger(subsystem: "ZayMusic", category: "playback")
     private var explicitStart: (item: ObjectIdentifier, uptime: TimeInterval)?
     private var primeTask: Task<Void, Never>?
     private var primedItemID: ObjectIdentifier?
+    private var tailAnalysis: Task<Void, Never>?
+    private var finishedDuration: Double?
     private var bufferingItem: ObjectIdentifier?
     private var bufferTimeout: Task<Void, Never>?
     var itemObservers: [ObjectIdentifier: NSKeyValueObservation] = [:]
@@ -90,17 +91,31 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         downloadsChanged()
     }
     private func observePlaybackClock() {
-        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 600), queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.reportProgress(); self?.savePositionWhilePlaying(); self?.nowPlaying(); self?.requestRadio() }
-        }
-        playbackStatusObserver = player.observe(\.timeControlStatus, options: [.new]) { [weak self] observedPlayer, _ in
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 600), queue: .main) { [weak self, weak player] _ in
             Task { @MainActor in
-                guard let self, self.player === observedPlayer else { return }
-                self.updatePlaybackStatus()
+                guard let self, self.player === player else { return }
+                self.synchronizePlayback()
+                self.reportProgress()
+                self.savePositionWhilePlaying()
+                self.preparePlaybackEnd()
+                self.nowPlaying()
+                self.requestRadio()
             }
         }
+        // A gapless transition need not change timeControlStatus. Always read
+        // the live item on the main actor, even for a delayed observation.
+        let changed: @Sendable (AVQueuePlayer) -> Void = { [weak self] observedPlayer in
+            Task { @MainActor in
+                guard let self, self.player === observedPlayer else { return }
+                if self.player.currentItem === self.sequence.active { self.updatePlaybackStatus() }
+                else { self.synchronizePlayback() }
+            }
+        }
+        currentItemObserver = player.observe(\.currentItem, options: [.new]) { observed, _ in changed(observed) }
+        playbackStatusObserver = player.observe(\.timeControlStatus, options: [.new]) { observed, _ in changed(observed) }
     }
     private func updatePlaybackStatus() {
+        guard player.currentItem === sequence.active else { return }
         let waiting = playing && player.timeControlStatus == .waitingToPlayAtSpecifiedRate
         if buffering != waiting { buffering = waiting }
         let item = waiting ? player.currentItem : nil
@@ -127,6 +142,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
                 playbackLog.debug("Tap to playing \(elapsed)ms (timeControlStatus)")
             }
             primeUpcomingNow(item)
+            preparePlaybackEnd()
         }
         nowPlaying()
     }
@@ -204,9 +220,9 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         playbackStatusObserver?.invalidate()
+        currentItemObserver?.invalidate()
         player.pause()
-        forgetItems()
-        player.removeAllItems()
+        clearItems()
         // Objects created before a media-server reset are invalid; recreate the native player.
         player = AVQueuePlayer()
         observePlaybackClock()
@@ -241,7 +257,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         }
     }
     func applyModes(_ snapshot: [String: Any]) {
-        playbackEpoch = (snapshot["playbackEpoch"] as? NSNumber)?.uint64Value ?? 0
+        if let epoch = (snapshot["playbackEpoch"] as? NSNumber)?.uint64Value, epoch != playbackEpoch { playbackEpoch = epoch }
         let radio = snapshot["radioError"] as? String ?? ""
         if radio != radioError { radioError = radio }
         guard let state = snapshot["state"] as? [String: Any] else { return }
@@ -252,20 +268,56 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         if shuffle != shuffleOn { shuffleOn = shuffle }
         if repeatValue != repeatMode { repeatMode = repeatValue }
     }
-    var elapsed: Double { let time = player.currentTime().seconds; return time.isFinite ? max(0, time) : 0 }
+    var elapsed: Double {
+        let time = sequence.active?.currentTime().seconds ?? finishedDuration ?? 0
+        return time.isFinite ? max(0, time) : 0
+    }
     var duration: Double {
-        let time = player.currentItem?.duration.seconds ?? .nan
-        return time.isFinite && time > 0 ? time : (currentSong["duration"] as? Double ?? 0)
+        if let finishedDuration { return finishedDuration }
+        let item = sequence.active
+        return playbackDuration(item: item?.duration.seconds ?? .nan, end: item?.forwardPlaybackEndTime.seconds ?? .nan,
+                                catalog: (currentSong["duration"] as? NSNumber)?.doubleValue ?? 0)
     }
     var progressFraction: Double { duration > 0 ? min(1, elapsed / duration) : 0 }
     func seek(to seconds: Double) {
-        player.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 600))
-        savePosition(max(0, seconds))
+        guard let item = sequence.active, player.currentItem === item, seconds.isFinite else { return }
+        let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600)) { [weak self, weak item] finished in
+            Task { @MainActor in
+                guard finished, let self, let item, self.player.currentItem === item else { return }
+                self.nowPlaying()
+            }
+        }
+        savePosition(target)
+    }
+
+    /// Probe only the playing track, after startup. Let a stream get past its
+    /// opening buffer before spending any bandwidth on an optional tail read.
+    private func preparePlaybackEnd() {
+        guard tailAnalysis == nil, playing, player.timeControlStatus == .playing,
+              let item = sequence.active, player.currentItem === item,
+              let url = (item as? OfflineOpusItem)?.file ?? (item.asset as? AVURLAsset)?.url else { return }
+        let length = item.duration.seconds
+        guard length.isFinite, length > 1, url.isFileURL || elapsed >= 4 else { return }
+        tailAnalysis = Task.detached(priority: .utility) { [weak self, weak item] in
+            guard let end = await PlaybackAudio.endTime(url: url, duration: length), !Task.isCancelled else { return }
+            await self?.applyPlaybackEnd(end, measuredDuration: length, to: item)
+        }
+    }
+
+    private func applyPlaybackEnd(_ end: Double, measuredDuration: Double, to item: AVPlayerItem?) {
+        guard let item, item === sequence.active, player.currentItem === item,
+              abs(item.duration.seconds - measuredDuration) < 0.15 else { return }
+        // A seek may have landed in the measured silence during the read.
+        let boundary = max(end, elapsed + 0.1)
+        guard boundary < item.duration.seconds else { return }
+        item.forwardPlaybackEndTime = CMTime(seconds: boundary, preferredTimescale: 48_000)
         nowPlaying()
     }
+
     /// The core ignores reports from an older epoch or song, so late clocks never overwrite a newer track.
     func savePosition(_ position: Double? = nil) {
-        guard let core, let id = currentSong["id"] as? String, player.currentItem != nil else { return }
+        guard let core, let id = currentSong["id"] as? String, let item = sequence.active, player.currentItem === item else { return }
         try? core.savePlaybackPosition(epoch: playbackEpoch, songId: id, position: position ?? elapsed)
     }
     func savePositionWhilePlaying() {
@@ -365,13 +417,12 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     private func keepRadioSeedPlaying(_ snapshot: [String: Any]) -> Bool {
         guard let song = snapshot["current"] as? [String: Any], let id = song["id"] as? String,
               currentSong["id"] as? String == id, let item = player.currentItem,
-              activeItemID == ObjectIdentifier(item), item.status != .failed else { return false }
+              sequence.active === item, item.status != .failed else { return false }
         resumeAfterRadio = false
         primeTask?.cancel()
         primeTask = nil
         primedItemID = ObjectIdentifier(item)
-        for queued in player.items() where queued !== item { player.remove(queued) }
-        forgetItems(except: item)
+        discardUpcoming(from: 1)
         currentSong = song
         current = song["title"] as? String ?? current
         applyGain(snapshot)
@@ -383,6 +434,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
 
     /// An unsuccessful selection can arrive while the old queue is waiting for its next song.
     private func continuePreviousQueue() {
+        synchronizePlayback()
         wantsPlayback = playing || resumeAfterRadio
         if resumeAfterRadio { requestRadio() }
     }
@@ -431,7 +483,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
 
     func requestRadio() {
         guard !fixture || playbackMode == .songRadio,
-              wantsPlayback, canExtendQueue, radioTask == nil, let core else { return }
+              wantsPlayback, canExtendQueue, radioTask == nil, playbackTask == nil, let core else { return }
         let intent = playbackIntent
         if playbackMode.isStation && radioError.isEmpty && player.items().count <= 1 {
             loadingStation = true
@@ -461,7 +513,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
                 let snapshot = self.command(["op": "next"])
                 if snapshot["continue"] as? Bool == true { self.rebuild(snapshot: snapshot) }
             } else if extended || (ready && self.playbackMode.isStation && self.player.items().count <= 1) {
-                self.topUpUpcoming()
+                self.topUpUpcoming(snapshot: snapshot)
             } else if !ready && !hadError && !self.radioError.isEmpty && self.playbackMode == .songRadio {
                 self.toasts.show("YouTube Music couldn’t load more songs for this station.", style: .info)
             }
@@ -504,14 +556,21 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         }.value
     }
 
-    func topUpUpcoming() {
-        guard let core, let current = player.currentItem else { return }
+    private func topUpUpcoming(snapshot: [String: Any]? = nil) {
+        guard let core, let current = player.currentItem, current === sequence.active else { return }
         let started = ProcessInfo.processInfo.systemUptime
-        let snapshot = decodeJSON((try? core.queueCommand(command: playbackQueueView)) ?? "{}")
-        let existing = max(0, player.items().count - 1)
-        for next in (snapshot["upcoming"] as? [[String: Any]] ?? []).prefix(2).dropFirst(existing) {
-            guard let url = try? playbackURL(core, next) else { break }
-            player.insert(makeItem(url), after: player.items().last)
+        let plan = snapshot ?? decodeJSON((try? core.queueCommand(command: playbackQueueView)) ?? "{}")
+        guard (plan["playbackEpoch"] as? NSNumber)?.uint64Value == playbackEpoch,
+              (plan["current"] as? [String: Any])?["id"] as? String == sequence.entries.first?.songID,
+              player.currentItem === current,
+              let upcoming = plan["upcoming"] as? [[String: Any]] else { return }
+        let nextSongs = upcoming.prefix(2)
+        let existing = sequence.matchingUpcoming(nextSongs.map { $0["id"] as? String ?? "" })
+        discardUpcoming(from: 1 + existing)
+        for next in nextSongs.dropFirst(existing) {
+            guard let id = next["id"] as? String, let url = try? playbackURL(core, next),
+                  player.currentItem === current else { break }
+            player.insert(makeItem(url, songID: id), after: player.items().last)
         }
         primedItemID = ObjectIdentifier(current)
         let ms = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
@@ -534,7 +593,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     }
 
     private func primeUpcomingNow(_ item: AVPlayerItem) {
-        guard player.currentItem === item, primedItemID != ObjectIdentifier(item) else { return }
+        guard player.currentItem === item, sequence.active === item, primedItemID != ObjectIdentifier(item) else { return }
         primeTask?.cancel()
         primeTask = nil
         topUpUpcoming()
@@ -566,24 +625,16 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     }
 
     func refreshUpcoming() {
-        guard let core, let currentItem = player.currentItem else { return }
-        for item in player.items() where item !== currentItem { player.remove(item) }
-        forgetItems(except: currentItem)
-        let snapshot = decodeJSON((try? core.queueCommand(command: playbackQueueView)) ?? "{}")
-        for next in (snapshot["upcoming"] as? [[String: Any]] ?? []).prefix(2) {
-            guard let url = try? playbackURL(core, next) else { break }
-            player.insert(makeItem(url), after: player.items().last)
-        }
-        primedItemID = ObjectIdentifier(currentItem)
-        Task.detached { try? core.warmUpcoming() }
+        synchronizePlayback()
+        topUpUpcoming()
     }
     /// Every queued AVPlayerItem is tracked so stale end and failure events are ignored.
-    func makeItem(_ url: URL) -> AVPlayerItem {
+    private func makeItem(_ url: URL, songID: String) -> AVPlayerItem {
         let item = url.isFileURL && url.pathExtension == "zopus"
             ? OfflineOpusItem(file: url) : AVPlayerItem(url: url)
         if url.pathExtension == "m3u8" { item.preferredForwardBufferDuration = 8 }
         let key = ObjectIdentifier(item)
-        managedItems.insert(key)
+        sequence.append(item, songID: songID)
         itemObservers[key] = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             let status = item.status
             let error = item.error
@@ -593,15 +644,38 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         }
         return item
     }
-    func forgetItems(except kept: AVPlayerItem? = nil) {
-        let key = kept.map { ObjectIdentifier($0) }
-        for (id, observation) in itemObservers where id != key { observation.invalidate(); itemObservers[id] = nil }
-        managedItems = key.map { Set([$0]) } ?? []
-        activeItemID = key
-        if pendingResume?.item != key { pendingResume = nil }
+    private func discardUpcoming(from index: Int) {
+        for item in sequence.discard(from: index) {
+            itemObservers.removeValue(forKey: ObjectIdentifier(item))?.invalidate()
+            player.remove(item)
+        }
     }
+
+    private func retireActiveItem() {
+        guard let item = sequence.active else { return }
+        tailAnalysis?.cancel(); tailAnalysis = nil
+        primeTask?.cancel(); primeTask = nil; primedItemID = nil
+        pendingResume = nil
+        explicitStart = nil
+        itemObservers.removeValue(forKey: ObjectIdentifier(item))?.invalidate()
+        sequence.consumeFirst()
+    }
+
+    private func clearItems() {
+        finishedDuration = nil
+        tailAnalysis?.cancel(); tailAnalysis = nil
+        for observation in itemObservers.values { observation.invalidate() }
+        itemObservers.removeAll()
+        sequence = PlaybackSequence()
+        pendingResume = nil
+        player.removeAllItems()
+    }
+
     func itemReady(_ item: AVPlayerItem) {
-        guard let pending = pendingResume, pending.item == ObjectIdentifier(item), player.currentItem === item else { return }
+        guard sequence.active === item, player.currentItem === item else { return }
+        preparePlaybackEnd()
+        nowPlaying()
+        guard let pending = pendingResume, pending.item == ObjectIdentifier(item) else { return }
         pendingResume = nil
         if elapsed < pending.position - 1 { player.seek(to: CMTime(seconds: pending.position, preferredTimescale: 600)) }
     }
@@ -614,18 +688,15 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     /// automatically, then skipped; recovery stops silently after a bounded run
     /// of skips, so stale callbacks and repeat generation cannot loop forever.
     func itemFailed(_ item: AVPlayerItem?, error: Error?) {
-        guard let item, managedItems.contains(ObjectIdentifier(item)) else { return }
-        // AVQueuePlayer may have advanced past a failed current item by the time
-        // its observer reaches the main actor. This still belongs to the visible song.
-        guard player.currentItem === item || activeItemID == ObjectIdentifier(item) else {
-            // Dropping a later item too prevents it from playing ahead of the lock screen and queue.
-            let items = player.items()
-            if let index = items.firstIndex(of: item) {
-                for queued in items[index...] {
-                    player.remove(queued)
-                    managedItems.remove(ObjectIdentifier(queued))
-                    itemObservers.removeValue(forKey: ObjectIdentifier(queued))?.invalidate()
-                }
+        guard let item, let index = sequence.index(of: item) else { return }
+        if index > 0 {
+            // A failed preload invalidates the rest of that prepared order.
+            // If it has already become current, settle its predecessor first.
+            if sequence.completedCount(before: player.currentItem) >= index {
+                synchronizePlayback()
+                if sequence.active === item { itemFailed(item, error: error) }
+            } else {
+                discardUpcoming(from: index)
             }
             return
         }
@@ -693,8 +764,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         bufferTimeout?.cancel(); bufferTimeout = nil; bufferingItem = nil
         player.pause()
         playing = false; wantsPlayback = false; resumeAfterRadio = false
-        forgetItems()
-        player.removeAllItems()
+        clearItems()
         updatePlaybackStatus()
     }
     /// Reuse an existing snapshot. Recovery reads the latest state after intervening edits.
@@ -706,7 +776,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         bufferTimeout?.cancel(); bufferTimeout = nil; bufferingItem = nil
         wantsPlayback = start
         resumeAfterRadio = false
-        player.pause(); forgetItems(); player.removeAllItems()
+        player.pause(); clearItems()
         guard let core else {
             playing = false
             wantsPlayback = false
@@ -721,9 +791,8 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         guard let song = snapshot["current"] as? [String: Any] else { playing = false; wantsPlayback = false; setCurrent(nil); updatePlaybackStatus(); return }
         do {
             let url = try fallback ?? playbackURL(core, song, forceRemote: forceRemote)
-            let item = makeItem(url)
+            let item = makeItem(url, songID: song["id"] as? String ?? "")
             if let tappedAt { explicitStart = (ObjectIdentifier(item), tappedAt) }
-            activeItemID = ObjectIdentifier(item)
             player.insert(item, after: nil)
             setCurrent(song)
             // Launch, recovery and rebuilt queues continue from the core's saved position.
@@ -746,32 +815,62 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     }
     private func reachedQueueEnd() {
         playing = false
-        let libraryShuffle = playbackMode == .libraryShuffle
-        if libraryShuffle && playbackTask == nil { wantsPlayback = false }
-        resumeAfterRadio = wantsPlayback && !libraryShuffle
+        if !canExtendQueue && playbackTask == nil { wantsPlayback = false }
+        resumeAfterRadio = wantsPlayback && canExtendQueue
         updatePlaybackStatus()
         requestRadio()
     }
 
     func didFinish(_ item: AVPlayerItem?) {
-        guard let item, managedItems.remove(ObjectIdentifier(item)) != nil else { return }
-        if explicitStart?.item == ObjectIdentifier(item) { explicitStart = nil }
-        itemObservers.removeValue(forKey: ObjectIdentifier(item))?.invalidate()
-        let completedDuration = item.duration.seconds
-        let end = completedDuration.isFinite && completedDuration > 0 ? completedDuration : (currentSong["duration"] as? Double ?? 0)
-        reportProgress(position: end, duration: end, finished: true)
-        recovery.noteSongCompleted()
-        let advanced = command(["op": "next"])
-        if advanced["continue"] as? Bool != true {
-            reachedQueueEnd()
+        guard let item, sequence.index(of: item) != nil else { return }
+        sequence.ended(item)
+        synchronizePlayback()
+    }
+
+    /// Advance the shared queue exactly once per departed item. The item
+    /// observer, end notification, status and periodic clock all converge here.
+    func synchronizePlayback() {
+        // A detached selection can have installed its new core queue just
+        // before the main actor receives it. Never advance it for the old audio.
+        guard playbackTask == nil else { return }
+        let count = sequence.completedCount(before: player.currentItem)
+        guard count > 0 else { return }
+        var advanced = [String: Any]()
+        for _ in 0..<count {
+            guard let item = sequence.active else { return }
+            if item.status == .failed { itemFailed(item, error: item.error); return }
+            let end = duration
+            reportProgress(position: end, duration: end, finished: true)
+            recovery.noteSongCompleted()
+            retireActiveItem()
+            advanced = command(["op": "next"])
+            guard advanced["continue"] as? Bool == true else {
+                player.pause()
+                clearItems()
+                finishedDuration = end
+                reachedQueueEnd()
+                return
+            }
+            // Recover a missing preload or a changed plan without ever
+            // attaching one song's metadata to another song's audio.
+            guard let song = advanced["current"] as? [String: Any],
+                  let next = sequence.entries.first, next.songID == song["id"] as? String else {
+                rebuild(start: wantsPlayback, snapshot: advanced)
+                return
+            }
+            setCurrent(song)
+        }
+        if player.currentItem == nil {
+            rebuild(start: wantsPlayback, snapshot: advanced)
             return
         }
-        // A dropped preload leaves AVFoundation without a next item; rebuild from the same snapshot.
-        if player.currentItem == nil { rebuild(start: wantsPlayback, snapshot: advanced); return }
-        activeItemID = player.currentItem.map(ObjectIdentifier.init)
-        if let song = advanced["current"] as? [String: Any] { setCurrent(song) }
-        applyGain(advanced)
-        topUpUpcoming()
+        finishHandoff(advanced)
+    }
+
+    private func finishHandoff(_ snapshot: [String: Any]) {
+        applyGain(snapshot)
+        nowPlaying()
+        topUpUpcoming(snapshot: snapshot)
         updatePlaybackStatus()
         requestRadio()
     }
@@ -805,24 +904,43 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         wantsPlayback = false
         resumeAfterRadio = false
         resumeAfterInterruption = false
+        synchronizePlayback()
         updatePlaybackStatus()
     }
     func togglePlayback() { playing ? pause() : resume() }
     func advance() {
         _ = beginPlaybackIntent()
+        synchronizePlayback()
         let snapshot = command(["op": "next"])
         guard !snapshot.isEmpty else { return }
         recovery.beginExplicitPlayback()
-        if snapshot["continue"] as? Bool == true {
-            rebuild(start: playing, snapshot: snapshot)
-        } else {
+        guard snapshot["continue"] as? Bool == true else {
             player.pause()
             reachedQueueEnd()
+            return
         }
+
+        // A manual skip can use the buffer that would play at a natural end.
+        // Retire the skipped item without reporting it as a completed listen.
+        if let item = sequence.active, player.currentItem === item,
+           let next = sequence.entries.dropFirst().first, next.item.status != .failed,
+           let song = snapshot["current"] as? [String: Any], next.songID == song["id"] as? String {
+            retireActiveItem()
+            player.advanceToNextItem()
+            if player.currentItem === next.item {
+                if !playing { player.pause() }
+                else if player.timeControlStatus == .paused { player.playImmediately(atRate: 1) }
+                setCurrent(song)
+                finishHandoff(snapshot)
+                return
+            }
+        }
+        rebuild(start: playing, snapshot: snapshot)
     }
     /// Past three seconds the core restarts the song instead of going back (it says `restart`).
     func previous() {
         _ = beginPlaybackIntent()
+        synchronizePlayback()
         recovery.beginExplicitPlayback()
         let start = playing
         let snapshot = command(["op": "previous", "position": elapsed])
@@ -838,10 +956,12 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         nowPlaying()
     }
     func reportProgress(position: Double? = nil, duration: Double? = nil, finished: Bool = false) {
-        guard let core, let id = currentSong["id"] as? String else { return }
+        guard let core, let id = currentSong["id"] as? String,
+              finished || (sequence.active != nil && player.currentItem === sequence.active) else { return }
         try? core.playbackProgress(epoch: playbackEpoch, songId: id, position: position ?? elapsed, duration: duration ?? self.duration, playing: finished || (playing && player.timeControlStatus == .playing && player.rate > 0))
     }
     func nowPlaying() {
+        guard player.currentItem === sequence.active else { return }
         let rate = playing && player.timeControlStatus == .playing ? player.rate : 0
         var info: [String: Any] = [MPMediaItemPropertyTitle: current, MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed, MPNowPlayingInfoPropertyPlaybackRate: rate]
         if let artist = currentSong["artist"] as? String, !artist.isEmpty { info[MPMediaItemPropertyArtist] = artist }

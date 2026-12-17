@@ -56,7 +56,13 @@ belong in native settings or test command lines.
 1. Under LiveContainer, play, lock the phone, pause for over 30 seconds, then resume
    from the lock screen. Repeat after switching to another app.
 2. While locked, let several tracks finish through priority and main queues.
-   Confirm auto-advance continues without foregrounding the app.
+   Confirm auto-advance continues without foregrounding the app. Compare the
+   Lock Screen title, artwork and remaining time with the song you hear. Repeat
+   in Now Playing and the mini-player with downloaded songs and streams. Check
+   a track with several seconds of trailing silence, a quiet fade and a pause
+   before a final note. The silent tail should be short and the final note
+   should play. Skip twice in quick succession, change Play Next, repeat a song,
+   then turn repeat and Autoplay off. The last song should stop at zero remaining.
 3. Listen to a continuous album on iPhone and mypc, including real Navidrome Opus/AAC.
    Repeat with shuffle/repeat and priority insertions. Silent WAV tests cannot
    establish whether real audio has a gap. Check a cold Opus stream, a seek near

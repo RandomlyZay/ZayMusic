@@ -9,6 +9,7 @@ import Observation
     var buffering = false
     var autoplay = true
     var currentSong: [String: Any] = [:]
+    var playbackEpoch: UInt64 = 0
     var shuffleOn = false
     var repeatMode = "off"
     var radioError = ""

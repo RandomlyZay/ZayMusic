@@ -226,3 +226,19 @@ are historical where they describe a supported web client or hosted Linux CI.
   Compare the assembled file with the total in `Content-Range`, then run the
   same catalog and decoder checks. Pause and the existing Wi-Fi and cellular
   policy apply to both kinds of transfer.
+
+## iPhone track transitions
+
+- Keep each prepared player item with its queue song ID in order. The native
+  current item tells us which song has started. An end notification can reach
+  the main actor before or after that change. Consume each departed item once,
+  including when repeat creates distinct items for the same song. Reject a
+  prepared item if its ID no longer matches the core's next song.
+- Use the same playback boundary for AVQueuePlayer, seeking, progress, history
+  and the Lock Screen. After playback starts, decode up to the final ten seconds
+  independently. Only shorten a verified tail with at least 0.8 seconds below
+  −70 dBFS on every channel. Keep 0.2 seconds after the last sound. Preserve the
+  original duration when the probe is all silence, incomplete or inconsistent.
+- The analysis never rewrites music. For a stream, the phone requests a 96 KiB
+  prefix and up to 1.5 MiB at the end after the opening buffer. A missing range
+  fails the probe. A late result belongs only to the player item that requested it.
