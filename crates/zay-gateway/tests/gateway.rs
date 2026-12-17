@@ -539,13 +539,15 @@ async fn cross_site_browser_requests_are_refused() {
         .await
         .unwrap();
     assert_eq!(sneaky.status(), 403);
-    let config = http
-        .get(format!("{gateway}/api/native/config"))
-        .header(header::ORIGIN, "https://evil.example")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(config.status(), 403);
+    for path in ["/api/native/config", "/source.json"] {
+        let response = http
+            .get(format!("{gateway}{path}"))
+            .header(header::ORIGIN, "https://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403);
+    }
     assert!(log.lock().unwrap().is_empty());
 
     // Native clients send their own server origin on writes, or none at all.
@@ -589,6 +591,8 @@ async fn gateway_endpoints_and_unknown_routes() {
 
     for (method, path, status) in [
         ("GET", "/settings", 404),
+        ("GET", "/releases/source.json", 404),
+        ("POST", "/source.json", 405),
         ("GET", "/rest", 404),
         ("GET", "/api/fetch", 404),
         ("PUT", "/rest/ping", 405),

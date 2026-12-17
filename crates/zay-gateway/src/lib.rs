@@ -159,6 +159,7 @@ pub fn router(config: Config) -> Router {
     Router::new()
         .route("/", get(root))
         .route("/healthz", get(healthz))
+        .route("/source.json", get(livecontainer_source))
         .route("/api/native/config", get(native_config))
         .route("/rest/{*path}", any(proxy::rest))
         .route("/api/fetch/{*path}", any(proxy::fetch))
@@ -172,9 +173,28 @@ async fn root() -> Response {
         json!({
             "name": "ZayMusic gateway",
             "clients": "native",
-            "endpoints": ["/healthz", "/rest/*", "/api/fetch/*", "/api/native/config"],
+            "endpoints": ["/healthz", "/rest/*", "/api/fetch/*", "/api/native/config", "/source.json"],
         }),
     )
+}
+
+/// LiveContainer refreshes a stable URL. Open the latest atomically published
+/// file on every request and keep URLSession from reusing an older release.
+async fn livecontainer_source(headers: axum::http::HeaderMap) -> Response {
+    if let Err(response) = guard::same_origin(&headers) {
+        return response;
+    }
+    match tokio::fs::read("releases/source.json").await {
+        Ok(source) => (
+            [
+                (header::CONTENT_TYPE, "application/json"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            source,
+        )
+            .into_response(),
+        Err(_) => error(StatusCode::NOT_FOUND, "No release available"),
+    }
 }
 
 async fn healthz(axum::extract::State(state): axum::extract::State<State>) -> Response {

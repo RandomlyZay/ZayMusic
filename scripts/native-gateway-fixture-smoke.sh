@@ -3,8 +3,10 @@
 # NATIVE_GATEWAY_IMAGE=<tag> tests a built image; otherwise the release binary.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+ROOT=$PWD
 mkdir -p build
 TASK_DATA=$(mktemp -d)
+mkdir -m 755 "$TASK_DATA/releases"
 TASK_CONTAINER=''
 cleanup() {
   if [[ -n "$TASK_CONTAINER" ]]; then docker rm -f "$TASK_CONTAINER" >/dev/null 2>&1 || true; fi
@@ -23,16 +25,20 @@ FAKE_ENV=(HOST=127.0.0.1 PORT="$TASK_PORT" NAVIDROME_URL="$FIXTURE_URL" ZAYFETCH
   PUBLIC_REMOTE_BROWSER_URL=https://fixture.invalid:8446/vnc.html)
 if [[ -n "${NATIVE_GATEWAY_IMAGE:-}" ]]; then
   TASK_CONTAINER="zaymusic-gateway-fixture-$$"
-  docker run --rm --name "$TASK_CONTAINER" --network host "${FAKE_ENV[@]/#/--env=}" \
+  docker run --rm --name "$TASK_CONTAINER" --network host \
+    -v "$TASK_DATA/releases:/app/releases:ro,z" "${FAKE_ENV[@]/#/--env=}" \
     "$NATIVE_GATEWAY_IMAGE" > build/gateway-fixture-app.log 2>&1 &
 else
   cargo build --locked --release -p zay-gateway
-  env "${FAKE_ENV[@]}" target/release/zay-gateway > build/gateway-fixture-app.log 2>&1 &
+  (cd "$TASK_DATA" && exec env "${FAKE_ENV[@]}" "$ROOT/target/release/zay-gateway") \
+    > build/gateway-fixture-app.log 2>&1 &
 fi
 APP_PID=$!
-python3 - "http://127.0.0.1:$TASK_PORT" <<'PY'
+python3 - "http://127.0.0.1:$TASK_PORT" "$TASK_DATA/releases" <<'PY'
 import json, sys, time, urllib.error, urllib.request
+from pathlib import Path
 base = sys.argv[1]
+releases = Path(sys.argv[2])
 
 def call(path, data=None, headers=None, method=None):
     request = urllib.request.Request(base + path, data=data, headers=headers or {}, method=method)
@@ -71,4 +77,20 @@ events = json.loads(call('/api/fetch/__fixture/state')[2])['events']
 check('repeated form fields', status == 200 and {'star:song:fixture-1', 'star:song:fixture-2'} <= set(events))
 check('cross-site refused', call('/rest/star', form, {'origin': 'https://evil.invalid'})[0] == 403)
 check('traversal refused', call('/api/fetch/%2e%2e/rest/ping')[0] == 400)
+
+# The publisher replaces the file while the gateway stays up. Both the
+# canonical address and an existing subscription must follow the rename.
+check('source missing', call('/source.json')[0] == 404)
+for build in ('A', 'B'):
+    staged = releases / '.source.json.tmp'
+    payload = json.dumps({'apps': [{'versions': [{'buildNumber': build}]}]}).encode()
+    staged.write_bytes(payload)
+    staged.chmod(0o644)
+    staged.replace(releases / 'source.json')
+    for path in ('/source.json', '/source.json?live=1'):
+        status, headers, body = call(path)
+        check(f'source {build} {path}', status == 200 and body == payload
+              and headers.get_content_type() == 'application/json' and headers['cache-control'] == 'no-store')
+status, headers, body = call('/source.json', method='HEAD')
+check('source HEAD', status == 200 and not body and headers['cache-control'] == 'no-store')
 PY

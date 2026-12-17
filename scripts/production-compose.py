@@ -34,6 +34,8 @@ services["zayfetch"]["volumes"] = [
 services["browser"]["volumes"] = ["./browser/data:/data:z"]
 services["browser"]["ports"] = ["127.0.0.1:6080:6080"]
 services["zaymusic"]["ports"] = ["127.0.0.1:3847:3000"]
+# Mount the directory so atomic replacements of source.json are visible immediately.
+services["zaymusic"]["volumes"] = ["./releases:/app/releases:ro,z"]
 services["zaymusic"]["environment"].update(
     BUILD_SHA=Revision(revision), PUBLIC_REMOTE_BROWSER_URL="https://fedora-server.tailfc5dc.ts.net:8446/vnc.html")
 print(yaml.safe_dump(project, sort_keys=False))

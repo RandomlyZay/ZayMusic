@@ -83,8 +83,11 @@ cargo test --locked -p zay-core
 The iPhone uses `https://fedora-server.tailfc5dc.ts.net:8445` over Tailscale.
 Port 8446 on the same host exposes the managed browser for account recovery.
 LiveContainer gets ZayMusic updates from the
-[production source](https://fedora-server.tailfc5dc.ts.net:8445/source.json).
-Keep `/source.json` and `/releases/` available when updating the gateway.
+[production source](https://fedora-server.tailfc5dc.ts.net:8445/source.json?live=1).
+The gateway reads `releases/source.json` from a read-only directory mount on
+each refresh and sends `Cache-Control: no-store`. Let the root proxy handle
+`/source.json`. Keep the separate Tailscale Serve file route for `/releases/`
+so versioned IPAs and the icon remain available.
 
 Build and test on the local build machine. Transfer the tested gateway and
 ZayFetch images to the host and tag them `zaymusic-zaymusic:<revision>` and
