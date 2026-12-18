@@ -32,10 +32,12 @@ The IPA build fails if an icon it names is missing.
 The build fails unless the app links the iOS 26 or newer SDK (the system glass design
 depends on it), keeps iOS 17 as its minimum, declares background audio and is unsigned.
 
-There is no iPhone simulator on Linux, so layout, gestures, audio, background behavior
-and everything under "Prioritized device checklist" can only be proven on the iPhone.
-The last simulator run was macOS run 40991220776 at 98ab134: 18 unit and 4 UI tests
-passed and 26 captures were reviewed. Screens have changed since.
+For local layout, navigation and control-wiring checks, follow the iPhone Simulator
+workflow in AGENTS.md's Checks section. Simulator runs use offline fixtures and do not
+prove real audio routing, background playback, network or LiveContainer behavior; the
+"Prioritized device checklist" below still needs the iPhone. The last macOS simulator
+run was run 40991220776 at 98ab134: 18 unit and 4 UI tests passed and 26 captures were
+reviewed. Screens have changed since.
 
 ## Linux
 
@@ -150,12 +152,8 @@ belong in native settings or test command lines.
 ## Local validation
 
 Every check runs locally. Nothing starts a GitHub runner, and no PR is needed.
-
-```sh
-./scripts/native-local-checks.sh
-```
-
-Scopes `ios`, `gateway` and `services` run part of it:
+Run `buildbox verify` on the working tree or `buildbox gate <commit>` on a clean
+commit. For one area, run `buildbox run ./scripts/native-local-checks.sh <scope>` with:
 
 - `ios`: the Rust core's tests, the generated Swift bridge and the app's Foundation-only
   logic on Linux, then the whole app and both test bundles compiled against the real iOS

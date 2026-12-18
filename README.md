@@ -68,12 +68,9 @@ Dev talks to loopback URLs (`http://127.0.0.1:4533`, `http://127.0.0.1:8081`). P
 
 ## Tests
 
-```bash
-./scripts/native-local-checks.sh            # all: native + gateway + services
-./scripts/native-local-checks.sh gateway    # gateway unit/mock tests, clippy, image + fixture smoke
-cargo test --locked -p zay-gateway
-cargo test --locked -p zay-core
-```
+Run `buildbox verify` to check the current working tree, or `buildbox gate <commit>`
+for the full check on a clean commit before it ships. For one area, run
+`buildbox run ./scripts/native-local-checks.sh <ios|gateway|services>`.
 
 `./scripts/native-gateway-fixture-smoke.sh` runs the gateway (binary, or
 `NATIVE_GATEWAY_IMAGE=<tag>`) in front of the loopback fixture with fake credentials.
@@ -119,7 +116,7 @@ rechecks each file and its current memberships before permanent deletion.
 
 | File | Where | Purpose |
 |---|---|---|
-| `.env.example` | repo + bundle | fake values, documented |
+| `.env.example` | repo | fake values, documented |
 | `dev.env` | devbox only (gitignored) | local secrets + loopback URLs |
 | `.env` | host only (mode 600) | real secrets — never committed |
 
