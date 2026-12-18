@@ -6,7 +6,7 @@
 
 # NOTES
 
-Decisions and deviations made while implementing PLAN.md.
+Decisions and deviations made during implementation.
 
 ## Decisions
 

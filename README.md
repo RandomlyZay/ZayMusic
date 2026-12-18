@@ -10,7 +10,7 @@
 
 Self-hosted music app: YouTube Music’s library depth, a Spotify-quality interface, zero subscriptions. Runs on a home server, reachable over Tailscale, played through native iOS and Linux clients.
 
-See [PLAN.md](./PLAN.md) for the full architecture and constraints.
+See [AGENTS.md](./AGENTS.md) for how it is built, checked and deployed.
 
 ## Stack
 
