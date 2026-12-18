@@ -5,6 +5,7 @@ import SwiftUI
 /// search. Everything the core can answer runs off the main thread through `Catalog`.
 struct SearchScreen: View {
     @Environment(Music.self) private var music
+    @EnvironmentObject private var router: Router
     @StateObject private var omnibar = Catalog(page: "Omnibar")
     @StateObject private var library = Catalog(page: "Search")
     @StateObject private var genres = Catalog(page: "Genres")
@@ -29,6 +30,8 @@ struct SearchScreen: View {
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
         .onSubmit(of: .search, submit)
+        .onAppear { router.searchText = query }
+        .onChange(of: query) { _, value in router.searchText = value }
         .task { await start() }
         .task(id: request) {
             guard !Task.isCancelled else { return }

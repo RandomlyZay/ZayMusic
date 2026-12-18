@@ -23,7 +23,13 @@ enum CatalogChange {
     @Published private(set) var extra: [String: Any] = [:]
     @Published private(set) var loading = false
     @Published private(set) var loaded = false
-    @Published private(set) var error: String?
+    @Published private(set) var error: String? {
+        didSet {
+            if error != oldValue, let error, !error.isEmpty {
+                ReportLog.shared.recordError(error, type: "catalog")
+            }
+        }
+    }
     @Published private(set) var offline = false
     @Published private(set) var hasCollectionCopy = false
     @Published private(set) var savingPlaylist = false

@@ -21,6 +21,16 @@ final class NativeEnvironment {
     static let shared = NativeEnvironment()
     let core: NativeCore?
     let downloads: BackgroundDownloads?
+    let server: String
+    private(set) var reportServerOverride: String?
+    var reportServer: String { reportServerOverride ?? server }
+
+    #if DEBUG
+    func setReportServerOverride(_ value: String?) {
+        reportServerOverride = value
+    }
+    #endif
+
     private init() {
         let server: String
         #if DEBUG
@@ -30,6 +40,7 @@ final class NativeEnvironment {
         #else
         server = configuredServer()
         #endif
+        self.server = server
         let live = try? NativeCore(server: server, directory: nativeServerDirectory(for: server).path)
         core = live
         // Previous builds let a manually entered browser URL override the sign-in destination.

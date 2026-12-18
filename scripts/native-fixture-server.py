@@ -79,6 +79,7 @@ def reset_management():
         'albumSaves': [],
         # Fake query strings only, so drivers can tell which search a reload repeated.
         'searches': [],
+        'reports': [],
         'cookieLines': 0,
     })
     for item in STATE['imports']:
@@ -406,7 +407,24 @@ class Handler(BaseHTTPRequestHandler):
         if path == '__fixture/state':
             return 200, {'events': STATE['events'], 'jobs': STATE['jobs'], 'imports': STATE['imports'], 'starred': {k: list(v) for k, v in STATE['starred'].items()},
                          'albumSaves': STATE['albumSaves'], 'cookies': STATE['cookies'], 'oauthPending': STATE['oauthPending'],
-                         'searches': STATE['searches'], 'cookieLines': STATE['cookieLines']}
+                         'searches': STATE['searches'], 'reports': STATE['reports'], 'cookieLines': STATE['cookieLines']}
+        if path in ('agent-reports', 'api/agent-reports') and method == 'POST':
+            report = json_body()
+            report_id = report.get('id') if isinstance(report, dict) else None
+            if not isinstance(report_id, str) or not report_id:
+                return 400, {'detail': 'Invalid report id'}
+            STATE['reports'].append({
+                'id': report_id,
+                'app': report.get('app'),
+                'note': report.get('note'),
+                'screen': report.get('screen'),
+                'has_screenshot': isinstance(report.get('screenshot'), str) and bool(report.get('screenshot')),
+                'ui_state': report.get('ui_state'),
+                'recent_errors': report.get('recent_errors'),
+                'recent_requests': report.get('recent_requests'),
+            })
+            event(f'agent-report:{report_id}')
+            return 201, {'ok': True, 'id': report_id}
         if path == 'youtube/cookies':
             cookies = STATE['cookies']
             if method == 'POST':

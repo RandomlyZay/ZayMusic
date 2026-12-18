@@ -91,7 +91,9 @@ ZayFetch images to the host and tag them `zaymusic-zaymusic:<revision>` and
 `zaymusic-zayfetch:<revision>`. Generate the production compose file with
 `python3 scripts/production-compose.py <revision>`. Install it as
 `~/services/zaymusic/docker-compose.yml` alongside the host's private environment
-and persistent music, Navidrome, ZayFetch and browser directories. Run
+and persistent music, Navidrome, ZayFetch and browser directories. Create the
+in-app reports directory on the host first: `mkdir -p ~/agent-reports/zaymusic`.
+Run
 `docker compose up -d --no-build --pull never` there. Keep the previous compose
 file and tags for rollback. Verify the revision at `/healthz`, then check
 `/rest/ping?f=json`, `/api/fetch/healthz` and ranged requests to

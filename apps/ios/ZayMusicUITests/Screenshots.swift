@@ -403,6 +403,26 @@ final class Screenshots: XCTestCase {
         XCTAssertFalse(app.buttons["Remove download"].exists)
     }
 
+    func testReportProblemSheetSends() {
+        let app = launchFixtures()
+        openSettings(app: app)
+        let row = app.buttons["report-problem"]
+        reveal(row, app: app)
+        row.tap()
+        XCTAssertTrue(app.navigationBars["Report a problem"].waitForExistence(timeout: 10))
+        let field = app.descendants(matching: .any)["report-note"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("Playback stopped after switching to headphones.")
+        capture("ReportProblemSheet", app: app)
+        let send = app.buttons["report-send"]
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        send.tap()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.navigationBars["Report a problem"])
+        waitForExpectations(timeout: 15)
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
+    }
+
     func testManagementScreens() {
         let app = launchFixtures()
         openSettings(app: app)

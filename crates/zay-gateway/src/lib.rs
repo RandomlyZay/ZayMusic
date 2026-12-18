@@ -14,10 +14,11 @@
 
 mod guard;
 mod proxy;
+mod reports;
 
 use std::{
     fmt,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -25,7 +26,7 @@ use std::{
 use axum::{
     http::{header, StatusCode},
     response::{IntoResponse, Response},
-    routing::{any, get},
+    routing::{any, get, post},
     Router,
 };
 use serde_json::json;
@@ -42,6 +43,9 @@ pub struct Config {
     pub build_sha: String,
     /// Optional public noVNC address shown by the native settings screens.
     pub remote_browser_url: Option<String>,
+    /// Directory where in-app reports are written; the production host binds
+    /// `~/agent-reports/zaymusic` here.
+    pub agent_reports_dir: PathBuf,
 }
 
 impl Config {
@@ -69,8 +73,21 @@ impl Config {
             zayfetch_token: var("ZAYFETCH_TOKEN"),
             build_sha: build_sha(&var("BUILD_SHA")),
             remote_browser_url,
+            agent_reports_dir: agent_reports_dir(&var("AGENT_REPORTS_DIR")),
         })
     }
+}
+
+fn agent_reports_dir(env: &str) -> PathBuf {
+    if !env.trim().is_empty() {
+        return PathBuf::from(env.trim());
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home.trim()).join("agent-reports/zaymusic");
+        }
+    }
+    PathBuf::from("/agent-reports")
 }
 
 impl fmt::Debug for Config {
@@ -83,6 +100,7 @@ impl fmt::Debug for Config {
             .field("zayfetch_token", &"[REDACTED]")
             .field("build_sha", &self.build_sha)
             .field("remote_browser_url", &self.remote_browser_url)
+            .field("agent_reports_dir", &self.agent_reports_dir)
             .finish()
     }
 }
@@ -161,6 +179,7 @@ pub fn router(config: Config) -> Router {
         .route("/healthz", get(healthz))
         .route("/source.json", get(livecontainer_source))
         .route("/api/native/config", get(native_config))
+        .route("/api/agent-reports", post(reports::create))
         .route("/rest/{*path}", any(proxy::rest))
         .route("/api/fetch/{*path}", any(proxy::fetch))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "Not found") })
@@ -173,7 +192,7 @@ async fn root() -> Response {
         json!({
             "name": "ZayMusic gateway",
             "clients": "native",
-            "endpoints": ["/healthz", "/rest/*", "/api/fetch/*", "/api/native/config", "/source.json"],
+            "endpoints": ["/healthz", "/rest/*", "/api/fetch/*", "/api/native/config", "/api/agent-reports", "/source.json"],
         }),
     )
 }

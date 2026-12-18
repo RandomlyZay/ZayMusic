@@ -1,8 +1,9 @@
 //! Gateway behaviour against in-process fake upstreams. Only fake credentials.
 
 use std::{
+    path::PathBuf,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use axum::{
@@ -143,7 +144,21 @@ fn config(navidrome: &str, zayfetch: &str) -> Config {
         zayfetch_token: TOKEN.into(),
         build_sha: "test-sha".into(),
         remote_browser_url: Some("https://box.example:8446/vnc.html".into()),
+        agent_reports_dir: std::env::temp_dir().join(format!(
+            "zaymusic-gateway-reports-unused-{}",
+            std::process::id()
+        )),
     }
+}
+
+fn report_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "zaymusic-gateway-reports-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
 }
 
 /// Gateway in front of one fake upstream serving both services.
@@ -558,6 +573,169 @@ async fn cross_site_browser_requests_are_refused() {
         }
         assert_eq!(request.send().await.unwrap().status(), 200);
     }
+}
+
+#[tokio::test]
+async fn agent_reports_write_json_and_screenshot_and_prune_old_files() {
+    let dir = report_dir();
+    let mut gateway_config = config("http://127.0.0.1:9", "http://127.0.0.1:9");
+    gateway_config.agent_reports_dir = dir.clone();
+    let gateway = serve(zay_gateway::router(gateway_config)).await;
+    let http = client();
+    let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
+    let report = serde_json::json!({
+        "id": "fixture-report-1",
+        "created_at": "2026-12-18T14:22:05.123+00:00",
+        "app": "ZayMusic",
+        "build": "deadbeef",
+        "platform": "iOS 27.2",
+        "user_agent": "ZayMusic/deadbeef (iOS 27.2)",
+        "viewport": {"width": 402, "height": 874},
+        "device_pixel_ratio": 3,
+        "screen": "Settings · Report a problem sheet",
+        "ui_state": {
+            "current_track": {"id": "song-1", "title": "Fixture song", "artist": "ZayMusic"},
+            "queue": {"queue": [{"id": "song-1"}, {"id": "song-2"}]},
+            "labels": [{"id": "label-1", "name": "Labels"}],
+            "search_text": "private search words allowed for ZayMusic"
+        },
+        "note": "Playback stopped after switching to headphones.",
+        "recent_errors": [{"type": "error", "message": "Server unreachable", "stack": ["frame"]}],
+        "recent_requests": [{"method": "GET", "path": "/api/fetch/search?q=fixture", "status": 200, "duration_ms": 4, "error": null}],
+        "screenshot": format!("data:image/png;base64,{}", base64(&png)),
+    });
+
+    let old_json = dir.join("20250101-000000-old-report.json");
+    let old_png = dir.join("20250101-000000-old-report.png");
+    let unrelated = dir.join("keep-me.txt");
+    std::fs::create_dir_all(&dir).unwrap();
+    for path in [&old_json, &old_png, &unrelated] {
+        std::fs::write(path, b"old").unwrap();
+    }
+    let old_time = SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60);
+    for path in [&old_json, &old_png, &unrelated] {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
+    }
+
+    let post = |body: String, origin: Option<&str>| {
+        let mut request = http
+            .post(format!("{gateway}/api/agent-reports"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body);
+        if let Some(origin) = origin {
+            request = request.header(header::ORIGIN, origin);
+        }
+        request
+    };
+    let refused = post(report.to_string(), Some("https://evil.example"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 403);
+    assert!(old_json.exists(), "a refused request must not write or prune");
+
+    let invalid = post(
+        serde_json::json!({"id": "../escape", "screenshot": null}).to_string(),
+        None,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(invalid.status(), 400);
+
+    let bad_png = post(
+        serde_json::json!({"id": "bad-png", "screenshot": "data:image/png;base64,aGVsbG8="})
+            .to_string(),
+        None,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(bad_png.status(), 400);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "bad requests write nothing");
+
+    let response = post(report.to_string(), Some(gateway.as_str()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 201);
+    let reply: serde_json::Value =
+        serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(reply, serde_json::json!({"ok": true, "id": "fixture-report-1"}));
+
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    let json_name = names
+        .iter()
+        .find(|name| name.ends_with("-fixture-report-1.json"))
+        .expect("report JSON written")
+        .clone();
+    let png_name = json_name.replace(".json", ".png");
+    assert!(names.contains(&png_name), "screenshot written beside the report");
+    assert!(json_name.len() == "YYYYMMDD-HHMMSS-fixture-report-1.json".len());
+    assert!(json_name.as_bytes()[8] == b'-' && json_name.as_bytes()[15] == b'-');
+    assert!(!old_json.exists(), "report older than 30 days is pruned");
+    assert!(!old_png.exists(), "old screenshot is pruned");
+    assert!(unrelated.exists(), "unrelated files are never deleted");
+    assert_eq!(std::fs::read(dir.join(&png_name)).unwrap(), png);
+
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join(&json_name)).unwrap()).unwrap();
+    for key in [
+        "id",
+        "created_at",
+        "app",
+        "build",
+        "platform",
+        "user_agent",
+        "viewport",
+        "device_pixel_ratio",
+        "screen",
+        "ui_state",
+        "note",
+        "recent_errors",
+        "recent_requests",
+    ] {
+        assert_eq!(saved[key], report[key], "{key} is kept for ZayMusic");
+    }
+    assert_eq!(saved["screenshot"], serde_json::json!(png_name));
+    println!(
+        "AGENT_REPORT_SAMPLE {}",
+        serde_json::to_string_pretty(&saved).unwrap()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        out.push(TABLE[(b[0] >> 2) as usize] as char);
+        out.push(TABLE[(((b[0] & 0x03) << 4) | (b[1] >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(((b[1] & 0x0f) << 2) | (b[2] >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(b[2] & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
 
 #[tokio::test]

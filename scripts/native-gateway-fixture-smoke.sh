@@ -7,6 +7,7 @@ ROOT=$PWD
 mkdir -p build
 TASK_DATA=$(mktemp -d)
 mkdir -m 755 "$TASK_DATA/releases"
+mkdir -m 755 "$TASK_DATA/agent-reports"
 TASK_CONTAINER=''
 cleanup() {
   if [[ -n "$TASK_CONTAINER" ]]; then docker rm -f "$TASK_CONTAINER" >/dev/null 2>&1 || true; fi
@@ -25,20 +26,26 @@ FAKE_ENV=(HOST=127.0.0.1 PORT="$TASK_PORT" NAVIDROME_URL="$FIXTURE_URL" ZAYFETCH
   PUBLIC_REMOTE_BROWSER_URL=https://fixture.invalid:8446/vnc.html)
 if [[ -n "${NATIVE_GATEWAY_IMAGE:-}" ]]; then
   TASK_CONTAINER="zaymusic-gateway-fixture-$$"
-  docker run --rm --name "$TASK_CONTAINER" --network host \
-    -v "$TASK_DATA/releases:/app/releases:ro,z" "${FAKE_ENV[@]/#/--env=}" \
+  # Container root maps to the invoking user under rootless Podman and can
+  # write the host-owned test directory either way.
+  docker run --rm --name "$TASK_CONTAINER" --network host --user 0:0 \
+    -v "$TASK_DATA/releases:/app/releases:ro,z" \
+    -v "$TASK_DATA/agent-reports:/agent-reports:z" \
+    --env=AGENT_REPORTS_DIR=/agent-reports "${FAKE_ENV[@]/#/--env=}" \
     "$NATIVE_GATEWAY_IMAGE" > build/gateway-fixture-app.log 2>&1 &
 else
   cargo build --locked --release -p zay-gateway
-  (cd "$TASK_DATA" && exec env "${FAKE_ENV[@]}" "$ROOT/target/release/zay-gateway") \
+  (cd "$TASK_DATA" && exec env "${FAKE_ENV[@]}" AGENT_REPORTS_DIR="$TASK_DATA/agent-reports" \
+    "$ROOT/target/release/zay-gateway") \
     > build/gateway-fixture-app.log 2>&1 &
 fi
 APP_PID=$!
-python3 - "http://127.0.0.1:$TASK_PORT" "$TASK_DATA/releases" <<'PY'
+python3 - "http://127.0.0.1:$TASK_PORT" "$TASK_DATA/releases" "$TASK_DATA/agent-reports" <<'PY'
 import json, sys, time, urllib.error, urllib.request
 from pathlib import Path
 base = sys.argv[1]
 releases = Path(sys.argv[2])
+reports = Path(sys.argv[3])
 
 def call(path, data=None, headers=None, method=None):
     request = urllib.request.Request(base + path, data=data, headers=headers or {}, method=method)
@@ -77,6 +84,18 @@ events = json.loads(call('/api/fetch/__fixture/state')[2])['events']
 check('repeated form fields', status == 200 and {'star:song:fixture-1', 'star:song:fixture-2'} <= set(events))
 check('cross-site refused', call('/rest/star', form, {'origin': 'https://evil.invalid'})[0] == 403)
 check('traversal refused', call('/api/fetch/%2e%2e/rest/ping')[0] == 400)
+report = {
+    'id': 'smoke-report', 'created_at': '2026-12-18T00:00:00.000+00:00', 'app': 'ZayMusic',
+    'build': 'fixture', 'platform': 'iOS 27.2', 'viewport': {'width': 402, 'height': 874},
+    'device_pixel_ratio': 3, 'screen': 'Settings', 'ui_state': {'search_text': 'fixture'},
+    'note': 'Fixture report', 'recent_errors': [], 'recent_requests': [],
+    'screenshot': 'data:image/png;base64,iVBORw0KGgoBAgME',
+}
+report_status, _, report_body = call('/api/agent-reports', json.dumps(report).encode(),
+                                     {'content-type': 'application/json'})
+report_files = list(reports.glob('*-smoke-report.*'))
+check('agent report', report_status == 201 and json.loads(report_body)['ok'] is True
+      and sorted(path.suffix for path in report_files) == ['.json', '.png'])
 
 # The publisher replaces the file while the gateway stays up. Both the
 # canonical address and an existing subscription must follow the rename.

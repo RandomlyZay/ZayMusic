@@ -48,6 +48,8 @@ struct LibraryScreen: View {
                 }
             }
         }
+        .onAppear { router.librarySearchText = text }
+        .onChange(of: text) { _, value in router.librarySearchText = value }
         .onChange(of: labels.map(\.id)) { _, ids in
             selectedLabels.removeAll { !ids.contains($0) }
             if ids.count < 2 { resetSelection() }

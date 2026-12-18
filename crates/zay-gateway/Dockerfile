@@ -21,10 +21,11 @@ RUN touch crates/zay-gateway/src/*.rs \
     && cargo build --release --locked -p zay-gateway --bin zay-gateway
 
 FROM debian:trixie-slim
-RUN useradd --system --uid 10001 --no-create-home zay-gateway
+RUN useradd --system --uid 10001 --no-create-home zay-gateway \
+    && install -d -o zay-gateway -g zay-gateway -m 0750 /agent-reports
 COPY --from=build /src/target/release/zay-gateway /usr/local/bin/zay-gateway
 WORKDIR /app
 USER zay-gateway
-ENV HOST=0.0.0.0 PORT=3000
+ENV HOST=0.0.0.0 PORT=3000 AGENT_REPORTS_DIR=/agent-reports
 EXPOSE 3000
 CMD ["zay-gateway"]

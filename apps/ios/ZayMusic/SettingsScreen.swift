@@ -5,6 +5,7 @@ struct SettingsScreen: View {
         Form {
             DownloadsSettings()
             AboutSettings()
+            ReportSettings()
         }
         .navigationTitle("Settings")
     }
@@ -37,12 +38,29 @@ private struct DownloadsSettings: View {
 private struct AboutSettings: View {
     var body: some View {
         Section("About") {
-            LabeledContent("Build", value: build)
+            LabeledContent("Build", value: appBuildString())
                 .accessibilityIdentifier("build-commit")
         }
     }
+}
 
-    private var build: String {
-        Bundle.main.object(forInfoDictionaryKey: "ZayBuild") as? String ?? "local"
+private struct ReportSettings: View {
+    @EnvironmentObject private var router: Router
+
+    var body: some View {
+        Section {
+            Button { router.showsReport = true } label: {
+                HStack(spacing: 12) {
+                    Label("Report a problem", systemImage: "exclamationmark.bubble")
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 0)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Report a problem")
+            .accessibilityIdentifier("report-problem")
+        }
     }
 }

@@ -66,8 +66,50 @@ struct CollectionRef: Hashable {
     @Published var libraryPath: [Route] = []
     @Published var showsPlayer = false
     @Published var showsQueue = false
+    @Published var showsReport = false
+    @Published var searchText = ""
+    @Published var librarySearchText = ""
+    @Published var reportPrefillNote = ""
+    @Published var reportAutoSend = false
     private var paths: [AppTab: ReferenceWritableKeyPath<Router, [Route]>] {
         [.home: \.homePath, .search: \.searchPath, .library: \.libraryPath]
+    }
+
+    init() {
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--report-sheet") || arguments.contains("--report-send-proof") {
+            homePath = [.settings]
+        }
+        #endif
+    }
+
+    /// Human-readable route and open sheet/dialog names for problem reports.
+    func reportScreen(presenter: Presenter) -> String {
+        var parts: [String] = [tab.title]
+        if let route = path(for: tab).wrappedValue.last {
+            switch route {
+            case .page(let name): parts.append(name)
+            case .settings: parts.append("Settings")
+            case .collection(let ref): parts.append(rowTitle(ref.seed))
+            case .labelMix: parts.append("Label mix")
+            case .discography: parts.append("Artist releases")
+            }
+        }
+        if let sheet = presenter.sheet {
+            switch sheet.content {
+            case .playlist: parts.append("Choose labels sheet")
+            case .tags: parts.append("Tag editor sheet")
+            }
+        }
+        if presenter.editingPlaylist {
+            parts.append(presenter.playlistID == nil ? "New label dialog" : "Rename label dialog")
+        }
+        if presenter.confirmation != nil { parts.append("Delete label dialog") }
+        if showsPlayer { parts.append("Now Playing sheet") }
+        if showsQueue { parts.append("Play queue sheet") }
+        if showsReport { parts.append("Report a problem sheet") }
+        return parts.joined(separator: " / ")
     }
 
     func path(for tab: AppTab) -> Binding<[Route]> {

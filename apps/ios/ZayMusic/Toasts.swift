@@ -33,6 +33,9 @@ import UIKit
     private var timer: Task<Void, Never>?
 
     func show(_ text: String, style: Style, undo: (() -> Void)? = nil) {
+        if style == .error {
+            ReportLog.shared.recordError(text, type: "error", stack: Thread.callStackSymbols)
+        }
         timer?.cancel()
         let toast = Message(text: text, style: style, undo: undo)
         message = toast

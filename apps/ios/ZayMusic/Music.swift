@@ -58,6 +58,8 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
     init(toasts: Toasts? = nil) {
         self.toasts = toasts ?? Toasts()
         super.init()
+        // Keep the native error ring alive from app start, before any screen opens.
+        _ = ReportLog.shared
         core = NativeEnvironment.shared.core
         downloads = NativeEnvironment.shared.downloads
         if let core {

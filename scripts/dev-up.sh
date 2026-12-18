@@ -10,7 +10,7 @@ if [ ! -f dev.env ]; then
   cp dev.env.example dev.env
 fi
 
-mkdir -p dev-music dev-navidrome dev-zayfetch/staging
+mkdir -p dev-music dev-navidrome dev-zayfetch/staging agent-reports/zaymusic
 
 compose() { docker compose -f docker-compose.yml -f docker-compose.dev.yml --env-file dev.env "$@"; }
 

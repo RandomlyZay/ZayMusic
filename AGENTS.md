@@ -88,6 +88,15 @@ From a worktree, keep data and `dev.env` anchored at `/home/isaiah/Projects/ZayM
   `https://fedora-server.tailfc5dc.ts.net:8445/source.json?live=1`. Verify the published
   build, notes and IPA SHA-256 afterwards.
 
+## In-app reports
+
+Reports land in `~/agent-reports/zaymusic/` on fedora-server. Before asking Isaiah for
+reproduction details, read his newest report: `ssh fedora-server ls -t ~/agent-reports/zaymusic | head`.
+
+The production compose file mounts that host directory into the gateway container at
+`/agent-reports`. Create it on fedora-server before deploying (`mkdir -p ~/agent-reports/zaymusic`);
+the gateway deletes reports older than 30 days on each write.
+
 ## UI direction
 
 When in doubt, copy Spotify’s UI and familiar music-app interaction patterns.

@@ -13,6 +13,7 @@ mod playback;
 pub mod playlists;
 pub mod queue;
 pub mod radio;
+mod report;
 pub mod search;
 mod sync;
 use model::Song;
@@ -20,6 +21,7 @@ use queue::Queue;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::{
+    collections::VecDeque,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -76,6 +78,7 @@ pub struct NativeCore {
     download_commit: Mutex<()>,
     playlist_mutations: Mutex<()>,
     art_misses: Mutex<std::collections::HashSet<String>>,
+    requests: Mutex<VecDeque<Value>>,
     server_job_failures: AtomicU64,
     base: url::Url,
     http: reqwest::blocking::Client,
@@ -169,6 +172,7 @@ impl NativeCore {
             download_commit: Mutex::new(()),
             playlist_mutations: Mutex::new(()),
             art_misses: Mutex::new(Default::default()),
+            requests: Mutex::new(VecDeque::new()),
             server_job_failures: AtomicU64::new(0),
             base,
             http,
@@ -529,14 +533,13 @@ impl NativeCore {
         method: String,
         parameters: String,
     ) -> Result<String> {
+        if !matches!(method.as_str(), "GET" | "POST" | "DELETE") {
+            return Err(err("Invalid method"));
+        }
         let mut url = self.endpoint(&service, &endpoint)?;
         let p: Value = serde_json::from_str(&parameters).map_err(|_| err("Invalid parameters"))?;
-        let mut req = match method.as_str() {
-            "POST" => self.http.post(url.clone()),
-            "DELETE" => self.http.delete(url.clone()),
-            "GET" => self.http.get(url.clone()),
-            _ => return Err(err("Invalid method")),
-        };
+        let mut req;
+        let display_path;
         if service == "rest" || method == "GET" {
             if let Some(obj) = p.as_object() {
                 for (k, v) in obj {
@@ -556,13 +559,14 @@ impl NativeCore {
                     }
                 }
             }
+            let query = url.query().map(str::to_owned);
             req = match method.as_str() {
                 "POST" if service == "rest" => {
-                    let form = url.query().unwrap_or("").to_owned();
+                    let form = query.clone().unwrap_or_default();
                     url.set_query(None);
                     let origin = url.origin().ascii_serialization();
                     self.http
-                        .post(url)
+                        .post(url.clone())
                         .header(reqwest::header::ORIGIN, origin)
                         .header(
                             reqwest::header::CONTENT_TYPE,
@@ -570,12 +574,21 @@ impl NativeCore {
                         )
                         .body(form)
                 }
-                "POST" => self.http.post(url),
-                "DELETE" => self.http.delete(url),
-                _ => self.http.get(url),
+                "POST" => self.http.post(url.clone()),
+                "DELETE" => self.http.delete(url.clone()),
+                _ => self.http.get(url.clone()),
+            };
+            display_path = match query {
+                Some(query) if !query.is_empty() => format!("{}?{query}", url.path()),
+                _ => url.path().to_owned(),
             };
         } else {
-            req = req.json(&p);
+            req = match method.as_str() {
+                "POST" => self.http.post(url.clone()).json(&p),
+                "DELETE" => self.http.delete(url.clone()).json(&p),
+                _ => self.http.get(url.clone()),
+            };
+            display_path = url.path().to_owned();
         }
         if method != "GET" {
             req = req.header(
@@ -583,21 +596,46 @@ impl NativeCore {
                 self.base.origin().ascii_serialization(),
             );
         }
-        let res = req.send().map_err(|_| err("Server unreachable"))?;
+        let started = std::time::Instant::now();
+        let res = req.send().map_err(|_| {
+            self.record_request(
+                &method,
+                display_path.clone(),
+                None,
+                started,
+                Some("Server unreachable".into()),
+            );
+            err("Server unreachable")
+        })?;
+        let status_code = res.status().as_u16();
         if !res.status().is_success() {
-            let status = res.status().as_u16();
             let body = res.json::<Value>().unwrap_or(Value::Null);
             let detail = body["detail"]
                 .as_str()
                 .or(body["message"].as_str())
                 .map(playback::sanitize_error)
                 .unwrap_or_default();
-            return Err(err(&if detail.is_empty() {
-                format!("Server returned HTTP {status}")
+            let message = if detail.is_empty() {
+                format!("Server returned HTTP {status_code}")
             } else {
-                format!("{detail} (HTTP {status})")
-            }));
+                format!("{detail} (HTTP {status_code})")
+            };
+            self.record_request(
+                &method,
+                display_path.clone(),
+                Some(status_code),
+                started,
+                Some(message.clone()),
+            );
+            return Err(err(&message));
         }
+        self.record_request(
+            &method,
+            display_path,
+            Some(status_code),
+            started,
+            None,
+        );
         let mut body: Value = res.json().map_err(|_| err("Invalid server response"))?;
         if service == "rest" {
             body = body["subsonic-response"].clone();
