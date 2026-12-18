@@ -13,7 +13,7 @@ Decisions and deviations made while implementing PLAN.md.
 - **yt-dlp pin:** `yt-dlp==2026.8.19` (exists on PyPI). PLAN’s example `2025.12.13` is not published under that exact string.
 - **Route paths:** OpenSubsonic proxy lives at `/rest/*` (not `/api/rest/*`); health at `/healthz` (not `/api/healthz`).
 - **Web Dockerfile context:** compose `context: .` + `dockerfile: apps/web/Dockerfile` (root workspace layout; context `./apps/web` cannot see `pnpm-workspace.yaml`).
-- **`BUILD_SHA`:** required on host deploy (README-DEPLOY step 4 writes it into `.env`); `/healthz` reads env or `/app-manifest.json`.
+- **`BUILD_SHA`:** set in the production compose environment on host deploy; `/healthz` reads env or `/app-manifest.json`.
 - **Player SSR:** `Audio` is constructed lazily in `ensureAudio()` — never on the server (Node has no `Audio`).
 - **ReplayGain on load:** applied inside `applySrcSync` for every new track; `onEnded` prefers preloaded src swap then `audio.play()`.
 - **Playlist reorder:** rewritten in place with `createPlaylist?playlistId=` (Navidrome replaces the songs and keeps the id). Delete+recreate is gone: it broke links and YouTube Music import links.
@@ -224,7 +224,6 @@ Decisions and deviations made while implementing PLAN.md.
 - `pnpm build` — adapter-node build succeeds; `sw.js` + `registerSW.js` present
 - `docker compose build zayfetch zaymusic` — both images build
 - `docker compose config` (+ dev override) — valid; loopback ports 4533/8081 on dev only
-- `./scripts/mkbundle.sh` — bundle asserts: no `.env`, no `docker-compose.dev.yml`, no audio files; yt-dlp pin recorded in `app-manifest.json`
 - Live stack smoke: `/healthz`, `/rest/*` JSON (plain + gzip client), `/api/fetch/*`; TLS via `tailscale serve` on 8445
 
 ## Follow-up: PLAN-UX Phase 1 (2026-10-08)

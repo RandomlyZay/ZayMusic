@@ -1,4 +1,4 @@
-# docker-compose.dev.yml  — LOCAL DEV ONLY. Never in the deploy bundle.
+# docker-compose.dev.yml  — LOCAL DEV ONLY. Never shipped to production.
 name: zaymusic
 services:
   navidrome:

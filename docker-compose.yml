@@ -60,7 +60,7 @@ services:
   # Managed session (§5.1): a real Chromium on the server that owns the
   # Google sign-in. noVNC (loopback only) lets a human sign in once; zayfetch
   # exports live cookies over CDP as they rotate. browser/data/ is a
-  # credential store — keep it gitignored and out of the deploy bundle.
+  # credential store — keep it gitignored and out of images.
   browser:
     build:
       context: ./services/browser

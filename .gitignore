@@ -11,7 +11,6 @@ dev.env
 dev-music/
 dev-navidrome/
 dev-zayfetch/
-deploy-bundle/
 music/
 navidrome/
 zayfetch/data/

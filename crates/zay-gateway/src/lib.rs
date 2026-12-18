@@ -109,8 +109,8 @@ fn public_url(value: &str) -> Option<String> {
     plain.then(|| url.into())
 }
 
-/// `BUILD_SHA` wins unless it is the `dev` placeholder; otherwise the deploy
-/// bundle's `app-manifest.json` (baked or mounted) supplies it.
+/// `BUILD_SHA` wins unless it is the `dev` placeholder; otherwise an
+/// `app-manifest.json` (baked or mounted) supplies it.
 fn build_sha(env: &str) -> String {
     if !env.is_empty() && env != "dev" {
         return env.into();
