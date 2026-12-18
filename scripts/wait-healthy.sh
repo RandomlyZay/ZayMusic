@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Polls https://fedora-server.tailfc5dc.ts.net/healthz until it reports EXPECT,
+# Polls https://fedora-server.tailfc5dc.ts.net:8445/healthz until it reports EXPECT,
 # or times out after 5 minutes.
 set -euo pipefail
-URL="${ZAY_HEALTH_URL:-https://fedora-server.tailfc5dc.ts.net/healthz}"
+URL="${ZAY_HEALTH_URL:-https://fedora-server.tailfc5dc.ts.net:8445/healthz}"
 EXPECT="${1:-}"
 [ -n "$EXPECT" ] || { echo "usage: wait-healthy.sh <sha-or-slug>" >&2; exit 2; }
 for i in $(seq 1 60); do

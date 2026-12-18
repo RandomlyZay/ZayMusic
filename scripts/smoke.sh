@@ -3,7 +3,7 @@
 # None of these assume a populated library — they must pass against an empty install.
 set -uo pipefail
 
-BASE="${SMOKE_BASE:-https://fedora-server.tailfc5dc.ts.net}"
+BASE="${SMOKE_BASE:-https://fedora-server.tailfc5dc.ts.net:8445}"
 PASS=0; FAIL=0; SKIP=0
 
 check() {
