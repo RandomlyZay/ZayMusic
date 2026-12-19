@@ -1,6 +1,6 @@
 import Foundation
 
-/// The commit/build string the app shows in Settings and puts in reports.
+/// The commit/build string the app puts in problem reports.
 func appBuildString(in bundle: Bundle = .main) -> String {
     bundle.object(forInfoDictionaryKey: "ZayBuild") as? String ?? "local"
 }

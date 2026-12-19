@@ -58,12 +58,13 @@ final class Screenshots: XCTestCase {
         back.tap()
         XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10))
     }
-    func openSettings(app: XCUIApplication) {
-        selectHome(app)
-        let gear = app.navigationBars.buttons["open-settings"]
-        XCTAssertTrue(gear.waitForExistence(timeout: 10))
-        gear.tap()
-        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
+    /// Opens one item from Your Library's options menu, where Downloads and reports live.
+    func openLibraryOption(_ name: String, app: XCUIApplication) {
+        select("Library", title: "Your Library", app: app)
+        app.buttons["library-sort"].tap()
+        let item = app.buttons[name]
+        XCTAssertTrue(item.waitForExistence(timeout: 10))
+        item.tap()
     }
     /// Home's title is a greeting by time of day, so match any of the three instead of a fixed title.
     let homeGreetings = ["Good morning", "Good afternoon", "Good evening"]
@@ -405,10 +406,7 @@ final class Screenshots: XCTestCase {
 
     func testReportProblemSheetSends() {
         let app = launchFixtures()
-        openSettings(app: app)
-        let row = app.buttons["report-problem"]
-        reveal(row, app: app)
-        row.tap()
+        openLibraryOption("report-problem", app: app)
         XCTAssertTrue(app.navigationBars["Report a problem"].waitForExistence(timeout: 10))
         let field = app.descendants(matching: .any)["report-note"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10))
@@ -420,32 +418,16 @@ final class Screenshots: XCTestCase {
         send.tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.navigationBars["Report a problem"])
         waitForExpectations(timeout: 15)
-        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Your Library"].waitForExistence(timeout: 10))
     }
 
     func testManagementScreens() {
         let app = launchFixtures()
-        openSettings(app: app)
-        XCTAssertFalse(app.switches["Autoplay"].exists)
-        XCTAssertFalse(app.switches["Single saves over cellular"].exists)
-        XCTAssertFalse(app.sliders["settings-volume"].exists)
-        XCTAssertFalse(app.buttons["Cycle repeat"].exists)
-        // Settings is the user's own preferences: no server job or trash admin, and About
-        // names the build without a version line.
-        XCTAssertFalse(app.staticTexts["Jobs"].exists)
-        XCTAssertFalse(app.staticTexts["Imports"].exists)
-        XCTAssertFalse(app.staticTexts["YouTube Playlists"].exists)
-        XCTAssertFalse(app.staticTexts["Recently Deleted"].exists)
-        XCTAssertFalse(app.staticTexts["Version"].exists)
-        XCTAssertTrue(app.staticTexts["Build"].exists)
-        XCTAssertTrue(app.descendants(matching: .any)["build-commit"].firstMatch.exists)
-        XCTAssertFalse(app.buttons["connection-status"].exists)
-        XCTAssertFalse(app.buttons["YouTube Music"].exists)
-        XCTAssertFalse(app.staticTexts["YouTube Music"].exists)
-        XCTAssertFalse(app.buttons["google-sign-in"].exists)
-        let downloads = app.buttons["Offline library"]
-        reveal(downloads, app: app)
-        downloads.tap()
+        // There is no Settings screen: Home has no gear, and Downloads opens from Library.
+        selectHome(app)
+        XCTAssertFalse(app.navigationBars.buttons["open-settings"].exists)
+        XCTAssertFalse(app.navigationBars.buttons["Settings"].exists)
+        openLibraryOption("Downloads", app: app)
         XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 10))
         assertDownloadSummary(app)
         app.buttons["downloads-pause"].tap()
@@ -455,7 +437,7 @@ final class Screenshots: XCTestCase {
         XCTAssertFalse(app.buttons["downloads-pause"].exists)
         resumeDownloads.tap()
         XCTAssertTrue(app.buttons["downloads-pause"].waitForExistence(timeout: 10))
-        tapBack(to: "Settings", app: app)
+        tapBack(to: "Your Library", app: app)
     }
     func testQueueSheetPreservesUnderlyingTab() {
         let app = launchFixtures()
@@ -643,10 +625,7 @@ final class Screenshots: XCTestCase {
         app.buttons["Delete label"].tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: renamed)
         waitForExpectations(timeout: 10)
-        openSettings(app: app)
-        XCTAssertFalse(app.switches["Autoplay"].exists)
-        capture("Settings", app: app)
-        tapBackToHome(app)
+        selectHome(app)
         let firstSong = app.buttons["row-fixture-1"]
         reveal(firstSong, app: app)
         firstSong.tap()

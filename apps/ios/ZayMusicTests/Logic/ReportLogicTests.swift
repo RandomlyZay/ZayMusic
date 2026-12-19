@@ -29,7 +29,7 @@ final class ReportLogicTests: XCTestCase {
             userAgent: "ZayMusic/deadbeef (iOS 27.2)",
             viewport: ["width": 402, "height": 874],
             devicePixelRatio: 3,
-            screen: "Settings · Report a problem sheet",
+            screen: "Library · Report a problem sheet",
             uiState: ["current_track": ["title": "Fixture song"],
                       "search_text": "fixture search",
                       "labels": [["name": "Fixture label"]]],

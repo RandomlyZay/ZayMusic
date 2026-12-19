@@ -72,7 +72,8 @@ clients use the same palette.
 ## iPhone (SwiftUI, iOS 17)
 
 - Home, Search and Library have independent navigation stacks. Home has recent music,
-  quick shuffles and a short set of recommendations. Settings lives on Home.
+  quick shuffles and a short set of recommendations. There is no Settings screen:
+  Library's options menu opens Downloads and Report a problem.
 - Search reads library matches and any saved results immediately, then uses
   YouTube Music’s live order for songs, albums and artists. A saved recording
   takes the matching upload’s position. If the original upload ID is known,
@@ -115,8 +116,8 @@ clients use the same palette.
   When space is limited, preserve downloaded
   music and prioritize liked songs.
 - The server address is fixed. Google authorization is renewed on the server.
-  The server manages its own browser session. Settings shows the offline library
-  and build number. Downloads shows sync progress, Pause or Resume, and storage usage.
+  The server manages its own browser session. Downloads shows sync progress, Pause or
+  Resume, and storage usage.
 
 ## Accessibility and test hooks
 

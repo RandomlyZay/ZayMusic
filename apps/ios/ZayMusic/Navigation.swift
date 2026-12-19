@@ -18,7 +18,6 @@ enum Route: Hashable {
     case collection(CollectionRef)
     case labelMix([CollectionRef])
     case discography(DiscographyRef)
-    case settings
 }
 
 /// Keep the same artist model in the tab path so releases arriving while
@@ -75,22 +74,12 @@ struct CollectionRef: Hashable {
         [.home: \.homePath, .search: \.searchPath, .library: \.libraryPath]
     }
 
-    init() {
-        #if DEBUG
-        let arguments = ProcessInfo.processInfo.arguments
-        if arguments.contains("--report-sheet") || arguments.contains("--report-send-proof") {
-            homePath = [.settings]
-        }
-        #endif
-    }
-
     /// Human-readable route and open sheet/dialog names for problem reports.
     func reportScreen(presenter: Presenter) -> String {
         var parts: [String] = [tab.title]
         if let route = path(for: tab).wrappedValue.last {
             switch route {
             case .page(let name): parts.append(name)
-            case .settings: parts.append("Settings")
             case .collection(let ref): parts.append(rowTitle(ref.seed))
             case .labelMix: parts.append("Label mix")
             case .discography: parts.append("Artist releases")
@@ -159,7 +148,6 @@ struct CollectionRef: Hashable {
     case .collection(let ref): return AnyView(CollectionScreen(collection: ref))
     case .labelMix(let labels): return AnyView(LabelMixScreen(labels: labels))
     case .discography(let ref): return AnyView(ArtistDiscographyScreen(catalog: ref.catalog, shelf: ref.shelf))
-    case .settings: return AnyView(SettingsScreen())
     }
 }
 

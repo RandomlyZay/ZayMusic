@@ -24,27 +24,8 @@ struct HomeScreen: View {
         }
         .task(id: warmIDs) { await music.preparePreview(warmIDs) }
         .navigationTitle(homeGreeting(hour: Calendar.current.component(.hour, from: Date())))
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { HomeSettingsButton() }
-        }
         .catalogLifecycle(catalog)
         .overlay { HomePlaceholder(catalog: catalog, hasContent: hasContent) }
-    }
-}
-
-/// Opened from Home; Settings no longer takes a tab.
-private struct HomeSettingsButton: View {
-    @EnvironmentObject private var router: Router
-
-    var body: some View {
-        Button { router.open(.settings) } label: {
-            Image(systemName: "gearshape")
-                .foregroundStyle(.primary)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .accessibilityLabel("Settings")
-        .accessibilityIdentifier("open-settings")
     }
 }
 

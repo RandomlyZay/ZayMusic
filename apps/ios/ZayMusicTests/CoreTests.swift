@@ -366,7 +366,7 @@ final class NativeCatalogTests: XCTestCase {
         let screen = Catalog(collection: collection)
         XCTAssertEqual(screen.title, "Artist")
         XCTAssertEqual(screen.kind, "songs", "An artist page's primary rows are popular songs")
-        router.open(.settings)
+        router.open(.page("Downloads"))
         router.select(.search)
         router.showsPlayer = true
         router.showsQueue = true
@@ -375,23 +375,23 @@ final class NativeCatalogTests: XCTestCase {
         XCTAssertFalse(router.showsQueue)
         XCTAssertEqual(router.searchPath, [.collection(collection)])
         router.select(.home)
-        XCTAssertEqual(router.homePath, [.settings])
+        XCTAssertEqual(router.homePath, [.page("Downloads")])
         router.select(.search)
         XCTAssertEqual(router.searchPath, [.collection(collection)])
         router.select(.search)
         XCTAssertTrue(router.searchPath.isEmpty)
-        XCTAssertEqual(router.homePath, [.settings])
+        XCTAssertEqual(router.homePath, [.page("Downloads")])
     }
     func testDeletingPlaylistRemovesItsDestinationsOnEveryTab() throws {
         let router = Router()
         let original = try XCTUnwrap(CollectionRef(kind: "playlists", row: ["id": "p", "name": "Original"]))
         let renamed = try XCTUnwrap(CollectionRef(kind: "playlists", row: ["id": "p", "name": "Renamed"]))
         XCTAssertEqual(original, renamed)
-        router.homePath = [.settings, .collection(original), .page("Albums")]
+        router.homePath = [.page("Downloads"), .collection(original), .page("Albums")]
         router.libraryPath = [.page("Playlists"), .collection(renamed)]
         router.searchPath = [.page("Liked Songs"), .labelMix([original, renamed])]
         router.playlistDeleted("p")
-        XCTAssertEqual(router.homePath, [.settings])
+        XCTAssertEqual(router.homePath, [.page("Downloads")])
         XCTAssertEqual(router.libraryPath, [.page("Playlists")])
         XCTAssertEqual(router.searchPath, [.page("Liked Songs")])
     }

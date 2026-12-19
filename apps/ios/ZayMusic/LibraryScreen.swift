@@ -44,7 +44,9 @@ struct LibraryScreen: View {
                     .accessibilityLabel("New label")
                     .accessibilityIdentifier("library-new-playlist")
                     .disabled(creating)
-                    LibraryOptions(sort: $sort) { router.open(.page("Downloads")) }
+                    LibraryOptions(sort: $sort,
+                                   openDownloads: { router.open(.page("Downloads")) },
+                                   reportProblem: { router.showsReport = true })
                 }
             }
         }
@@ -193,6 +195,7 @@ private struct LibrarySection: View {
 private struct LibraryOptions: View {
     @Binding var sort: String
     let openDownloads: () -> Void
+    let reportProblem: () -> Void
 
     var body: some View {
         Menu {
@@ -200,6 +203,8 @@ private struct LibraryOptions: View {
                 ForEach(LibraryScreen.sorts, id: \.id) { Text($0.title).tag($0.id) }
             }
             Button(action: openDownloads) { Label("Downloads", systemImage: "arrow.down.circle") }
+            Button(action: reportProblem) { Label("Report a problem", systemImage: "exclamationmark.bubble") }
+                .accessibilityIdentifier("report-problem")
         } label: {
             RowMenuLabel()
         }
