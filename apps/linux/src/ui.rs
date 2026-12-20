@@ -1,6 +1,7 @@
 //! Presentation helpers: artwork, rows and styling around stock GTK/libadwaita widgets.
 use relm4::gtk::{self, gdk, gio, glib, prelude::*};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     mpsc, Arc, Mutex,
@@ -46,12 +47,24 @@ impl Art {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct Job {
     item: String,
     px: u32,
     generation: Option<u64>,
-    target: glib::SendWeakRef<gtk::Picture>,
     backdrop: bool,
+}
+
+type Targets = Vec<glib::SendWeakRef<gtk::Picture>>;
+
+// Only art-related fields distinguish requests. Album siblings often
+// occupy an entire screen and share the same image at the same size.
+fn art_item(item: &Value) -> String {
+    serde_json::json!({
+        "artworkUrl":item["artworkUrl"], "coverArt":item["coverArt"], "albumId":item["albumId"],
+        "kind":item["kind"], "browseKind":item["browseKind"], "remote":item["remote"]
+    })
+    .to_string()
 }
 
 // A small sample of the actual album or artist art tints the header. Avoid
@@ -119,16 +132,19 @@ fn paint_header(picture: &gtk::Picture, [r, g, b]: [u8; 3]) {
 pub struct ArtLoader {
     jobs: mpsc::Sender<Job>,
     generation: Arc<AtomicU64>,
+    pending: Arc<Mutex<HashMap<Job, Targets>>>,
 }
 impl ArtLoader {
     pub fn new(core: Arc<NativeCore>) -> Self {
         let (jobs, receiver) = mpsc::channel::<Job>();
         let receiver = Arc::new(Mutex::new(receiver));
         let generation = Arc::new(AtomicU64::new(0));
+        let pending = Arc::new(Mutex::new(HashMap::<Job, Targets>::new()));
         for _ in 0..4 {
             let receiver = receiver.clone();
             let core = core.clone();
             let generation = generation.clone();
+            let pending = pending.clone();
             std::thread::spawn(move || loop {
                 let Ok(job) = receiver.lock().unwrap().recv() else {
                     return;
@@ -137,18 +153,28 @@ impl ArtLoader {
                     .generation
                     .is_some_and(|g| g != generation.load(Ordering::SeqCst))
                 {
+                    pending.lock().unwrap().remove(&job);
                     continue;
                 }
-                let Ok(bytes) = core.artwork(job.item, job.px) else {
+                let texture = core
+                    .artwork(job.item.clone(), job.px)
+                    .ok()
+                    .and_then(|bytes| {
+                        gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok()
+                    })
+                    .or_else(|| {
+                        // Offline, the sidebar and large player can share
+                        // whatever size of the same cover was already cached.
+                        let uri = core.artwork_cache_url(job.item.clone(), job.px).ok()?;
+                        gdk::Texture::from_file(&gio::File::for_uri(&uri)).ok()
+                    });
+                let targets = pending.lock().unwrap().remove(&job).unwrap_or_default();
+                let Some(texture) = texture else {
                     continue;
                 };
-                let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)) else {
-                    continue;
-                };
-                let target = job.target;
                 let color = job.backdrop.then(|| artwork_color(&texture)).flatten();
                 glib::idle_add_once(move || {
-                    if let Some(picture) = target.upgrade() {
+                    for picture in targets.into_iter().filter_map(|t| t.upgrade()) {
                         picture.set_paintable(Some(&texture));
                         if let Some(color) = color {
                             paint_header(&picture, color);
@@ -157,8 +183,17 @@ impl ArtLoader {
                 });
             });
         }
-        Self { jobs, generation }
+        Self {
+            jobs,
+            generation,
+            pending,
+        }
     }
+
+    pub(super) fn pending_count(&self) -> usize {
+        self.pending.lock().unwrap().len()
+    }
+
     /// Invalidate queued page artwork after navigation.
     pub fn next_page(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
@@ -240,12 +275,24 @@ impl ArtLoader {
                 49..=120 => 240,
                 _ => 600,
             };
-            let _ = self.jobs.send(Job {
-                item: item.to_string(),
+            // A ListView may bind hundreds of off-screen items in advance.
+            // Fetch only once GTK actually maps each picture into a window.
+            let job = std::cell::Cell::new(Some(Job {
+                item: art_item(item),
                 px,
                 backdrop: page_scoped && size >= 176,
                 generation: page_scoped.then(|| self.generation.load(Ordering::SeqCst)),
-                target: glib::SendWeakRef::from(picture.downgrade()),
+            }));
+            let loader = self.clone();
+            picture.connect_map(move |picture| {
+                if let Some(job) = job.take() {
+                    let mut pending = loader.pending.lock().unwrap();
+                    let targets = pending.entry(job.clone()).or_default();
+                    targets.push(glib::SendWeakRef::from(picture.downgrade()));
+                    if targets.len() == 1 && loader.jobs.send(job.clone()).is_err() {
+                        pending.remove(&job);
+                    }
+                }
             });
         }
         frame.upcast()
@@ -260,6 +307,27 @@ pub fn label(text: &str, classes: &[&str]) -> gtk::Label {
         label.add_css_class(class);
     }
     label
+}
+
+/// Keep a useful amount of the track list visible on short windows.
+pub fn hero_title(window: &relm4::adw::ApplicationWindow, title: &str) -> gtk::Label {
+    let heading = label(title, &["hero-title"]);
+    heading.set_tooltip_text(Some(title));
+    heading.set_wrap(true);
+    heading.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    heading.set_lines(2);
+    window
+        .bind_property("default-height", &heading, "css-classes")
+        .transform_to(|_, h: i32| {
+            Some(if (1..=640).contains(&h) {
+                glib::StrV::from(["hero-title", "short"])
+            } else {
+                glib::StrV::from(["hero-title"])
+            })
+        })
+        .sync_create()
+        .build();
+    heading
 }
 
 pub fn clock(seconds: f64) -> String {
@@ -366,7 +434,8 @@ pub fn action_menu(
     let button = gtk::MenuButton::new();
     button.set_icon_name("view-more-symbolic");
     button.set_tooltip_text(Some("More options"));
-    button.set_menu_model(Some(&menu));
+    // A recycled track only needs its popover if the user opens the menu.
+    button.set_create_popup_func(move |button| button.set_menu_model(Some(&menu)));
     button.insert_action_group(group, Some(&actions));
     button.add_css_class("flat");
     button.add_css_class("circular");
@@ -525,6 +594,68 @@ pub fn activate(row: &gtk::ListBoxRow, callback: impl Fn() + 'static) {
     row.set_action_name(Some("item.open"));
 }
 
+/// Make every row reachable through the native scrollbar and keyboard, while
+/// only constructing GTK controls for items bound by the view. Unbinding also
+/// detaches any popover or gesture that belonged to the old recording.
+pub fn recycling_list<T: 'static>(
+    items: impl IntoIterator<Item = T>,
+    bind: impl Fn(&gtk::ListItem, &T) + 'static,
+    activate: impl Fn(usize, &T) + 'static,
+) -> gtk::ListView {
+    let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+    for item in items {
+        store.append(&glib::BoxedAnyObject::new(item));
+    }
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_bind(move |_, object| {
+        let slot = object.downcast_ref::<gtk::ListItem>().unwrap();
+        let item = slot.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
+        bind(slot, &item.borrow::<T>());
+    });
+    factory.connect_unbind(|_, object| {
+        object
+            .downcast_ref::<gtk::ListItem>()
+            .unwrap()
+            .set_child(gtk::Widget::NONE);
+    });
+    let model = gtk::NoSelection::new(Some(store));
+    let list = gtk::ListView::new(Some(model), Some(factory));
+    list.set_single_click_activate(true);
+    // Keyboard navigation focuses GTK's list-item wrapper. The actual
+    // content and its menu belong to the recording currently bound to it.
+    let keys = gtk::EventControllerKey::new();
+    keys.connect_key_pressed(move |controller, key, _, mods| {
+        if menu_key(key, mods) {
+            if let Some(menu) = controller
+                .widget()
+                .and_then(|list| list.focus_child())
+                .and_then(|row| row.first_child())
+                .and_then(|line| line.last_child())
+                .and_downcast::<gtk::MenuButton>()
+            {
+                menu.popup();
+                return glib::Propagation::Stop;
+            }
+        }
+        glib::Propagation::Proceed
+    });
+    list.add_controller(keys);
+    list.connect_activate(move |view, position| {
+        if let Some(obj) = view
+            .model()
+            .and_then(|m| m.item(position))
+            .and_downcast::<glib::BoxedAnyObject>()
+        {
+            activate(position as usize, &obj.borrow::<T>());
+        }
+    });
+    list
+}
+
+fn menu_key(key: gdk::Key, mods: gdk::ModifierType) -> bool {
+    key == gdk::Key::Menu || (key == gdk::Key::F10 && mods.contains(gdk::ModifierType::SHIFT_MASK))
+}
+
 pub fn context_menu(widget: &impl IsA<gtk::Widget>, button: &gtk::MenuButton) {
     let gesture = gtk::GestureClick::new();
     gesture.set_button(gdk::BUTTON_SECONDARY);
@@ -539,9 +670,7 @@ pub fn context_menu(widget: &impl IsA<gtk::Widget>, button: &gtk::MenuButton) {
     let key = gtk::EventControllerKey::new();
     let menu = button.downgrade();
     key.connect_key_pressed(move |_, k, _, mods| {
-        if k == gdk::Key::Menu
-            || (k == gdk::Key::F10 && mods.contains(gdk::ModifierType::SHIFT_MASK))
-        {
+        if menu_key(k, mods) {
             if let Some(menu) = menu.upgrade() {
                 menu.popup();
                 return glib::Propagation::Stop;
@@ -614,6 +743,18 @@ pub fn text_button(text: &str, action: impl Fn() + 'static) -> gtk::Button {
 #[cfg(test)]
 mod art_tests {
     use super::*;
+    #[test]
+    fn distinct_songs_can_share_an_art_request_without_losing_the_portrait_source() {
+        let a = serde_json::json!({"id":"a", "coverArt":"front", "track":1});
+        let b = serde_json::json!({"id":"b", "coverArt":"front", "track":2});
+        assert_eq!(art_item(&a), art_item(&b));
+        let mut other = b;
+        other["artworkUrl"] = serde_json::json!("/preview");
+        assert_ne!(art_item(&a), art_item(&other));
+        let mut artist = other.clone();
+        artist["browseKind"] = serde_json::json!("artists");
+        assert_ne!(art_item(&other), art_item(&artist));
+    }
     #[test]
     fn tint_prioritizes_vivid_art_and_preserves_text_contrast() {
         assert_eq!(

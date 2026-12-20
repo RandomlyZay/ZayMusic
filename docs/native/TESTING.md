@@ -43,6 +43,27 @@ reviewed. Screens have changed since.
 
 Run from devbox. All builds and tests run on mypc via buildbox.
 
+Use the real music library for visual reviews. Pick a new private output
+directory each run and keep the captures out of source control and public logs.
+
+```sh
+gallery="build/native-library-$(date +%Y%m%d-%H%M%S)"
+BUILDBOX_NO_FALLBACK=1 buildbox run --big ./scripts/native-linux-library.py "$gallery"
+buildbox pull "$gallery"
+```
+
+The gallery uses the installed executable by default. To check a working build,
+append `--binary target/release/zaymusic-linux` to the gallery command after
+building it. It needs a synced desktop catalog, an online gateway and filesystem
+reflink support. It opens the original SQLite database read-only, clones ready
+audio into a temporary profile, and prepares a real label paused in a private
+queue. It checks the ends of long lists and captures wide and compact layouts
+in a private display and D-Bus session. It skips absent collections and never
+copies the user's pending edits. Treat the resulting PNGs as personal data.
+
+Run the repeatable release checks separately. They exercise edits, deletion,
+report submission, empty states and outages against disposable data.
+
 ```sh
 buildbox run --big ./scripts/native-local-checks.sh linux
 buildbox pull build/native-screenshots build/native-desktop-app.log

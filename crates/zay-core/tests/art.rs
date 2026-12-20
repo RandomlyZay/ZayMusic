@@ -57,6 +57,38 @@ fn artwork_uses_gateway_cover_art_and_caches_on_disk() {
 }
 
 #[test]
+fn library_artist_uses_the_gateway_portrait_even_on_an_old_cached_page() {
+    let (base, handle) = server(vec![(200, "image/jpeg", b"portrait")]);
+    let core = NativeCore::new(base, directory("portrait")).unwrap();
+    let artist = r#"{"kind":"artists","coverArt":"ar-1","artworkUrl":"/internal/photo"}"#;
+    assert_eq!(core.artwork(artist.into(), 600).unwrap(), b"portrait");
+    assert!(handle.join().unwrap()[0].starts_with("GET /rest/getCoverArt?id=ar-1&size=600 "));
+    let result = r#"{"browseKind":"artists","coverArt":"ar-1","artworkUrl":"/alternate"}"#;
+    assert_eq!(core.artwork(result.into(), 600).unwrap(), b"portrait");
+    let cached = core
+        .artwork_cache_url(r#"{"coverArt":"ar-1"}"#.into(), 96)
+        .unwrap();
+    let path = url::Url::parse(&cached).unwrap().to_file_path().unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), b"portrait");
+}
+
+#[test]
+fn remote_artist_and_url_only_portraits_keep_their_own_sources() {
+    let (base, handle) = server(vec![
+        (200, "image/jpeg", b"remote"),
+        (200, "image/jpeg", b"fallback"),
+    ]);
+    let core = NativeCore::new(base, directory("remote-portrait")).unwrap();
+    let remote = r#"{"kind":"artists","remote":true,"coverArt":"ignored","artworkUrl":"/remote"}"#;
+    let no_cover = r#"{"kind":"artists","coverArt":"","artworkUrl":"/fallback"}"#;
+    assert_eq!(core.artwork(remote.into(), 600).unwrap(), b"remote");
+    assert_eq!(core.artwork(no_cover.into(), 600).unwrap(), b"fallback");
+    let requests = handle.join().unwrap();
+    assert!(requests[0].starts_with("GET /remote "));
+    assert!(requests[1].starts_with("GET /fallback "));
+}
+
+#[test]
 fn artwork_misses_are_not_refetched_and_non_images_are_rejected() {
     let (base, handle) = server(vec![
         (404, "application/json", b"{}"),

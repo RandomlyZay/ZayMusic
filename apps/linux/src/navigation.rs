@@ -1,6 +1,9 @@
 //! Keep search terms, local filters and scroll position with their destination.
 //! Only the current request may replace the visible page.
-use super::{artist, json, liked_context, parse, search, songs, title, ui, App, Msg, Value};
+use super::{
+    artist, catalog::ScrollPosition, json, liked_context, parse, search, songs, title, ui, App,
+    Msg, Value,
+};
 use relm4::adw::prelude::*;
 
 pub(super) struct Visit {
@@ -10,8 +13,7 @@ pub(super) struct Visit {
     filter: String,
     find: String,
     sort: String,
-    scroll: f64,
-    revealed: usize,
+    scroll: ScrollPosition,
 }
 
 impl Visit {
@@ -33,8 +35,7 @@ impl App {
             filter: self.search_filter.clone(),
             find: self.find.clone(),
             sort: self.sort.clone(),
-            scroll: self.scroll.vadjustment().value(),
-            revealed: self.revealed,
+            scroll: ScrollPosition::save(&self.scroll),
         }
     }
     fn push(&mut self) {
@@ -118,8 +119,7 @@ impl App {
             filter: "all".into(),
             find: String::new(),
             sort,
-            scroll: 0.,
-            revealed: 0,
+            scroll: ScrollPosition::default(),
         });
     }
     fn visit_page(&mut self, v: Visit) {
@@ -133,7 +133,6 @@ impl App {
         self.find = v.find;
         self.sort = v.sort;
         self.restore_scroll = Some(v.scroll);
-        self.revealed = v.revealed;
         self.page_bar_key.clear();
         self.selecting = false;
         self.selected.clear();
@@ -374,8 +373,7 @@ impl App {
             filter,
             find: String::new(),
             sort: String::new(),
-            scroll: 0.,
-            revealed: 0,
+            scroll: ScrollPosition::default(),
         });
         if immediate {
             self.remember_search();
@@ -419,7 +417,6 @@ impl App {
         let special = |s: &str| matches!(s, "youtube" | "library");
         let reload = special(&filter) || special(&self.search_filter);
         self.search_filter = filter;
-        self.revealed = 0;
         if reload && !self.query.is_empty() {
             self.loading = true;
             self.status.clear();
@@ -434,7 +431,6 @@ impl App {
             return;
         }
         self.find = text;
-        self.revealed = 0;
         self.filter_rows();
         self.render(false);
     }
@@ -444,7 +440,6 @@ impl App {
         }
         self.page_bar_key.clear();
         self.sort = order;
-        self.revealed = 0;
         self.filter_rows();
         self.render(false);
     }

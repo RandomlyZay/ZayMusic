@@ -3,7 +3,7 @@ use super::picker::Selection;
 use super::{adw, gtk, json, parse, songs, tags, title, ui, App, Msg, Value};
 use adw::prelude::*;
 
-type Menu = Vec<Vec<(String, String)>>;
+pub(super) type Menu = Vec<Vec<(String, String)>>;
 fn option(text: &str, op: &str) -> (String, String) {
     (text.into(), op.into())
 }
@@ -27,16 +27,24 @@ pub(super) fn confirm(
     dialog.present(Some(parent));
 }
 
+pub(super) fn item_menu(
+    input: &relm4::Sender<Msg>,
+    item: &Value,
+    sections: &Menu,
+) -> gtk::MenuButton {
+    let target = item.clone();
+    let tx = input.clone();
+    let menu = ui::action_menu(sections, "musicitem", move |op| {
+        tx.emit(Msg::Action(target.clone(), op))
+    });
+    menu.set_tooltip_text(Some(&format!("Options for {}", title(item))));
+    menu.set_direction(gtk::ArrowType::Left);
+    menu
+}
+
 impl App {
     pub(super) fn item_menu(&self, item: &Value, sections: &Menu) -> gtk::MenuButton {
-        let target = item.clone();
-        let tx = self.input.clone();
-        let menu = ui::action_menu(sections, "musicitem", move |op| {
-            tx.emit(Msg::Action(target.clone(), op))
-        });
-        menu.set_tooltip_text(Some(&format!("Options for {}", title(item))));
-        menu.set_direction(gtk::ArrowType::Left);
-        menu
+        item_menu(&self.input, item, sections)
     }
     pub(super) fn collection_menu(&self, row: &Value, kind: &str) -> Menu {
         let mut options = vec![];

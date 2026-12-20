@@ -16,10 +16,12 @@ impl App {
             v.get()
         });
         let window = self.window.clone();
+        let art = self.art.clone();
+        let adjustment = self.scroll.vadjustment();
         let mut state = json!({"page":self.page,"query":self.query,"filter":self.search_filter,"heading":self.header,"loading":self.loading,"rows":self.rows.len(),
             "artistMode":self.play_source["artistMode"],"source":self.play_source["kind"],
             "sort":self.sort,"editingOrder":self.editing_order,"find":self.find,
-            "shuffle":self.shuffle,"repeat":self.repeat,"duration":self.duration,
+            "shuffle":self.shuffle,"repeat":self.repeat,"autoplay":self.autoplay_enabled,"duration":self.duration,
             "gain":self.player.property::<f64>("volume"),"playing":self.playing,"track":self.title,"position":self.position,
             "pending":self.extra["pending"]==true,"synced":self.library.snapshot.is_some(),"paused":self.progress.paused,
             "ready":self.progress.ready,"total":self.progress.total,"offline":self.offline||self.library.offline,
@@ -32,9 +34,14 @@ impl App {
             let root = window.upcast_ref();
             collect(root, root, false, &mut controls);
             state["dialog"] = json!(window.visible_dialog().is_some());
+            state["focus"] =
+                json!(gtk::prelude::GtkWindowExt::focus(&window).map(|w| w.type_().name()));
             state["controls"] = json!(controls);
             state["width"] = json!(window.width());
             state["height"] = json!(window.height());
+            state["scroll"] = json!(adjustment.value());
+            state["extent"] = json!((adjustment.upper() - adjustment.page_size()).max(0.));
+            state["artPending"] = json!(art.pending_count());
             let temp = path.with_extension("writing");
             if std::fs::write(&temp, state.to_string()).is_ok() {
                 let _ = std::fs::rename(&temp, path);

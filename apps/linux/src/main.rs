@@ -81,11 +81,10 @@ struct App {
     selected: HashSet<String>,
     trail: Vec<navigation::Visit>,
     forward: Vec<navigation::Visit>,
-    restore_scroll: Option<f64>,
+    restore_scroll: Option<catalog::ScrollPosition>,
     offline: bool,
     loading: bool,
     request: u64,
-    revealed: usize,
 
     library: library::Library,
     playlists: Vec<Value>,
@@ -93,13 +92,12 @@ struct App {
     writes: HashSet<String>,
     downloads: offline::Offline,
     progress: offline::Progress,
-    downloaded: HashSet<String>,
+    track_status: std::rc::Rc<std::cell::RefCell<catalog::TrackStatus>>,
 
     player: gst::Element,
     tail: tail::Tail,
     bar: controls::PlayerBar,
     _bus_watch: gst::bus::BusWatchGuard,
-    queue_box: gtk::Box,
     queue_dialog: Option<adw::Dialog>,
     queue_page: Option<queue_view::Page>,
     title: String,
@@ -155,7 +153,6 @@ enum Msg {
     Sort(String),
     Loaded(u64, String, Value),
     LoadError(u64, String),
-    More,
     Error(String),
     Report,
     ReportReady,
@@ -185,7 +182,6 @@ enum Msg {
     NowPlaying,
     QueueToggle,
     QueueClosed,
-    QueueMore,
     QueueCommand(Value),
     Autoplay(bool),
     PlayAt(usize),
@@ -402,19 +398,17 @@ impl SimpleComponent for App {
             offline: false,
             loading: true,
             request: 0,
-            revealed: 0,
             library: library::Library::default(),
             playlists: vec![],
             edits: labels::Edits::load(&core),
             writes: HashSet::new(),
             downloads: offline::Offline::new(core.clone(), directory, input.clone()),
             progress: offline::Progress::default(),
-            downloaded: HashSet::new(),
+            track_status: Default::default(),
             stream_epoch: audio.epoch,
             player: audio.player,
             _bus_watch: audio.watch,
             bar: controls::PlayerBar::new(&input),
-            queue_box: gtk::Box::new(gtk::Orientation::Vertical, 12),
             queue_dialog: None,
             queue_page: None,
             title: String::new(),
@@ -460,6 +454,18 @@ impl SimpleComponent for App {
         let split = &model.split;
         let widgets = view_output!();
         model.bar.breakpoints(&root, split);
+        for (property, normal, short) in [("spacing", 16, 10), ("margin-top", 18, 12)] {
+            root.bind_property("default-height", &model.body, property)
+                .transform_to(move |_, height: i32| {
+                    Some(if (1..=640).contains(&height) {
+                        short
+                    } else {
+                        normal
+                    })
+                })
+                .sync_create()
+                .build();
+        }
         controls::shortcuts(&root, search, page_bar, &model.input);
         if let Ok(text) = model.core.setting("desktop.window".into(), None) {
             let state = parse(&text);
@@ -531,7 +537,6 @@ impl SimpleComponent for App {
             Msg::Sort(sort) => self.sort_tracks(sort),
             Msg::Loaded(request, page, data) => self.loaded(request, &page, data),
             Msg::LoadError(request, error) => self.load_error(request, error),
-            Msg::More => self.reveal_more(),
             Msg::Error(message) => self.error(&message),
             Msg::Report => {
                 // Closing a menu invalidates its parent's allocation. Wait for
@@ -600,10 +605,8 @@ impl SimpleComponent for App {
                 self.show_queue();
                 self.bar.queue.set_active(self.queue_dialog.is_some());
             }
-            Msg::QueueMore => self.queue_more(),
             Msg::QueueClosed => {
                 self.queue_page = None;
-                ui::clear(&self.queue_box);
                 self.queue_dialog = None;
                 self.bar.queue.set_active(false);
             }

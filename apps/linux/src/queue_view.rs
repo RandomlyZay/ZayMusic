@@ -1,4 +1,4 @@
-use super::{parse, songs, ui, App, Msg};
+use super::{actions, parse, songs, ui, App, Msg};
 use relm4::{
     adw::{self, prelude::*},
     gtk::{self, gdk, glib},
@@ -8,9 +8,6 @@ use serde_json::{json, Value};
 use std::{cell::Cell, rc::Rc};
 use ui::{Art, ArtLoader};
 
-/// Rows rendered per on-demand page. Longer queues append pages with Show more rather
-/// than building a widget for every queued song up front.
-const QUEUE_PAGE: usize = 50;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lane {
     Priority,
@@ -129,12 +126,12 @@ impl QueueLayout {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum QueueItem {
     HeadingNextInQueue,
     HeadingSource,
+    HeadingAutoplay,
     Song(Entry),
-    AutoplayToggle,
     Empty,
     LoadError,
 }
@@ -284,20 +281,45 @@ fn restore_command(song: &Value, lane: Lane, to: usize) -> Value {
     })
 }
 
-/// Only the first page and any trailing controls/headings before the next song are built.
-fn chunk_end(items: &[QueueItem], start: usize) -> usize {
-    let mut index = start;
-    let mut songs = 0usize;
-    while index < items.len() {
-        if matches!(items[index], QueueItem::Song(_)) && songs >= QUEUE_PAGE {
-            break;
+impl QueueLayout {
+    fn items(&self, has_current: bool, mode: PlaybackMode, browse_error: bool) -> Vec<QueueItem> {
+        let mut items = vec![];
+        if !self.priority.is_empty() {
+            items.push(QueueItem::HeadingNextInQueue);
+            items.extend(self.priority.iter().copied().map(QueueItem::Song));
         }
-        if matches!(items[index], QueueItem::Song(_)) {
-            songs += 1;
+        let show_source_heading = has_current
+            || mode != PlaybackMode::Standard
+            || !self.priority.is_empty()
+            || !self.main.is_empty()
+            || browse_error;
+        if show_source_heading {
+            items.push(QueueItem::HeadingSource);
         }
-        index += 1;
+        if browse_error {
+            items.push(QueueItem::LoadError);
+        }
+        if !browse_error && self.priority.is_empty() && self.main.is_empty() {
+            items.push(QueueItem::Empty);
+        }
+        items.extend(
+            self.main[..self.autoplay_start]
+                .iter()
+                .copied()
+                .map(QueueItem::Song),
+        );
+        if self.autoplay_start < self.main.len() {
+            items.push(QueueItem::HeadingAutoplay);
+            items.extend(
+                self.main[self.autoplay_start..]
+                    .iter()
+                    .copied()
+                    .map(QueueItem::Song),
+            );
+        }
+
+        items
     }
-    index
 }
 
 #[derive(Clone)]
@@ -306,12 +328,12 @@ struct QueueContext {
     layout: Rc<QueueLayout>,
     input: Sender<Msg>,
     art: ArtLoader,
-    queue_box: glib::WeakRef<gtk::Box>,
+    scroll: glib::WeakRef<gtk::ScrolledWindow>,
+    menus: Rc<Vec<actions::Menu>>,
     source_title: String,
     mode: PlaybackMode,
     radio_loading: bool,
     radio_error: String,
-    autoplay: bool,
 }
 
 impl QueueContext {
@@ -336,7 +358,7 @@ fn find_toast_overlay(mut widget: gtk::Widget) -> Option<adw::ToastOverlay> {
 }
 
 fn show_undo(ctx: &QueueContext, message: &str, undo: Vec<Value>) {
-    let Some(queue_box) = ctx.queue_box.upgrade() else {
+    let Some(queue_box) = ctx.scroll.upgrade() else {
         return;
     };
     let widget: gtk::Widget = queue_box.upcast();
@@ -391,52 +413,79 @@ fn wrap_dim_label(text: &str, classes: &[&str]) -> gtk::Label {
 }
 
 pub(super) struct Page {
-    rows: gtk::Box,
-    context: QueueContext,
-    items: Vec<QueueItem>,
-    cursor: Cell<usize>,
-    more: gtk::Button,
+    scroll: gtk::ScrolledWindow,
+    footer: gtk::ListBox,
+    autoplay: adw::SwitchRow,
+    changed: glib::SignalHandlerId,
+}
+
+impl Page {
+    fn new(input: Sender<Msg>) -> Self {
+        let scroll = gtk::ScrolledWindow::builder()
+            .propagate_natural_height(true)
+            .overlay_scrolling(false)
+            .min_content_height(218)
+            .max_content_height(592)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .vexpand(true)
+            .hexpand(true)
+            .build();
+        let footer = gtk::ListBox::new();
+        footer.set_selection_mode(gtk::SelectionMode::None);
+        footer.set_margin_start(16);
+        footer.set_margin_end(16);
+        footer.set_margin_top(6);
+        footer.set_margin_bottom(12);
+        footer.add_css_class("boxed-list");
+        let autoplay = adw::SwitchRow::builder()
+            .title("Autoplay")
+            .subtitle("Play similar songs when the queue ends")
+            .build();
+        let changed =
+            autoplay.connect_active_notify(move |row| input.emit(Msg::Autoplay(row.is_active())));
+        footer.append(&autoplay);
+        Self {
+            scroll,
+            footer,
+            autoplay,
+            changed,
+        }
+    }
+    fn sync_autoplay(&self, mode: Option<PlaybackMode>, active: bool) {
+        self.footer
+            .set_visible(mode.is_some_and(PlaybackMode::shows_autoplay));
+        self.autoplay.block_signal(&self.changed);
+        self.autoplay.set_active(active);
+        self.autoplay.unblock_signal(&self.changed);
+    }
 }
 
 impl App {
-    pub(super) fn queue_more(&self) {
-        let Some(page) = &self.queue_page else { return };
-        if !append_chunk(self, &page.rows, &page.context, &page.items, &page.cursor) {
-            page.more.set_visible(false);
-        }
-    }
-    pub(super) fn render_queue(&mut self) {
-        let previous_limit = self.queue_page.take().map_or(0, |p| p.cursor.get());
-        let scroll = self
-            .queue_box
-            .ancestor(gtk::ScrolledWindow::static_type())
-            .and_then(|parent| parent.downcast::<gtk::ScrolledWindow>().ok());
-        let saved_scroll = scroll.map(|scroll| {
-            let adjustment = scroll.vadjustment();
-            (adjustment.value(), adjustment)
-        });
-        while let Some(child) = self.queue_box.first_child() {
-            self.queue_box.remove(&child);
-        }
-        self.queue_box.set_spacing(6);
-        self.queue_box.set_margin_start(16);
-        self.queue_box.set_margin_end(16);
-        self.queue_box.set_margin_top(8);
-        self.queue_box.set_margin_bottom(20);
-
+    pub(super) fn render_queue(&self) {
+        let (Some(page), Some(dialog)) = (&self.queue_page, &self.queue_dialog) else {
+            return;
+        };
+        let adjustment = page.scroll.vadjustment();
+        let saved_scroll = adjustment.value();
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        content.set_margin_start(16);
+        content.set_margin_end(16);
+        content.set_margin_top(8);
+        content.set_margin_bottom(20);
         let snapshot = self
             .core
             .queue_command(super::PLAYBACK.into())
             .ok()
             .map(|text| parse(&text))
             .filter(|value| value.is_object());
-        match snapshot {
+        let autoplay_mode = match snapshot {
             Some(snapshot) => {
                 let (rows, browse_error) = match self.core.browse("Queue".into(), String::new()) {
                     Ok(text) => (songs(&parse(&text)["rows"]), false),
                     Err(_) => (vec![], true),
                 };
-                let has_current = append_now_playing(&self.queue_box, self, &snapshot);
+                let has_current = append_now_playing(&content, self, &snapshot);
 
                 let layout = Rc::new(QueueLayout::from_rows(&rows));
                 let rows = Rc::new(rows);
@@ -446,73 +495,25 @@ impl App {
                 let radio_error = snapshot["radioError"].as_str().unwrap_or("").to_owned();
                 let source_title = queue_source_title(&context);
 
-                let mut items = vec![];
-                if !layout.priority.is_empty() {
-                    items.push(QueueItem::HeadingNextInQueue);
-                    items.extend(layout.priority.iter().copied().map(QueueItem::Song));
-                }
-                let show_source_heading = has_current
-                    || mode != PlaybackMode::Standard
-                    || !layout.priority.is_empty()
-                    || !layout.main.is_empty()
-                    || browse_error;
-                if show_source_heading {
-                    items.push(QueueItem::HeadingSource);
-                }
-                if browse_error {
-                    items.push(QueueItem::LoadError);
-                }
-                if !browse_error && layout.priority.is_empty() && layout.main.is_empty() {
-                    items.push(QueueItem::Empty);
-                }
-                items.extend(
-                    layout.main[..layout.autoplay_start]
-                        .iter()
-                        .copied()
-                        .map(QueueItem::Song),
-                );
-                if mode.shows_autoplay() {
-                    items.push(QueueItem::AutoplayToggle);
-                }
-                items.extend(
-                    layout.main[layout.autoplay_start..]
-                        .iter()
-                        .copied()
-                        .map(QueueItem::Song),
-                );
-
+                let items = layout.items(has_current, mode, browse_error);
+                let menus = rows
+                    .iter()
+                    .map(|row| self.song_menu(&action_song(row)))
+                    .collect();
                 let ctx = QueueContext {
                     rows,
                     layout,
                     input: self.input.clone(),
                     art: self.art.clone(),
-                    queue_box: self.queue_box.downgrade(),
+                    scroll: page.scroll.downgrade(),
+                    menus: Rc::new(menus),
                     source_title,
                     mode,
                     radio_loading,
                     radio_error,
-                    autoplay: self.autoplay_enabled,
                 };
-                let cursor = Cell::new(0usize);
-                let rows = gtk::Box::new(gtk::Orientation::Vertical, 4);
-                rows.set_hexpand(true);
-                let mut more_available = append_chunk(self, &rows, &ctx, &items, &cursor);
-                while more_available && cursor.get() < previous_limit {
-                    more_available = append_chunk(self, &rows, &ctx, &items, &cursor);
-                }
-                self.queue_box.append(&rows);
-                let more = show_more_button();
-                let tx = self.input.clone();
-                more.set_visible(more_available);
-                more.connect_clicked(move |_| tx.emit(Msg::QueueMore));
-                self.queue_box.append(&more);
-                self.queue_page = Some(Page {
-                    rows,
-                    context: ctx,
-                    items,
-                    cursor,
-                    more,
-                });
+                page.display(content, ctx, items);
+                Some(mode)
             }
             None => {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -522,18 +523,23 @@ impl App {
                     "Couldn’t load the queue. Close it and try again.",
                     &["warning-text"],
                 ));
-                self.queue_box.append(&row);
+                content.append(&row);
+                page.scroll.set_child(Some(&content));
+                None
             }
+        };
+        page.sync_autoplay(autoplay_mode, self.autoplay_enabled);
+        if page.scroll.child().is_some_and(|c| c.is::<gtk::ListView>()) {
+            // The preferred height belongs to the dialog. A hard minimum on
+            // its scroller would push the footer outside a short window.
+            dialog.set_content_height(696);
+        } else if let Some(content) = dialog.child() {
+            let (_, height, _, _) =
+                content.measure(gtk::Orientation::Vertical, dialog.content_width());
+            dialog.set_content_height(height);
         }
-        if let Some(dialog) = &self.queue_dialog {
-            if let Some(content) = dialog.child() {
-                let (_, height, _, _) =
-                    content.measure(gtk::Orientation::Vertical, dialog.content_width());
-                dialog.set_content_height(height);
-            }
-        }
-        if let Some((value, adjustment)) = saved_scroll {
-            ui::restore_scroll(&adjustment, value);
+        if saved_scroll > 0. {
+            ui::restore_scroll(&adjustment, saved_scroll);
         }
     }
 
@@ -543,7 +549,6 @@ impl App {
             return;
         }
         self.clear_notice();
-        self.render_queue();
         let dialog = adw::Dialog::builder()
             .title("Play queue")
             .content_width(656)
@@ -551,27 +556,20 @@ impl App {
         dialog.set_widget_name("play-queue");
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&adw::HeaderBar::new());
-        let scroll = gtk::ScrolledWindow::builder()
-            // Follow real allocations including wrapped titles, font scaling,
-            // and status messages. Long queues scroll inside the dialog.
-            .child(&self.queue_box)
-            .propagate_natural_height(true)
-            .overlay_scrolling(false)
-            .min_content_height(218)
-            .max_content_height(634)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vscrollbar_policy(gtk::PolicyType::Automatic)
-            .vexpand(true)
-            .hexpand(true)
-            .build();
-        toolbar.set_content(Some(&scroll));
+        let page = Page::new(self.input.clone());
+        toolbar.set_content(Some(&page.scroll));
+        toolbar.add_bottom_bar(&page.footer);
+        self.queue_page = Some(page);
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&toolbar));
         dialog.set_child(Some(&toasts));
         let tx = self.input.clone();
         dialog.connect_closed(move |_| tx.emit(Msg::QueueClosed));
-        dialog.present(Some(&self.window));
         self.queue_dialog = Some(dialog);
+        self.render_queue();
+        if let Some(dialog) = &self.queue_dialog {
+            dialog.present(Some(&self.window));
+        }
     }
 }
 
@@ -655,75 +653,73 @@ fn append_song_actions(row: &gtk::Box, app: &App, item: &Value) {
     let target = song.clone();
     like.connect_clicked(move |_| tx.emit(Msg::Action(target.clone(), "like".into())));
     row.append(&like);
-    append_queue_menu(row, app, &song);
+    append_queue_menu(row, &app.input, &song, &app.song_menu(&song));
 }
 
-fn append_queue_menu(row: &gtk::Box, app: &App, song: &Value) {
+fn append_queue_menu(row: &gtk::Box, input: &Sender<Msg>, song: &Value, sections: &actions::Menu) {
     let title = song["title"].as_str().unwrap_or("Untitled");
-    let menu = app.item_menu(song, &app.song_menu(song));
+    let menu = actions::item_menu(input, song, sections);
     menu.set_tooltip_text(Some(&format!("Queue options for {title}")));
     ui::context_menu(row, &menu);
     row.append(&menu);
 }
 
-fn show_more_button() -> gtk::Button {
-    let button = gtk::Button::new();
-    button.add_css_class("pill");
-    button.set_halign(gtk::Align::Center);
-    button.set_margin_top(8);
-    button.set_margin_bottom(12);
-    button.set_child(Some(
-        &adw::ButtonContent::builder()
-            .icon_name("pan-down-symbolic")
-            .label("Show more")
-            .build(),
-    ));
-    button.set_tooltip_text(Some("Show more queued songs"));
-    button.update_property(&[gtk::accessible::Property::Label("Show more queued songs")]);
-    button
-}
-
-fn append_chunk(
-    app: &App,
-    rows_box: &gtk::Box,
-    ctx: &QueueContext,
-    items: &[QueueItem],
-    cursor: &Cell<usize>,
-) -> bool {
-    let start = cursor.get();
-    let end = chunk_end(items, start);
-    if end == start {
-        return false;
-    }
-    let chunk = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    chunk.set_hexpand(true);
-    let mut list: Option<gtk::ListBox> = None;
-    for item in &items[start..end] {
-        if let QueueItem::Song(entry) = item {
-            let current = list.get_or_insert_with(|| {
-                let list = gtk::ListBox::new();
-                list.add_css_class("track-list");
-                list.set_selection_mode(gtk::SelectionMode::None);
-                list.set_activate_on_single_click(false);
-                chunk.append(&list);
-                list
-            });
-            current.append(&queue_song_row(app, ctx, *entry));
-        } else {
-            list = None;
-            append_control_item(&chunk, ctx, item);
+impl Page {
+    fn display(&self, header: gtk::Box, ctx: QueueContext, items: Vec<QueueItem>) {
+        // A short queue should size the dialog to its natural height. Once
+        // the songs alone fill it, let GTK recycle rows all the way to the end.
+        if ctx.rows.len() <= 10 {
+            for item in items {
+                match item {
+                    QueueItem::Song(entry) => header.append(&queue_song_row(&ctx, entry)),
+                    _ => append_control_item(&header, &ctx, &item),
+                }
+            }
+            self.scroll.set_child(Some(&header));
+            return;
         }
+        header.set_margin_bottom(0);
+        let entries = std::iter::once(None).chain(items.into_iter().map(Some));
+        let input = ctx.input.clone();
+        let list = ui::recycling_list(
+            entries,
+            move |slot, item| {
+                slot.set_activatable(matches!(item, Some(QueueItem::Song(_))));
+                let line = match item {
+                    None => {
+                        slot.set_child(Some(&header));
+                        return;
+                    }
+                    Some(QueueItem::Song(entry)) => queue_song_row(&ctx, *entry),
+                    Some(control) => {
+                        let section = gtk::Box::new(gtk::Orientation::Vertical, 6);
+                        append_control_item(&section, &ctx, control);
+                        section
+                    }
+                };
+                line.set_margin_start(16);
+                line.set_margin_end(16);
+                slot.set_child(Some(&line));
+            },
+            move |_, item| {
+                if let Some(QueueItem::Song(entry)) = item {
+                    input.emit(Msg::QueueCommand(jump_command(entry)));
+                }
+            },
+        );
+        // Enter activates a focused row. Keep pointer clicks on the
+        // individual buttons or drag handle within it.
+        list.set_single_click_activate(false);
+        list.add_css_class("queue-tracks");
+        self.scroll.set_child(Some(&list));
     }
-    cursor.set(end);
-    rows_box.append(&chunk);
-    end < items.len()
 }
 
 fn append_control_item(container: &gtk::Box, ctx: &QueueContext, item: &QueueItem) {
     match item {
         QueueItem::HeadingNextInQueue => append_priority_heading(container, ctx),
         QueueItem::HeadingSource => append_source_heading(container, ctx),
-        QueueItem::AutoplayToggle => append_autoplay_toggle(container, ctx),
+        QueueItem::HeadingAutoplay => append_autoplay_heading(container, ctx),
         QueueItem::Empty => append_empty(container, ctx),
         QueueItem::LoadError => append_load_error(container),
         QueueItem::Song(_) => {}
@@ -822,21 +818,19 @@ fn append_mode_status(container: &gtk::Box, ctx: &QueueContext) {
     }
 }
 
-fn append_autoplay_toggle(container: &gtk::Box, ctx: &QueueContext) {
-    let list = gtk::ListBox::new();
-    list.add_css_class("boxed-list");
-    list.set_selection_mode(gtk::SelectionMode::None);
-    list.set_margin_top(8);
-    list.set_margin_bottom(4);
-    let row = adw::SwitchRow::builder()
-        .title("Autoplay")
-        .subtitle("Play similar songs when the queue ends")
-        .active(ctx.autoplay)
-        .build();
-    let tx = ctx.input.clone();
-    row.connect_active_notify(move |row| tx.emit(Msg::Autoplay(row.is_active())));
-    list.append(&row);
-    container.append(&list);
+fn append_autoplay_heading(container: &gtk::Box, ctx: &QueueContext) {
+    let title = match ctx.mode {
+        PlaybackMode::Standard => "Suggested by Autoplay",
+        PlaybackMode::SongRadio | PlaybackMode::ArtistRadio => "Suggested by this station",
+        PlaybackMode::LibraryShuffle => "Suggested",
+    };
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    row.set_margin_top(16);
+    row.set_margin_bottom(2);
+    let heading = heading_label(title);
+    heading.set_tooltip_text(Some(title));
+    row.append(&heading);
+    container.append(&row);
 }
 
 fn append_empty(container: &gtk::Box, ctx: &QueueContext) {
@@ -889,7 +883,7 @@ fn append_empty(container: &gtk::Box, ctx: &QueueContext) {
         let ctx = ctx.clone();
         move || {
             let dialog = ctx
-                .queue_box
+                .scroll
                 .upgrade()
                 .and_then(|w| w.ancestor(adw::Dialog::static_type()))
                 .and_then(|w| w.downcast::<adw::Dialog>().ok());
@@ -952,7 +946,8 @@ fn attach_heading_drop(widget: &gtk::Box, ctx: &QueueContext, to_end: bool) {
 }
 
 /// Keep reorder buttons in the tab order and layout, but reveal them only when the
-/// row is hovered or holds keyboard focus.
+/// row is hovered or holds keyboard focus. Keep their hit area stable so a
+/// press arriving in the same frame as pointer entry never starts playback.
 fn reveal_on_hover_or_focus(container: &impl IsA<gtk::Widget>, target: &impl IsA<gtk::Widget>) {
     let target_widget = target.upcast_ref::<gtk::Widget>();
     target_widget.set_opacity(0.);
@@ -965,11 +960,8 @@ fn reveal_on_hover_or_focus(container: &impl IsA<gtk::Widget>, target: &impl IsA
         let target = target.clone();
         move || {
             if let Some(target) = target.upgrade() {
-                target.set_opacity(if hovered.get() || focused.get() {
-                    1.
-                } else {
-                    0.
-                });
+                let shown = hovered.get() || focused.get();
+                target.set_opacity(if shown { 1. } else { 0. });
             }
         }
     };
@@ -1006,7 +998,7 @@ fn reveal_on_hover_or_focus(container: &impl IsA<gtk::Widget>, target: &impl IsA
     container.add_controller(focus);
 }
 
-fn queue_song_row(app: &App, ctx: &QueueContext, entry: Entry) -> gtk::ListBoxRow {
+fn queue_song_row(ctx: &QueueContext, entry: Entry) -> gtk::Box {
     let song = ctx.rows[entry.row].clone();
     let action_song = action_song(&song);
     let title = song["title"].as_str().unwrap_or("Untitled").to_owned();
@@ -1066,6 +1058,9 @@ fn queue_song_row(app: &App, ctx: &QueueContext, entry: Entry) -> gtk::ListBoxRo
     text.set_hexpand(true);
     let heading = ui::label(&title, &["track-title"]);
     heading.set_tooltip_text(Some(&title));
+    heading.set_wrap(true);
+    heading.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    heading.set_lines(2);
     text.append(&heading);
     let byline = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let mut has_byline = false;
@@ -1106,7 +1101,11 @@ fn queue_song_row(app: &App, ctx: &QueueContext, entry: Entry) -> gtk::ListBoxRo
     let jump = jump_command(&entry);
     let tx = ctx.input.clone();
     play.connect_clicked(move |_| tx.emit(Msg::QueueCommand(jump.clone())));
-    line.append(&play);
+    let body = gtk::Overlay::new();
+    body.set_hexpand(true);
+    body.set_valign(gtk::Align::Fill);
+    body.set_child(Some(&play));
+    line.append(&body);
 
     if let Some(duration) = song["duration"].as_f64().filter(|duration| *duration > 0.) {
         let clock = ui::label(&ui::clock(duration), &["dim", "caption", "numeric"]);
@@ -1137,10 +1136,14 @@ fn queue_song_row(app: &App, ctx: &QueueContext, entry: Entry) -> gtk::ListBoxRo
         }
         move_actions.append(&button);
     }
-    line.append(&move_actions);
+    move_actions.add_css_class("card");
+    move_actions.set_overflow(gtk::Overflow::Hidden);
+    move_actions.set_halign(gtk::Align::End);
+    move_actions.set_margin_end(4);
+    body.add_overlay(&move_actions);
 
     let remove_hint = format!("Remove from queue: {title}");
-    let remove = ui::icon_button("list-remove-symbolic", &remove_hint);
+    let remove = ui::icon_button("window-close-symbolic", &remove_hint);
     let remove_cmd = remove_command(&entry);
     let undo = restore_command(&song, entry.lane, entry.position);
     let remove_ctx = ctx.clone();
@@ -1149,7 +1152,7 @@ fn queue_song_row(app: &App, ctx: &QueueContext, entry: Entry) -> gtk::ListBoxRo
         show_undo(&remove_ctx, "Removed from queue", vec![undo.clone()]);
     });
     line.append(&remove);
-    append_queue_menu(&line, app, &action_song);
+    append_queue_menu(&line, &ctx.input, &action_song, &ctx.menus[entry.row]);
 
     let target = gtk::DropTarget::new(glib::Type::STRING, gdk::DragAction::MOVE);
     let drop_ctx = ctx.clone();
@@ -1172,10 +1175,9 @@ fn queue_song_row(app: &App, ctx: &QueueContext, entry: Entry) -> gtk::ListBoxRo
     });
     line.add_controller(target);
 
-    let item = gtk::ListBoxRow::new();
-    item.set_child(Some(&line));
-    reveal_on_hover_or_focus(&item, &move_actions);
-    item
+    line.add_css_class("queue-track");
+    reveal_on_hover_or_focus(&line, &move_actions);
+    line
 }
 
 #[cfg(test)]
@@ -1432,45 +1434,26 @@ mod tests {
     }
 
     #[test]
-    fn chunks_keep_headings_before_show_more_and_bound_song_rows() {
-        let mut items = vec![];
-        for i in 0..50 {
-            items.push(QueueItem::Song(Entry {
-                row: i,
-                lane: Lane::Main,
-                position: i,
-                queue_index: i + 1,
-                autoplay: false,
-            }));
-        }
-        items.push(QueueItem::HeadingSource);
-        items.push(QueueItem::Song(Entry {
-            row: 50,
-            lane: Lane::Main,
-            position: 50,
-            queue_index: 51,
-            autoplay: false,
-        }));
+    fn long_queue_keeps_real_positions_and_marks_only_the_suggested_boundary() {
+        let rows = (0..722)
+            .map(|i| row("song", "main", i + 1, i >= 720))
+            .collect::<Vec<_>>();
+        let layout = QueueLayout::from_rows(&rows);
+        let items = layout.items(true, PlaybackMode::Standard, false);
+        assert_eq!(items[0], QueueItem::HeadingSource);
+        assert_eq!(items[720], QueueItem::Song(layout.main[719]));
+        assert_eq!(items[721], QueueItem::HeadingAutoplay);
+        assert_eq!(items[722], QueueItem::Song(layout.main[720]));
+        assert_eq!(items.last(), Some(&QueueItem::Song(layout.main[721])));
+        assert_eq!(layout.main[721].queue_index, 722);
+        let empty = QueueLayout::from_rows(&[]);
         assert_eq!(
-            chunk_end(&items, 0),
-            51,
-            "heading before next page stays visible"
+            empty.items(false, PlaybackMode::Standard, false),
+            [QueueItem::Empty]
         );
-        assert_eq!(chunk_end(&items, 51), items.len());
-
-        let mut many = vec![];
-        for i in 0..120 {
-            many.push(QueueItem::Song(Entry {
-                row: i,
-                lane: Lane::Main,
-                position: i,
-                queue_index: i + 1,
-                autoplay: false,
-            }));
-        }
-        many.push(QueueItem::AutoplayToggle);
-        assert_eq!(chunk_end(&many, 0), 50);
-        assert_eq!(chunk_end(&many, 50), 100);
-        assert_eq!(chunk_end(&many, 100), 121);
+        assert_eq!(
+            empty.items(false, PlaybackMode::SongRadio, true),
+            [QueueItem::HeadingSource, QueueItem::LoadError]
+        );
     }
 }

@@ -807,7 +807,8 @@ impl App {
             self.preview = id.starts_with("yt:");
             self.current_id = id.to_owned();
             self.current = current.clone();
-            mark_playing(self.body.upcast_ref(), &format!("track:{id}"));
+            self.track_status.borrow_mut().playing = id.to_owned();
+            mark_playing(self.scroll.upcast_ref(), &format!("track:{id}"));
             if self.queue_dialog.is_some() {
                 self.render_queue();
             }

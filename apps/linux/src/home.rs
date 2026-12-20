@@ -3,7 +3,8 @@ use super::{App, Msg};
 use crate::ui::{self, Art};
 use relm4::{
     adw::{self, prelude::*},
-    gtk, Sender,
+    gtk::{self, glib},
+    Sender,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -11,11 +12,19 @@ use std::collections::{HashMap, HashSet};
 pub(super) const CSS: &str = r#"
 .home-card .home-play { opacity: 0; transition: opacity 140ms ease; }
 .home-card:hover .home-play, .home-card:focus-within .home-play { opacity: 1; }
-.home-shortcut .home-play { color: alpha(white,.72); background: transparent; }
+.home-shortcut .home-play { margin-right:10px; color: alpha(white,.72); background: transparent; }
 .home-shortcut:hover .home-play, .home-shortcut:focus-within .home-play, .home-shortcut .home-play.current-play { color: #070807; background: #1ed760; }
 .home-card .home-play.current-play { opacity: 1; }
 .home-greeting { font-size: 34px; font-weight: 800; letter-spacing: -0.02em; margin: 2px 0 4px 0; }
-.home-shortcut { background-color: alpha(white, 0.10); border-radius: 8px; min-height: 64px; }
+.home-shortcut { background-color: alpha(white, 0.10); border-radius: 8px; min-width: 216px; }
+.short-home .home-shortcut { min-width: 188px; }
+.short-home .home-greeting { font-size: 26px; margin: 0; }
+.short-home .home-shortcut .home-play { margin-right: 4px; }
+.short-home flowboxchild { padding: 0; }
+.small-home .home-greeting { font-size: 22px; }
+.small-home .home-shortcut { min-width: 164px; }
+.small-home .home-shortcut .home-play { margin-right: 0; }
+.small-home .home-shortcut-title { font-size: .94em; }
 .home-shortcut:hover { background-color: alpha(white, 0.16); }
 .home-shortcut-open { padding: 0; border-radius: 8px 0 0 8px; }
 .home-shortcut-open:hover { background-color: transparent; }
@@ -33,8 +42,12 @@ pub(super) const CSS: &str = r#"
 .home-card-text-button:hover { background-color: alpha(white, 0.05); }
 .home-card-title { font-weight: 600; }
 .home-card-title.now-playing { color: #1ed760; }
-.home-card-menu { min-width: 32px; min-height: 32px; padding: 0; margin: 0; border-radius: 9999px; color: alpha(white, 0.72); }
-.home-card-menu:hover { color: #ffffff; background-color: alpha(white, 0.10); }
+.home-card-copy { min-height: 4.4em; }
+.home-card-copy .home-card-title { min-height: 2.65em; }
+.home-card .home-card-menu { opacity: 0; transition: opacity 140ms ease; }
+.home-card:hover .home-card-menu, .home-card:focus-within .home-card-menu { opacity: 1; }
+.home-card-menu > button { color: white; background-color: alpha(black, .72); }
+.home-card-menu > button:hover { background-color: alpha(black, .9); }
 .home-empty { background-color: alpha(white, 0.06); border-radius: 12px; padding: 28px 24px; }
 .home-empty-icon { color: alpha(white, 0.55); }
 .home-empty-title { font-size: 1.4em; font-weight: 800; }
@@ -46,7 +59,6 @@ const SHORTCUT_LIMIT: usize = 6;
 const SHELF_LIMIT: usize = 9;
 const ART_SIZE: i32 = 160;
 const SHORTCUT_ART: i32 = 64;
-const SHORTCUT_WIDTH: i32 = 216;
 const CARD_WIDTH: i32 = 160;
 const SHELF_GAP: i32 = 16;
 
@@ -357,6 +369,27 @@ fn greeting_header() -> gtk::Widget {
     header.upcast()
 }
 
+fn short_window(height: i32) -> bool {
+    (1..=640).contains(&height)
+}
+
+// Resize the cached picture in place without reloading a shelf or losing focus.
+fn responsive_art(app: &App, art: &gtk::Widget, normal: i32, short: i32, small: i32) {
+    for axis in ["width-request", "height-request"] {
+        app.window
+            .bind_property("default-height", art, axis)
+            .transform_to(move |_, height: i32| {
+                Some(match height {
+                    1..=560 => small,
+                    561..=640 => short,
+                    _ => normal,
+                })
+            })
+            .sync_create()
+            .build();
+    }
+}
+
 fn shortcut_card(app: &App, item: &Value) -> gtk::Widget {
     let kind = row_kind(item, "playlists");
     let mut normalized = item_for_kind(item, &kind);
@@ -368,7 +401,7 @@ fn shortcut_card(app: &App, item: &Value) -> gtk::Widget {
     let title = row_title(&normalized);
     let card = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     card.add_css_class("home-shortcut");
-    card.set_size_request(SHORTCUT_WIDTH, 64);
+
     card.set_hexpand(true);
     card.set_overflow(gtk::Overflow::Hidden);
 
@@ -377,7 +410,7 @@ fn shortcut_card(app: &App, item: &Value) -> gtk::Widget {
     open.add_css_class("home-shortcut-open");
     open.set_hexpand(true);
     open.set_valign(gtk::Align::Fill);
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     content.set_valign(gtk::Align::Center);
     let art = if kind == "liked" {
         app.art.tile(
@@ -390,6 +423,7 @@ fn shortcut_card(app: &App, item: &Value) -> gtk::Widget {
         app.art
             .tile(&normalized, Art::for_kind(&kind), SHORTCUT_ART, true)
     };
+    responsive_art(app, &art, SHORTCUT_ART, 48, 38);
     art.add_css_class("home-shortcut-art");
     content.append(&art);
     let text = gtk::Box::new(gtk::Orientation::Vertical, 1);
@@ -397,7 +431,7 @@ fn shortcut_card(app: &App, item: &Value) -> gtk::Widget {
     text.set_hexpand(true);
     let title_label = ui::label(&title, &["home-shortcut-title"]);
     title_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    title_label.set_max_width_chars(16);
+    title_label.set_max_width_chars(1);
     title_label.set_hexpand(true);
     title_label.set_tooltip_text(Some(&title));
     text.append(&title_label);
@@ -405,7 +439,21 @@ fn shortcut_card(app: &App, item: &Value) -> gtk::Widget {
     if !subtitle.is_empty() {
         let subtitle_label = ui::label(&subtitle, &["dim", "caption"]);
         subtitle_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        subtitle_label.set_max_width_chars(20);
+        if let Some(count) = subtitle.strip_prefix("Label · ") {
+            let count = count.to_owned();
+            app.window
+                .bind_property("default-height", &subtitle_label, "label")
+                .transform_to(move |_, height: i32| {
+                    Some(if short_window(height) {
+                        count.clone()
+                    } else {
+                        subtitle.clone()
+                    })
+                })
+                .sync_create()
+                .build();
+        }
+        subtitle_label.set_max_width_chars(1);
         subtitle_label.set_hexpand(true);
         text.append(&subtitle_label);
     }
@@ -421,8 +469,7 @@ fn shortcut_card(app: &App, item: &Value) -> gtk::Widget {
     card.append(&open);
 
     let play = collection_play(app, &kind, &title, &normalized);
-    play.set_margin_start(4);
-    play.set_margin_end(10);
+
     card.append(&play);
     card.upcast()
 }
@@ -433,8 +480,12 @@ fn shortcut_grid(app: &App, items: &[Value]) -> gtk::Widget {
     flow.set_homogeneous(true);
     flow.set_max_children_per_line(3);
     flow.set_min_children_per_line(2);
-    flow.set_column_spacing(12);
-    flow.set_row_spacing(12);
+    flow.set_column_spacing(10);
+    app.window
+        .bind_property("default-height", &flow, "row-spacing")
+        .transform_to(|_, h: i32| Some(if (1..=560).contains(&h) { 6_u32 } else { 10 }))
+        .sync_create()
+        .build();
     flow.set_valign(gtk::Align::Start);
     flow.set_hexpand(true);
     for item in items {
@@ -459,16 +510,13 @@ fn collection_card(app: &App, item: &Value, shelf_id: &str) -> gtk::Widget {
     let subtitle = row_subtitle(&normalized, &kind);
     let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
     card.add_css_class("home-card");
-    card.set_size_request(CARD_WIDTH, -1);
     card.set_hexpand(false);
     card.set_halign(gtk::Align::Start);
 
     let cover = gtk::Overlay::new();
-    cover.set_size_request(ART_SIZE, ART_SIZE);
     let art_button = gtk::Button::new();
     art_button.add_css_class("flat");
     art_button.add_css_class("home-card-art-button");
-    art_button.set_size_request(ART_SIZE, ART_SIZE);
     let art = if kind == "liked" {
         app.art
             .tile(&json!({"name":"Liked Songs"}), Art::Liked, ART_SIZE, true)
@@ -476,6 +524,7 @@ fn collection_card(app: &App, item: &Value, shelf_id: &str) -> gtk::Widget {
         app.art
             .tile(&normalized, Art::for_kind(&kind), ART_SIZE, true)
     };
+    responsive_art(app, &art, ART_SIZE, 120, 96);
     art_button.set_child(Some(&art));
     let open_text = format!("Open {title}");
     art_button.set_tooltip_text(Some(&open_text));
@@ -504,14 +553,14 @@ fn collection_card(app: &App, item: &Value, shelf_id: &str) -> gtk::Widget {
     text.set_hexpand(true);
     let title_label = ui::label(&title, &["home-card-title"]);
     title_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    title_label.set_max_width_chars(18);
+    title_label.set_max_width_chars(1);
     title_label.set_hexpand(true);
     title_label.set_tooltip_text(Some(&title));
     text.append(&title_label);
     if !subtitle.is_empty() {
         let subtitle_label = ui::label(&subtitle, &["dim", "caption"]);
         subtitle_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        subtitle_label.set_max_width_chars(20);
+        subtitle_label.set_max_width_chars(1);
         subtitle_label.set_hexpand(true);
         subtitle_label.set_tooltip_text(Some(&subtitle));
         text.append(&subtitle_label);
@@ -541,17 +590,16 @@ fn song_card(
     let current = !app.current_id.is_empty() && id == app.current_id;
     let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
     card.add_css_class("home-card");
-    card.set_size_request(CARD_WIDTH, -1);
     card.set_hexpand(false);
     card.set_halign(gtk::Align::Start);
 
     let cover = gtk::Overlay::new();
-    cover.set_size_request(ART_SIZE, ART_SIZE);
     let art_button = gtk::Button::new();
     art_button.add_css_class("flat");
     art_button.add_css_class("home-card-art-button");
-    art_button.set_size_request(ART_SIZE, ART_SIZE);
-    art_button.set_child(Some(&app.art.tile(row, Art::Song, ART_SIZE, true)));
+    let art = app.art.tile(row, Art::Song, ART_SIZE, true);
+    responsive_art(app, &art, ART_SIZE, 120, 96);
+    art_button.set_child(Some(&art));
     let play_text = format!("Play {title} from {shelf_name}");
     art_button.set_tooltip_text(Some(&play_text));
     art_button.update_property(&[gtk::accessible::Property::Label(&play_text)]);
@@ -567,7 +615,11 @@ fn song_card(
     play.set_halign(gtk::Align::End);
     play.set_valign(gtk::Align::End);
     play.set_margin_end(8);
-    play.set_margin_bottom(8);
+    app.window
+        .bind_property("default-height", &play, "margin-bottom")
+        .transform_to(|_, h: i32| Some(if (1..=560).contains(&h) { 4 } else { 8 }))
+        .sync_create()
+        .build();
     let tx = app.input.clone();
     let rows = shelf_rows.to_vec();
     let shelf_context = context.clone();
@@ -577,10 +629,9 @@ fn song_card(
     cover.add_overlay(&play);
     card.append(&cover);
 
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-    footer.set_margin_top(6);
-    footer.set_valign(gtk::Align::Start);
     let text = gtk::Box::new(gtk::Orientation::Vertical, 1);
+    text.set_margin_top(6);
+    text.add_css_class("home-card-copy");
     text.set_hexpand(true);
     text.set_valign(gtk::Align::Start);
     let title_label = ui::label(&title, &["home-card-title"]);
@@ -588,8 +639,12 @@ fn song_card(
     if current {
         title_label.add_css_class("now-playing");
     }
+    title_label.set_wrap(true);
+    title_label.set_yalign(0.);
+    title_label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    title_label.set_lines(2);
     title_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    title_label.set_max_width_chars(14);
+    title_label.set_max_width_chars(1);
     title_label.set_hexpand(true);
     title_label.set_tooltip_text(Some(&title));
     text.append(&title_label);
@@ -597,7 +652,7 @@ fn song_card(
     if let Some(artist) = row["artist"].as_str().filter(|artist| !artist.is_empty()) {
         let artist_label = ui::label(artist, &["dim", "caption"]);
         artist_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        artist_label.set_max_width_chars(12);
+        artist_label.set_max_width_chars(1);
         artist_label.set_hexpand(true);
         byline.append(&artist_label);
     }
@@ -609,7 +664,7 @@ fn song_card(
     if byline.first_child().is_some() {
         text.append(&byline);
     }
-    footer.append(&text);
+    card.append(&text);
     let menu = ui::action_menu(&app.song_menu(row), "homeRow", {
         let tx = app.input.clone();
         let item = row.clone();
@@ -617,12 +672,22 @@ fn song_card(
     });
     ui::context_menu(&card, &menu);
     menu.add_css_class("home-card-menu");
+    // Center the menu vertically beside the cover, clear of the dock in
+    // short windows. GTK can flip the side near a screen edge.
+    menu.set_direction(gtk::ArrowType::Left);
     menu.set_valign(gtk::Align::Start);
+    menu.set_halign(gtk::Align::End);
+    menu.set_margin_end(8);
+    // Both hover actions retain 44px hit areas on the smallest cover.
+    app.window
+        .bind_property("default-height", &menu, "margin-top")
+        .transform_to(|_, h: i32| Some(if (1..=560).contains(&h) { 4 } else { 8 }))
+        .sync_create()
+        .build();
     let menu_text = format!("More options for {title}");
     menu.set_tooltip_text(Some(&menu_text));
     menu.update_property(&[gtk::accessible::Property::Label(&menu_text)]);
-    footer.append(&menu);
-    card.append(&footer);
+    cover.add_overlay(&menu);
     card.upcast()
 }
 
@@ -789,6 +854,32 @@ impl App {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 16);
         content.set_halign(gtk::Align::Fill);
         content.set_hexpand(true);
+        // Let the flow box keep its natural height when the number of
+        // columns changes. Compact the shortcuts on short windows only.
+        self.window
+            .bind_property("default-height", &content, "css-classes")
+            .transform_to(|_, height: i32| {
+                Some(if (1..=560).contains(&height) {
+                    glib::StrV::from(["short-home", "small-home"])
+                } else if short_window(height) {
+                    glib::StrV::from(["short-home"])
+                } else {
+                    glib::StrV::new()
+                })
+            })
+            .sync_create()
+            .build();
+        self.window
+            .bind_property("default-height", &content, "spacing")
+            .transform_to(|_, height: i32| {
+                Some(match height {
+                    1..=560 => 4,
+                    561..=640 => 8,
+                    _ => 16,
+                })
+            })
+            .sync_create()
+            .build();
         content.append(&greeting_header());
         if !shortcuts.is_empty() {
             content.append(&shortcut_grid(self, &shortcuts));

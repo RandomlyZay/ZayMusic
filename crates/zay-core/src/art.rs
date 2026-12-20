@@ -24,14 +24,21 @@ fn fnv(text: &str) -> String {
 impl NativeCore {
     /// The artwork URL for a song, album, artist or playlist row, if it has one.
     pub(crate) fn artwork_source(&self, item: &Value, size: u32) -> Option<url::Url> {
-        if let Some(remote) = item["artworkUrl"].as_str().filter(|s| !s.is_empty()) {
+        let cover = item["coverArt"].as_str().filter(|s| !s.is_empty());
+        // Navidrome artist pages also advertise an internal artistImageUrl.
+        // Resolve their portrait just like the library sidebar, including for
+        // already cached pages. Online artists and previews keep their own art.
+        let library_portrait = (item["kind"] == "artists" || item["browseKind"] == "artists")
+            && item["remote"] != true
+            && cover.is_some();
+        if let Some(remote) = item["artworkUrl"]
+            .as_str()
+            .filter(|s| !s.is_empty() && !library_portrait)
+        {
             let url = self.base.join(remote).ok()?;
             return ["http", "https"].contains(&url.scheme()).then_some(url);
         }
-        let id = item["coverArt"]
-            .as_str()
-            .or(item["albumId"].as_str())
-            .filter(|s| !s.is_empty())?;
+        let id = cover.or_else(|| item["albumId"].as_str().filter(|s| !s.is_empty()))?;
         let mut url = self.endpoint("rest", "getCoverArt").ok()?;
         url.query_pairs_mut()
             .append_pair("id", id)
@@ -93,7 +100,7 @@ impl NativeCore {
         if !path.is_file() {
             // Native row/player tiles may have cached a different resolution already.
             path = [
-                112, 96, 80, 104, 64, 300, 384, 192, 512, 256, 56, 48, 40, 32, 1200,
+                600, 512, 384, 300, 256, 240, 192, 112, 104, 96, 80, 64, 56, 48, 40, 32, 1200,
             ]
             .into_iter()
             .filter_map(|size| self.artwork_source(&item, size))

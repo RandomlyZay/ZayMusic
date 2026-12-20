@@ -344,8 +344,8 @@ fn execute(core: &NativeCore, mut cmd: Value, attempt: u32) -> Result<Value, Str
 
 impl App {
     pub(super) fn label_handle(
-        &self,
-        row: &gtk::ListBoxRow,
+        input: &relm4::Sender<Msg>,
+        row: &impl IsA<gtk::Widget>,
         song: &Value,
         index: usize,
     ) -> gtk::Box {
@@ -369,9 +369,9 @@ impl App {
         });
         handle.add_controller(drag);
         let drop = gtk::DropTarget::new(String::static_type(), gdk::DragAction::MOVE);
-        let tx = self.input.clone();
+        let tx = input.clone();
         let label = song["playlistId"].clone();
-        let weak_row = row.downgrade();
+        let weak_row = row.upcast_ref::<gtk::Widget>().downgrade();
         drop.connect_drop(move |_, value, _, y| {
             let Ok(text) = value.get::<String>() else {
                 return false;

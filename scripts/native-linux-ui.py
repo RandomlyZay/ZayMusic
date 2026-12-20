@@ -406,6 +406,7 @@ def catalog(origin):
         app.key("ctrl+p")
         app.page("Now Playing")
         app.capture("player")
+        app.narrow("player", "Start Radio", "Edit labels", "Go to artist", "Go to album")
         app.key("alt+Left")
         app.page("Collection", heading="Harbor Drive")
         app.click("Options for Static Bloom")
@@ -419,7 +420,13 @@ def catalog(origin):
         queued_title = app.control("Static Bloom", last=True)
         assert queued_title["w"] >= 100, "Queue collapsed the song title into an ellipsis"
         app.capture("queue")
-        app.narrow("queue", "Queue options for Static Bloom", "Remove from queue: Static Bloom")
+        app.narrow("queue", "Queue options for Static Bloom", "Remove from queue: Static Bloom", "Autoplay")
+        app.click("Autoplay")
+        app.wait(autoplay=False, focus="AdwSwitchRow")
+        wait_for("disable Autoplay in the queue", lambda: app.setting("autoplay") is False)
+        app.key("space")
+        app.wait(autoplay=True)
+        wait_for("enable Autoplay in the queue", lambda: app.setting("autoplay") is True)
         app.click("Queue options for Static Bloom")
         app.control("Edit labels", menu=True)
         app.control("Start Radio", menu=True)
@@ -433,6 +440,7 @@ def catalog(origin):
         app.click("Move down: Static Bloom")
         wait_for("moved from priority to context", lambda: not app.setting("queue")["secondaryQueue"])
         wait_for("updated lane heading", lambda: not app.find("Next in queue"))
+        assert app.state()["track"] == "Low Tide Radio", "A reorder must not jump to the moved song"
         app.drag_after("Static Bloom", "Glasshouse Tides")
         wait_for("pointer reorder in the main lane", lambda:
                  [s["title"] for s in app.setting("queue")["queue"]][1:3] ==
@@ -447,6 +455,7 @@ def catalog(origin):
         wait_for("song radio", lambda: (app.setting("queue").get("context") or {}).get("kind") == "songRadio")
         app.key("ctrl+j")
         app.control("Radio", last=True)
+        assert not app.find("Autoplay"), "Station playback manages its own suggestions"
         app.capture("song-radio")
         app.close_dialog()
         app.player("Pause")
@@ -557,7 +566,7 @@ def catalog(origin):
         wait_for("follow confirmation dismissed", lambda: not app.find("Following artist"))
         app.resize(590, 540)
         app.capture("narrow-artist")
-        assert app.control("Shuffle My Library")["x"] < 560
+        assert app.control("My songs")["x"] < 560
         app.resize(1280, 840)
         app.click("Artist Radio")
         wait_for("artist station", lambda: "radio" in str(app.setting("queue").get("artistPlayback")).lower())
@@ -615,8 +624,8 @@ def catalog(origin):
         app.click("Downloads")
         app.page("Downloads", rows=16)
         app.capture("downloads")
-        app.narrow("downloads", "Pause")
-        app.click("Pause")
+        app.narrow("downloads", "Pause sync")
+        app.click("Pause sync")
         app.wait(paused=True)
         report(app, origin)
         app.key("ctrl+h")
@@ -660,8 +669,8 @@ def catalog(origin):
         app.page("Home", synced=True, paused=True, playing=False)
         wait_for("label replay after relaunch", lambda: "fixture-7" in membership("Kitchen Morning"))
         app.click("Downloads")
-        app.control("Resume")
-        app.click("Resume")
+        app.control("Resume sync")
+        app.click("Resume sync")
         app.wait(paused=False)
     print("Offline play, persisted pause, durable label replay and resume passed.")
 
@@ -811,6 +820,7 @@ def states(origin):
         app.key("ctrl+j")
         app.wait(dialog=True, queue=True)
         app.control("Nothing queued")
+        app.control("Autoplay")
         app.capture("empty-queue")
         app.click("Search music")
         app.page("Search", dialog=False)
@@ -834,12 +844,12 @@ def states(origin):
         subprocess.run([BIN], env=app.env, check=True, timeout=10, capture_output=True)
         assert partial.read_bytes() == b"in progress"
         partial.unlink()
-        app.click("Pause")
+        app.click("Pause sync")
         app.wait(paused=True)
         fixture_request(origin, {"hold": []})
         app.capture("sync-paused")
         app.wait(paused=True, ready=0)
-        app.click("Resume")
+        app.click("Resume sync")
         app.wait(paused=False, ready=15, total=15)
         app.page("Downloads", rows=15)
     print("Loading, empty views, Retry and pausing active downloads passed.")

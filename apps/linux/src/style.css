@@ -2,12 +2,14 @@
 @define-color accent_color #1ed760;
 @define-color accent_fg_color #000000;
 .section-title { font-size: 1.35em; font-weight: 800; margin-top: 16px; }
+.section-title.first-section { margin-top: 0; }
 .track-list { background: transparent; }
 .track-list > row { border-radius: 6px; }
 .track-list > row:hover { background-color: alpha(white, 0.07); }
 .track-title { font-weight: 600; }
 .track-title.now-playing { color: #1ed760; }
-.dim { color: alpha(white, 0.62); }
+.dim { color: alpha(white, 0.68); }
+.main-window .caption { font-size: .9em; font-weight: 500; }
 .badge { font-size: 0.75em; font-weight: 700; padding: 1px 6px; border-radius: 4px; background-color: alpha(white, 0.14); }
 .badge.ready { background-color: alpha(#1ed760, 0.18); color: #1ed760; }
 .badge.failed { background-color: alpha(#ff7b63, 0.18); color: #ff7b63; }
@@ -49,7 +51,7 @@ window.main-window { background-color: #080909; color: #fafafa; }
 .section-heading { font-weight: 800; font-size: 16px; }
 .library-hint { padding: 8px; }
 .art-later { background-image: linear-gradient(140deg,#15666c,#59ad99); }
-button.chip { border-radius: 9999px; padding: 4px 13px; min-height: 27px; font-size: .95em; font-weight: 600; background-color: alpha(white,.09); }
+button.chip { border-radius: 9999px; padding: 4px 13px; min-height: 36px; font-size: .95em; font-weight: 600; background-color: alpha(white,.09); }
 button.chip:hover { background-color: alpha(white,.15); }
 button.chip:checked { color: #101111; background-color: #f6f7f7; }
 button.icon-action, menubutton.icon-action > button { padding: 0; min-width: 44px; min-height: 44px; }
@@ -66,11 +68,17 @@ button.library-action.saved:hover { background: alpha(#1ed760,.24); }
 .page-bar { padding: 8px 28px; }
 .hero-kind { font-weight: 700; }
 .hero-title { font-size: 42px; font-weight: 800; letter-spacing: -1px; }
+.hero-title.short { font-size: 34px; }
 .hero-meta { color: alpha(white, 0.78); }
 .page-title { font-size: 30px; font-weight: 800; letter-spacing: -0.6px; }
 .track-list > row { padding: 6px 8px; min-height: 44px; }
-.track-list > row.top-result { background-color: alpha(white,0.05); padding: 14px; border-radius: 12px; }
-.track-list > row.top-result:hover { background-color: alpha(white,0.10); }
+.queue-tracks, .collection-tracks { background-color: transparent; }
+.queue-tracks > row:focus-visible, .collection-tracks > row:focus-visible { outline-color: alpha(white,.65); outline-offset: -2px; border-radius: 6px; }
+.queue-tracks > row, .collection-tracks > row { padding: 0; background: transparent; }
+.queue-track, .collection-track { padding: 6px 8px; min-height: 44px; border-radius: 6px; }
+.queue-track:hover, .collection-tracks > row:hover .collection-track { background-color: alpha(white, 0.07); }
+.collection-track.top-result, .track-list > row.top-result { background-color: alpha(white,0.05); padding: 14px; border-radius: 12px; }
+.collection-tracks > row:hover .collection-track.top-result, .track-list > row.top-result:hover { background-color: alpha(white,0.10); }
 .top-result .track-title { font-size: 1.45em; font-weight: 800; }
 .player-bar { padding: 9px 16px; background: #090a0a; border-top: 1px solid alpha(white,.07); }
 .player-bar .track-info { padding: 0; }
@@ -80,7 +88,8 @@ button.library-action.saved:hover { background: alpha(#1ed760,.24); }
 .player-bar scale:hover highlight { background-color: #1ed760; }
 .player-bar scale slider { min-width: 12px; min-height: 12px; margin: -4px; }
 .player-bar .player-title { font-size: 1.04em; }
-.player-source { font-size: 1.05em; font-weight: 600; }
+.player-source { font-size: 1.05em; font-weight: 600; color: #f6f7f7; }
+.search-source { color: alpha(white, .86); font-weight: 600; }
 .player-track { font-size: 32px; font-weight: 800; }
 .player-artist { font-size: 18px; color: alpha(white,.8); }
 .home-view { background-image: linear-gradient(180deg,#203636 0px,#121313 340px); }
@@ -88,7 +97,7 @@ button.library-action.saved:hover { background: alpha(#1ed760,.24); }
 .liked-view { background-image: linear-gradient(180deg,#40366f 0px,#121313 360px); }
 .later-view { background-image: linear-gradient(180deg,#184949 0px,#121313 360px); }
 .transport-wait { color: #121212; min-width: 20px; min-height: 20px; }
-.downloaded { color: #1ed760; }
+.downloaded { color: alpha(#1ed760,.84); }
 
 #report-error { font-weight: 600; background-color: alpha(#ffb44d,.10); padding: 10px 12px; border-radius: 8px; }
 .report-status { font-size: 1.05em; font-weight: 700; color: #63ee95; }

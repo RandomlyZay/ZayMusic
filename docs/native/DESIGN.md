@@ -32,7 +32,7 @@ is the reference for layout, tokens and component choices; DECISIONS.md records 
 | Secondary text | Linux `alpha(white, .62–.70)`; iOS `.secondary` |
 | Type | System font (Adwaita Sans/Cantarell; SF Pro). Hero 42 px/800 on Linux, `.title2.bold` on iPhone; track title 600 weight/`.body`; meta caption/`.subheadline` |
 | Art radius | 4 px rows, 8 px large tiles, circle for artists |
-| Art sizes | Linux 44 sidebar and track, 56 player, 160 shelf, 176 collection, 192 artist, 360 Now Playing. iPhone 40 mini player, 48 rows, 52 library, 220 hero, full width in Now Playing |
+| Art sizes | Linux 44 sidebar and track, 56 player, 96–160 shelf, 100–176 collection, 100–192 artist, up to 360 Now Playing. iPhone 40 mini player, 48 rows, 52 library, 220 hero, full width in Now Playing |
 
 **Placeholders:** a diagonal gradient chosen from eight muted hue pairs by a hash of
 the item name, with a white symbolic glyph for the kind (note, disc, person, list,
@@ -47,23 +47,27 @@ clients use the same palette.
   mix action and Downloads.
 - Back and forward keep each destination's search, sort and scroll position.
   Global search accepts text and YouTube links. Results mix library, YouTube
-  Music and YouTube versions, show source badges and preserve the provider's
+  Music and YouTube versions, name the source on the second line and preserve the provider's
   ranking. Browse, history, shortcuts and reporting live in the main menu.
 - Home pairs a local greeting with up to six quick-play tiles and horizontal
-  shelves. Album, artist and Now Playing backgrounds use a dark tint sampled
+  shelves. Titles wrap to two lines. Hover or focus a song for its menu.
+  Album, artist and Now Playing backgrounds use a dark tint sampled
   from the cover. Collection controls pause and resume the active selection.
   Liked Songs and labels start shuffled. Albums start in track order.
-- Song rows use a shared context menu and direct label picker. The picker
+- Long collections, search results and queues use a continuous GTK list.
+  Only mapped pictures request artwork. Song rows use a shared context menu and direct label picker. The picker
   shows complete and partial selections and confirms removal from the last
   home. The label mix can require all selected labels or any of them.
 - Artists have Follow, Artist Radio, Shuffle My Library, Popular and release
   shelves. Cached content stays useful during discography updates.
 - The player spans the window below the sidebar and page, with progress,
   volume, modes and queue. Now Playing enlarges the cover and provides song
-  actions. The queue groups explicit requests, context and autoplay. Dragging
+  actions. In short windows the details sit beside the cover. The queue groups
+  explicit requests, context and suggestions. Autoplay stays below the scrolling
+  tracks, except in modes that already manage their own suggestions. Dragging
   and move buttons both work across lanes. Remove and Clear offer Undo.
 - The app downloads eligible music automatically. Downloads shows free space,
-  progress, Pause or Resume and the list of ready recordings. Offline mode
+  progress, Pause sync or Resume sync and the list of ready recordings. Offline mode
   keeps the catalog available and offers Retry in a banner.
 - Dialogs use libadwaita controls, optional notes for reports, and inline
   validation plus discard protection for tag edits. Loading, empty and failure

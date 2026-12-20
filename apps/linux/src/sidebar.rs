@@ -114,7 +114,9 @@ impl Sidebar {
         sort.set_always_show_arrow(true);
         tools.append(&sort);
         let mix = gtk::Button::with_label("Mix");
-        mix.add_css_class("flat");
+        mix.add_css_class("chip");
+        mix.set_valign(gtk::Align::Center);
+        mix.set_margin_end(6);
         mix.set_tooltip_text(Some("Combine labels"));
         mix.set_halign(gtk::Align::End);
         mix.set_hexpand(true);

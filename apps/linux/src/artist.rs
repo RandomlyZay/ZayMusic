@@ -3,7 +3,7 @@ use super::{App, Msg};
 use crate::ui;
 use relm4::{
     adw::{self, prelude::*},
-    gtk, RelmWidgetExt, Sender,
+    gtk, Sender,
 };
 use serde_json::{json, Value};
 use std::{
@@ -17,7 +17,7 @@ pub(super) const CSS: &str = "
 .artist-hero { padding: 4px 0 0 0; }
 .artist-actions { margin-top: 4px; }
 .artist-actions button.pill { min-height: 34px; padding-top: 5px; padding-bottom: 5px; }
-.artist-actions button.pill { padding-left: 16px; padding-right: 16px; }
+.artist-actions button.pill { padding-left: 13px; padding-right: 13px; }
 .artist-actions > flowboxchild { padding: 0; }
 .artist-shelf-header { margin-top: 4px; }
 .artist-shelf-title { font-size: 1.35em; font-weight: 800; }
@@ -837,14 +837,33 @@ fn refresh_discography_dialogs(artist_id: &str, extra: &Value) {
     }
 }
 
-fn pill_button(icon: &str, label: &str, tooltip: &str, accessible: &str) -> gtk::Button {
+fn pill_button(
+    window: &adw::ApplicationWindow,
+    icon: &str,
+    label: &'static str,
+    compact: &'static str,
+    tooltip: &str,
+    accessible: &str,
+) -> gtk::Button {
     let button = gtk::Button::new();
-    button.set_child(Some(
-        &adw::ButtonContent::builder()
-            .icon_name(icon)
-            .label(label)
-            .build(),
-    ));
+    let content = adw::ButtonContent::builder()
+        .icon_name(icon)
+        .label(label)
+        .build();
+    if label != compact {
+        window
+            .bind_property("default-width", &content, "label")
+            .transform_to(move |_, width: i32| {
+                Some(if (1..=725).contains(&width) {
+                    compact
+                } else {
+                    label
+                })
+            })
+            .sync_create()
+            .build();
+    }
+    button.set_child(Some(&content));
     button.add_css_class("pill");
     button.set_valign(gtk::Align::Center);
     button.set_tooltip_text(Some(tooltip));
@@ -886,11 +905,7 @@ impl App {
         text.set_valign(gtk::Align::End);
         text.set_hexpand(true);
         text.append(&ui::label("Artist", &["hero-kind"]));
-        let heading = ui::label(&title, &["hero-title"]);
-        heading.set_wrap(true);
-        heading.set_lines(2);
-        heading.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        text.append(&heading);
+        text.append(&ui::hero_title(&self.window, &title));
 
         let pending = self.extra["artistReleasesPending"] == true
             || self.extra["artistReleasesFailed"] == true;
@@ -910,10 +925,10 @@ impl App {
         actions.set_selection_mode(gtk::SelectionMode::None);
         actions.set_min_children_per_line(1);
         actions.set_max_children_per_line(2);
-        actions.set_column_spacing(12);
+        actions.set_column_spacing(8);
         actions.set_row_spacing(8);
         actions.add_css_class("artist-actions");
-        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let tx = self.input.clone();
         let context = self.context.clone();
         let title = self.artist_title();
@@ -925,7 +940,9 @@ impl App {
                 .is_some_and(|rows| !rows.is_empty());
         bar.append(&play);
         let shuffle = pill_button(
+            &self.window,
             "media-playlist-shuffle-symbolic",
+            "Shuffle",
             "Shuffle",
             "Shuffle play",
             &format!("Shuffle songs by {title}"),
@@ -960,11 +977,13 @@ impl App {
         });
         bar.append(&follow);
         actions.insert(&bar, -1);
-        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
 
         let radio = pill_button(
+            &self.window,
             "audio-headphones-symbolic",
             "Artist Radio",
+            "Radio",
             &format!("{title} and similar artists"),
             &format!("Artist Radio for {title}"),
         );
@@ -973,8 +992,10 @@ impl App {
         bar.append(&radio);
 
         let shuffle = pill_button(
+            &self.window,
             "media-playlist-shuffle-symbolic",
             "Shuffle My Library",
+            "My songs",
             &format!("Only your saved songs by {title}"),
             &format!("Shuffle My Library for {title}"),
         );
@@ -1205,13 +1226,6 @@ impl App {
     pub(super) fn artist_page(&self) {
         let artist_id = self.artist_id_value();
         refresh_discography_dialogs(&artist_id, &self.extra);
-        while let Some(child) = self.body.first_child() {
-            self.body.remove(&child);
-        }
-        self.body.set_orientation(gtk::Orientation::Vertical);
-        self.body.set_spacing(16);
-        self.body.set_margin_all(28);
-
         self.body.append(&self.artist_hero());
         self.body.append(&self.artist_actions());
 

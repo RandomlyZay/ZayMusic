@@ -2,10 +2,19 @@
 //! contents without replacing a focused search field or a moving transport.
 use super::{adw, gio, glib, gtk, json, songs, title, ui, App, Art, Msg, Value};
 use adw::prelude::*;
-use std::collections::HashSet;
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
-// Append on demand so a large library doesn't create thousands of GTK menus
-// or enqueue their artwork before the first visible row is usable.
+mod tracks;
+pub(crate) use tracks::ScrollPosition;
+
+#[derive(Default)]
+pub(super) struct TrackStatus {
+    pub(super) playing: String,
+    pub(super) downloaded: HashSet<String>,
+}
+
+// Short, mixed sections fit directly in a ListBox. Large collections give
+// the scroller a ListView so GTK can recycle rows as the user scrolls.
 const PAGE_ROWS: usize = 60;
 const ORDER: &[(&str, &str)] = &[
     ("", "Original order"),
@@ -27,13 +36,57 @@ fn search_source(item: &Value) -> (&'static str, &'static str) {
     }
 }
 
+/// Section starts are indexes into the music rows. The top result is already
+/// represented by the page header, even when it belongs to a larger group.
+fn result_sections(filter: &str, sections: &Value, count: usize) -> Vec<(usize, String)> {
+    if count <= 1 {
+        return vec![];
+    }
+    let filtered = match filter {
+        "songs" => Some("More songs"),
+        "albums" => Some("More albums"),
+        "artists" => Some("More artists"),
+        _ => None,
+    };
+    if let Some(label) = filtered {
+        return vec![(1, label.to_owned())];
+    }
+    let mut result = vec![];
+    let mut pos = 1;
+    for section in sections.as_array().into_iter().flatten() {
+        let start = section["start"].as_u64().unwrap_or_default() as usize;
+        let end = start
+            .saturating_add(section["count"].as_u64().unwrap_or_default() as usize)
+            .min(count);
+        if end <= pos {
+            continue;
+        }
+        let title = section["title"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("More results");
+        result.push((pos, title.to_owned()));
+        pos = end;
+    }
+    if pos < count {
+        result.push((pos, "More results".into()));
+    }
+    result
+}
+
 impl App {
     pub(super) fn render(&mut self, keep_scroll: bool) {
         self.hero_play.set(None);
         self.shortcuts.borrow_mut().clear();
         self.scroll.remove_css_class("art-tint");
-        let adjustment = self.scroll.vadjustment();
-        let offset = if keep_scroll { adjustment.value() } else { 0. };
+        let offset = if keep_scroll {
+            ScrollPosition::save(&self.scroll)
+        } else {
+            ScrollPosition::default()
+        };
+        if self.scroll.child().is_some_and(|w| w.is::<gtk::ListView>()) {
+            self.scroll.set_child(Some(&self.body));
+        }
         ui::clear(&self.body);
         for (class, on) in [
             ("home-view", self.page == "Home"),
@@ -50,7 +103,6 @@ impl App {
                 self.scroll.remove_css_class(class);
             }
         }
-        self.revealed = self.revealed.max(PAGE_ROWS);
         self.page_controls();
         if self.loading {
             let loading = gtk::Box::new(gtk::Orientation::Vertical, 10);
@@ -105,15 +157,11 @@ impl App {
             // A short cached page may not have the requested scroll range yet.
             let target =
                 if self.extra["pending"] == true || self.extra["artistReleasesPending"] == true {
-                    self.restore_scroll.unwrap_or(offset)
+                    self.restore_scroll.clone().unwrap_or(offset)
                 } else {
                     self.restore_scroll.take().unwrap_or(offset)
                 };
-            if target > 0. {
-                ui::restore_scroll(&adjustment, target);
-            } else {
-                adjustment.set_value(0.);
-            }
+            target.restore(&self.scroll);
         }
     }
     /// Compact, centered state used beneath a collection hero and on empty pages.
@@ -336,7 +384,7 @@ impl App {
         let pending = self.extra["pending"] == true;
         if self.rows.is_empty() {
             if pending {
-                self.search_progress();
+                self.body.append(&Self::search_progress());
                 return;
             }
             let msg = if self.offline {
@@ -357,48 +405,23 @@ impl App {
             return;
         }
         self.search_extras();
-        self.body.append(&ui::heading("Top result"));
-        self.body.append(&self.track_list(0, 1));
-        let mut pos = 1;
-        if let Some(title) = match self.search_filter.as_str() {
-            "songs" => Some("More songs"),
-            "albums" => Some("More albums"),
-            "artists" => Some("More artists"),
-            _ => None,
-        }
-        .filter(|_| self.rows.len() > 1)
-        {
-            self.body.append(&ui::heading(title));
-            pos = self.rows.len().min(self.revealed);
-            self.body.append(&self.track_list(1, pos - 1));
-        }
-        for section in songs(&self.extra["sections"]) {
-            let start = section["start"].as_u64().unwrap_or_default() as usize;
-            let end = start
-                .saturating_add(section["count"].as_u64().unwrap_or_default() as usize)
-                .min(self.rows.len())
-                .min(self.revealed);
-            if end <= pos {
-                continue;
-            }
-            let heading = section["title"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("More results");
-            self.body.append(&ui::heading(heading));
-            self.body.append(&self.track_list(pos, end - pos));
-            pos = end;
-        }
-        if pos < self.rows.len().min(self.revealed) {
-            self.body.append(&ui::heading("More results"));
-            self.body.append(&self.track_list(pos, self.revealed - pos));
-        }
-        self.more();
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let title = ui::heading("Top result");
+        title.add_css_class("first-section");
+        title.set_hexpand(true);
+        head.append(&title);
         if pending {
-            self.search_progress();
+            head.append(&Self::search_progress());
         }
+        self.body.append(&head);
+        let sections = result_sections(
+            &self.search_filter,
+            &self.extra["sections"],
+            self.rows.len(),
+        );
+        self.show_tracks(&sections);
     }
-    fn search_progress(&self) {
+    fn search_progress() -> gtk::Box {
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         line.set_halign(gtk::Align::Center);
         line.set_accessible_role(gtk::AccessibleRole::Status);
@@ -407,7 +430,7 @@ impl App {
         spinner.start();
         line.append(&spinner);
         line.append(&ui::label("Searching for more results…", &["dim"]));
-        self.body.append(&line);
+        line
     }
     fn correction_button(&self, centered: bool) -> Option<gtk::Button> {
         let correction = match &self.extra["correction"] {
@@ -588,8 +611,7 @@ impl App {
         if self.rows.iter().any(|r| self.row_kind(r) == "songs") {
             self.body.append(&self.collection_actions());
         }
-        self.body.append(&self.track_list(0, self.revealed));
-        self.more();
+        self.show_tracks(&[]);
     }
     fn download_header(&self) {
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -600,9 +622,15 @@ impl App {
         let total = self.progress.total;
         if total > 0 || paused {
             let tx = self.input.clone();
-            let toggle = ui::text_button(if paused { "Resume" } else { "Pause" }, move || {
-                tx.emit(Msg::PauseDownloads(!paused))
-            });
+            let toggle = ui::text_button(
+                if paused { "Resume sync" } else { "Pause sync" },
+                move || tx.emit(Msg::PauseDownloads(!paused)),
+            );
+            toggle.set_tooltip_text(Some(if paused {
+                "Resume automatic downloads of albums and labeled songs"
+            } else {
+                "Pause automatic downloads and keep your offline music"
+            }));
             line.append(&toggle);
         }
         self.body.append(&line);
@@ -629,7 +657,10 @@ impl App {
             detail.push(format!("{} free", glib::format_size(space)));
         }
         detail.retain(|s| !s.is_empty());
-        self.body.append(&ui::label(&detail.join(" · "), &["dim"]));
+        let details = ui::label(&detail.join(" · "), &["dim"]);
+        details.set_wrap(true);
+        details.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        self.body.append(&details);
         if total > ready && total > 0 {
             let bar = gtk::ProgressBar::new();
             bar.set_fraction(ready as f64 / total as f64);
@@ -677,11 +708,7 @@ impl App {
         if category != name {
             text.append(&ui::label(category, &["hero-kind"]));
         }
-        let heading = ui::label(name, &["hero-title"]);
-        heading.set_tooltip_text(Some(name));
-        heading.set_wrap(true);
-        heading.set_lines(2);
-        text.append(&heading);
+        text.append(&ui::hero_title(&self.window, name));
         let mut facts = vec![];
         if self.page == "Mix" {
             let ids = songs(&self.context["ids"]);
@@ -699,7 +726,7 @@ impl App {
         if let Some(year) = self.context["year"].as_i64().filter(|n| *n > 0) {
             facts.push(year.to_string());
         }
-        facts.push(ui::count(self.source_rows.len(), "song"));
+        facts.push(ui::count(self.source_rows.len(), "song").replace(' ', "\u{a0}"));
         let duration = self
             .source_rows
             .iter()
@@ -709,10 +736,13 @@ impl App {
             facts.push(ui::total_duration(duration));
         }
         if self.page == "Listen Later" {
-            facts.push("Streams only; add a label to save offline".to_owned());
+            facts.push("Add a label to listen offline".to_owned());
         }
         let detail = facts.join(" · ");
         let meta = ui::label(&detail, &["hero-meta"]);
+        meta.set_wrap(true);
+        meta.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        meta.set_lines(2);
         meta.set_tooltip_text(Some(&detail));
         text.append(&meta);
         hero.append(&text);
@@ -911,19 +941,6 @@ impl App {
         };
         self.render(true);
     }
-    fn more(&self) {
-        if self.revealed < self.rows.len() {
-            let tx = self.input.clone();
-            let more = ui::text_button("Show more", move || tx.emit(Msg::More));
-            more.set_halign(gtk::Align::Center);
-            self.body.append(&more);
-        }
-    }
-    pub(super) fn reveal_more(&mut self) {
-        self.revealed += PAGE_ROWS;
-        self.render(true);
-    }
-
     fn row_kind<'a>(&'a self, row: &'a Value) -> &'a str {
         row["browseKind"]
             .as_str()
@@ -937,231 +954,6 @@ impl App {
                 "albums" | "artists" | "playlists" | "genres" | "newAlbums" => &self.kind,
                 _ => "songs",
             })
-    }
-    // A download finishing should never replace the row under the pointer,
-    // steal keyboard focus or close a menu on the current page.
-    pub(super) fn refresh_download_icons(&self) {
-        fn update(root: &gtk::Widget, ready: &HashSet<String>) {
-            let mut child = root.first_child();
-            while let Some(widget) = child {
-                if let Some(id) = widget.widget_name().strip_prefix("offline:") {
-                    widget.set_visible(ready.contains(id));
-                } else {
-                    update(&widget, ready);
-                }
-                child = widget.next_sibling();
-            }
-        }
-        update(self.body.upcast_ref(), &self.downloaded);
-    }
-    pub(super) fn track_list(&self, start: usize, count: usize) -> gtk::ListBox {
-        let list = gtk::ListBox::new();
-        list.set_selection_mode(gtk::SelectionMode::None);
-        list.add_css_class("track-list");
-        let end = start.saturating_add(count).min(self.rows.len());
-        let slice = &self.rows[start.min(end)..end];
-        for (offset, item) in slice.iter().enumerate() {
-            let index = start + offset;
-            let kind = self.row_kind(item);
-            let top = self.page == "Search" && !self.resolved() && index == 0;
-            let row = gtk::ListBoxRow::new();
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-            let name = title(item);
-            let id = item["id"].as_str().unwrap_or("");
-            let album = matches!(self.context["kind"].as_str(), Some("albums" | "newAlbums"));
-            let song = kind == "songs";
-            let tx = self.input.clone();
-            row.update_property(&[gtk::accessible::Property::Label(name)]);
-            if top {
-                row.add_css_class("top-result");
-            }
-            if song {
-                if self.editing_order {
-                    row.set_activatable(false);
-                    line.append(&self.label_handle(&row, item, index));
-                } else if self.page == "Search" && !self.resolved() {
-                    // Preserve the selected recording even if another search batch
-                    // changes the row order before the event is dispatched.
-                    let song = item.clone();
-                    ui::activate(&row, move || tx.emit(Msg::SearchSong(song.clone())));
-                } else {
-                    ui::activate(&row, move || tx.emit(Msg::PlayAt(index)));
-                }
-                if self.selecting {
-                    let check = gtk::CheckButton::new();
-                    check.set_can_target(false);
-                    check.set_focusable(false);
-                    check.set_active(self.selected.contains(id));
-                    line.append(&check);
-                } else if album {
-                    let n = item["track"]
-                        .as_u64()
-                        .filter(|n| *n > 0)
-                        .unwrap_or((index + 1) as u64);
-                    let number = ui::label(&n.to_string(), &["dim", "numeric"]);
-                    number.set_xalign(1.);
-                    number.set_width_chars(3);
-                    line.append(&number);
-                }
-            } else {
-                let mut target = item.clone();
-                target["kind"] = json!(kind);
-                let dest = kind.to_owned();
-                ui::activate(&row, move || {
-                    tx.emit(Msg::Open(dest.clone(), target.clone()))
-                });
-            }
-            if !album || !song {
-                let art = if kind == "liked" {
-                    Art::Liked
-                } else {
-                    Art::for_kind(kind)
-                };
-                line.append(&self.art.tile(
-                    item,
-                    art,
-                    if top {
-                        96
-                    } else if song {
-                        44
-                    } else {
-                        52
-                    },
-                    true,
-                ));
-            }
-            let text = gtk::Box::new(gtk::Orientation::Vertical, 3);
-            text.set_valign(gtk::Align::Center);
-            text.set_hexpand(true);
-            let heading = ui::label(name, &["track-title"]);
-            if top {
-                heading.set_wrap(true);
-                heading.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-                heading.set_lines(2);
-            }
-            if song {
-                heading.set_widget_name(&format!("track:{id}"));
-                if id == self.current_id {
-                    heading.add_css_class("now-playing");
-                }
-            }
-            if song && self.page == "Search" && !self.resolved() {
-                let title_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-                title_line.set_hexpand(true);
-                title_line.append(&heading);
-                let (badge, description) = search_source(item);
-                let source = ui::label(badge, &["badge"]);
-                source.set_ellipsize(gtk::pango::EllipsizeMode::None);
-                source.set_valign(gtk::Align::Center);
-                source.set_xalign(0.5);
-                source.set_tooltip_text(Some(description));
-                title_line.append(&source);
-                text.append(&title_line);
-            } else {
-                text.append(&heading);
-            }
-            let mut facts = vec![];
-            match kind {
-                "albums" | "newAlbums" => facts.push("Album".to_string()),
-                "artists" => facts.push("Artist".to_string()),
-                "playlists" => facts.push("Label".to_string()),
-                "genres" => facts.push("Genre".to_string()),
-                _ => {}
-            }
-            if let Some(artist) = item["artist"].as_str().filter(|s| !s.is_empty()) {
-                facts.push(artist.to_string());
-            }
-            if song && !album {
-                if let Some(name) = item["album"].as_str().filter(|s| !s.is_empty()) {
-                    facts.push(name.into());
-                }
-            }
-            if !song {
-                if let Some(y) = item["year"].as_u64().filter(|n| *n > 0) {
-                    facts.push(y.to_string());
-                }
-                if let Some(n) = item["songCount"].as_u64() {
-                    facts.push(ui::count(n as usize, "song"));
-                }
-            }
-            if !facts.is_empty() {
-                text.append(&ui::label(&facts.join(" · "), &["dim", "caption"]));
-            }
-            line.append(&text);
-            if song {
-                if item["candidate"]["explicit"] == true || item["explicitStatus"] == "explicit" {
-                    let explicit = ui::label("E", &["badge"]);
-                    explicit.set_tooltip_text(Some("Explicit"));
-                    line.append(&explicit);
-                }
-                if self.page != "Downloads" && !id.starts_with("yt:") {
-                    let icon = gtk::Image::from_icon_name("folder-download-symbolic");
-                    icon.set_widget_name(&format!("offline:{id}"));
-                    icon.set_visible(self.downloaded.contains(id));
-                    icon.add_css_class("downloaded");
-                    icon.set_tooltip_text(Some("Available offline"));
-                    line.append(&icon);
-                }
-                let duration = item["duration"].as_f64().unwrap_or(0.);
-                let time = ui::label(
-                    &if duration > 0. {
-                        ui::clock(duration)
-                    } else {
-                        String::new()
-                    },
-                    &["dim", "caption", "numeric"],
-                );
-                time.set_width_chars(5);
-                time.set_xalign(1.);
-                line.append(&time);
-                if self.editing_order {
-                    for (label, icon, op, enabled) in [
-                        ("Move up", "go-up-symbolic", "moveUp", index > 0),
-                        (
-                            "Move down",
-                            "go-down-symbolic",
-                            "moveDown",
-                            index + 1 < self.rows.len(),
-                        ),
-                    ] {
-                        let button = ui::icon_button(icon, &format!("{label} in label: {name}"));
-                        button.set_sensitive(enabled);
-                        let tx = self.input.clone();
-                        let target = item.clone();
-                        button.connect_clicked(move |_| {
-                            tx.emit(Msg::Action(target.clone(), op.into()))
-                        });
-                        line.append(&button);
-                    }
-                } else if !self.selecting {
-                    let labels =
-                        ui::icon_button("list-add-symbolic", &format!("Edit labels for {name}"));
-                    let tx = self.input.clone();
-                    let saved = item.clone();
-                    labels.connect_clicked(move |_| tx.emit(Msg::Pick(vec![saved.clone()])));
-                    line.append(&labels);
-                }
-            }
-            if !self.selecting && !self.editing_order {
-                let menu = if song {
-                    self.song_menu(item)
-                } else {
-                    self.collection_menu(item, kind)
-                };
-                if !menu.is_empty() {
-                    let mut target = item.clone();
-                    if !song {
-                        target["kind"] = json!(kind);
-                    }
-                    let button = self.item_menu(&target, &menu);
-                    ui::context_menu(&row, &button);
-                    line.append(&button);
-                }
-            }
-            row.set_child(Some(&line));
-            list.append(&row);
-        }
-        list
     }
     pub(super) fn now_playing(&mut self) {
         if self.current_id.is_empty() {
@@ -1196,13 +988,44 @@ impl App {
         let origin = ui::label(&title, &["player-source"]);
         origin.set_halign(gtk::Align::Center);
         center.append(&origin);
+        // In a short window, put the details alongside the cover. Keep the
+        // full player and its actions on screen through live resizes.
+        let details = gtk::Box::new(gtk::Orientation::Vertical, 17);
+        details.set_halign(gtk::Align::Center);
+        self.window
+            .bind_property("default-height", &details, "orientation")
+            .transform_to(|_, height: i32| {
+                Some(if (1..=740).contains(&height) {
+                    gtk::Orientation::Horizontal
+                } else {
+                    gtk::Orientation::Vertical
+                })
+            })
+            .sync_create()
+            .build();
         let cover = self.art.tile(&self.current, Art::Song, 360, true);
+        for axis in ["width-request", "height-request"] {
+            self.window
+                .bind_property("default-height", &cover, axis)
+                .transform_to(|_, height: i32| {
+                    Some(if (1..=740).contains(&height) {
+                        (height - 350).clamp(144, 260)
+                    } else {
+                        (height - 440).clamp(260, 360)
+                    })
+                })
+                .sync_create()
+                .build();
+        }
         cover.set_halign(gtk::Align::Center);
-        center.append(&cover);
+        details.append(&cover);
         let names = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        names.set_valign(gtk::Align::Center);
+        names.set_hexpand(true);
         let name = ui::label(&self.title, &["player-track"]);
         name.set_max_width_chars(28);
         name.set_wrap(true);
+        name.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         name.set_lines(2);
         name.set_xalign(0.5);
         name.set_tooltip_text(Some(&self.title));
@@ -1245,7 +1068,8 @@ impl App {
                 names.append(&label);
             }
         }
-        center.append(&names);
+        details.append(&names);
+        center.append(&details);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         actions.set_halign(gtk::Align::Center);
         let tx = self.input.clone();
@@ -1261,5 +1085,30 @@ impl App {
         actions.append(&self.item_menu(&self.current, &self.song_menu(&self.current)));
         center.append(&actions);
         self.body.append(&center);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headings_follow_the_music_across_long_and_filtered_results() {
+        let sections = json!([{"start":0,"count":1,"title":"Artists"},
+            {"start":1,"count":72,"title":"Songs"},{"start":73,"count":20,"title":"Albums"}]);
+        assert_eq!(
+            result_sections("all", &sections, 93),
+            [(1, "Songs".into()), (73, "Albums".into())]
+        );
+        assert_eq!(
+            result_sections("albums", &sections, 20),
+            [(1, "More albums".into())]
+        );
+        assert!(result_sections("all", &sections, 1).is_empty());
+        let mixed = json!([{"start":0,"count":8,"title":""}]);
+        assert_eq!(
+            result_sections("all", &mixed, 8),
+            [(1, "More results".into())]
+        );
     }
 }

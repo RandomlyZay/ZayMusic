@@ -10,11 +10,11 @@ radio, listening history, playback policy, saved library and download tickets.
 |---|---|---|
 | Home | Time-of-day greeting, recent shortcuts, favorite labels and listening shelves | GTK driver and shelf ordering tests |
 | Search | Local and cached results first, live order, late ranking, source variants, filters and recent searches | GTK driver, core search tests and merge tests |
-| Library | Pinned Liked Songs and Listen Later, labels, albums and artists with find and sort | GTK driver and snapshot validation tests |
+| Library | Pinned Liked Songs and Listen Later, labels, albums and artists with find, sort and continuous scrolling | Real-library gallery, GTK driver and snapshot validation tests |
 | Labels | Add and remove membership, multi-select, union and intersection, last-home guard, Undo, rename, order, delete and reconnect replay | GTK driver, outbox and service tests |
 | Artists | Follow, Popular, release shelves, discography, Artist Radio, artist shuffle and Shuffle My Library | GTK driver, artist, radio and collection tests |
 | Playback | Original levels, verified trailing silence removal, volume, pause, seek, repeat, shuffle, priority and autoplay, song and artist radio, restored paused position | GTK and MPRIS driver, offline and streamed WAV endings, handoff and playback tests |
-| Queue | Drag and keyboard-accessible moves within and between lanes, jump, remove, clear explicit requests, Undo, song actions | GTK driver, drop and restoration tests |
+| Queue | Drag and keyboard-accessible moves within and between lanes, jump, remove, clear explicit requests, Undo, song actions and pinned Autoplay | Real-library gallery, GTK driver, drop and restoration tests |
 | Offline | Automatic files for eligible songs, two transfers, likes first, storage reserve, retry, pause and local playback | GTK driver, ticket, pause and scheduling tests |
 | Tag editing | Lookup, validation, changed fields only, discard confirmation, retry with retained draft | GTK driver and validation tests |
 | Reports | Optional note, app-only screenshot and diagnostics sent on explicit request | GTK driver with loopback failure and retry, report tests |
