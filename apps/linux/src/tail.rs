@@ -82,6 +82,13 @@ impl Tail {
         }
     }
 
+    pub(super) fn source_length(&self, key: Key) -> Option<f64> {
+        self.track
+            .as_ref()
+            .filter(|t| t.key == key)
+            .map(|t| t.length)
+    }
+
     pub(super) fn update(
         &mut self,
         key: Key,
@@ -101,7 +108,7 @@ impl Tail {
             if let Some(uri) = player.property::<Option<String>>("current-uri") {
                 // Give a network stream its opening buffer first. Analyze
                 // files immediately and only fetch ranges from this gateway.
-                if !uri.starts_with("file:")
+                if !crate::audio_source::is_local(&uri)
                     && (position < 4. || !same_server(&uri, self.origin.as_ref()))
                 {
                     return length;
@@ -114,12 +121,16 @@ impl Tail {
                     end: None,
                     alarm: None,
                 });
-                let _ = self.jobs.send(Request {
-                    key,
-                    uri,
-                    length,
-                    cancelled,
-                });
+                // Offline Opus already has its final length in the virtual
+                // WAVE header. A second probe would trim the same track twice.
+                if !crate::audio_source::prepared(&uri) {
+                    let _ = self.jobs.send(Request {
+                        key,
+                        uri,
+                        length,
+                        cancelled,
+                    });
+                }
             }
         }
         self.schedule(position, playing);

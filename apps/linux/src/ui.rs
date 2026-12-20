@@ -548,12 +548,10 @@ pub fn filter_search(rows: &[Value], sections: &Value, filter: &str) -> (Vec<Val
 /// What the player says when an item cannot play. Never includes URLs or raw errors.
 pub fn playback_failure(offline: bool, preview: bool, local: bool) -> &'static str {
     match (local, offline, preview) {
-        (true, _, _) => {
-            "The downloaded file can't be played. Remove the download and download it again."
-        }
+        (true, _, _) => "This offline copy couldn’t play. Connect to your server and try again.",
         (_, true, true) => "Previews need a connection to your server.",
         (_, true, false) => {
-            "This song isn't downloaded. Connect to your server, or download it to play offline."
+            "This song couldn’t play offline. Reconnect to your server and try again."
         }
         (_, false, true) => {
             "This preview couldn't be played. Try again, or add the song to your library."

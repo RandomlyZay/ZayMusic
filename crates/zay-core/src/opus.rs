@@ -1,7 +1,7 @@
-//! Offline iPhone audio. Keep the Ogg Opus file intact and expose a seekable,
-//! 32-bit float stream to AVQueuePlayer. Only a page index and one decoded
+//! Offline audio. Keep the Ogg Opus file intact and expose a seekable,
+//! 32-bit float stream to AVQueuePlayer and GStreamer. Only a page index and one decoded
 //! packet stay in memory. Neither playback nor verification writes PCM to disk.
-use crate::{err, CoreError, Result};
+use crate::{err, playback_tail::PlaybackTail, CoreError, Result};
 use ::opus::{packet, Channels, Decoder};
 use ogg::{reading::PacketReader, Packet};
 use std::{
@@ -224,6 +224,37 @@ impl Audio {
         }
         Ok(out)
     }
+
+    /// Limit only the virtual WAVE stream. The player can then queue the next
+    /// sample at the verified boundary without stopping its output device.
+    fn apply_playback_end(&mut self) -> Result<()> {
+        if !self.header.starts_with(b"RIFF") {
+            return Err(invalid());
+        }
+        let stride = u64::from(self.channels) * 4;
+        let frames = (self.length - WAVE_HEADER) / stride;
+        if frames <= u64::from(RATE) {
+            return Ok(());
+        }
+        let channels = usize::from(self.channels);
+        let rate = f64::from(RATE);
+        let mut tail = PlaybackTail::new(frames as i64, rate, channels).ok_or_else(invalid)?;
+        while tail.remaining() > 0 {
+            let at = self.skip + tail.cursor() as u64;
+            self.load_frame(at)?;
+            let first = (at - self.start) as usize * channels;
+            let count = (self.end - at).min(tail.remaining() as u64) as usize * channels;
+            if !tail.append(&self.samples[first..first + count]) {
+                return Err(invalid());
+            }
+        }
+        if let Some(end) = tail.end_time(frames as f64 / rate) {
+            let length = WAVE_HEADER + (end * rate).round() as u64 * stride;
+            self.header = wave_header(self.channels, length)?;
+            self.length = length;
+        }
+        Ok(())
+    }
 }
 
 /// Keep ordinary songs on the existing WAVE path. Very long mixes can fit
@@ -313,15 +344,29 @@ pub struct OpusAudio {
     length: u64,
 }
 
+impl OpusAudio {
+    /// The GStreamer reader prepares the final length before preroll. The
+    /// AVFoundation reader below still delivers the entire original stream.
+    pub fn playback_wave(path: &Path) -> Result<Arc<Self>> {
+        let mut audio = Audio::open(path, false, None)?;
+        audio.apply_playback_end()?;
+        Ok(Self::from_audio(audio))
+    }
+
+    fn from_audio(audio: Audio) -> Arc<Self> {
+        Arc::new(Self {
+            length: audio.length,
+            audio: Mutex::new(audio),
+        })
+    }
+}
+
 #[uniffi::export]
 impl OpusAudio {
     #[uniffi::constructor]
     pub fn new(path: String) -> Result<Arc<Self>> {
         let audio = Audio::open(Path::new(&path), false, None)?;
-        Ok(Arc::new(Self {
-            length: audio.length,
-            audio: Mutex::new(audio),
-        }))
+        Ok(Self::from_audio(audio))
     }
 
     pub fn content_length(&self) -> u64 {
@@ -344,6 +389,14 @@ pub(crate) mod tests {
     use std::path::PathBuf;
 
     pub(crate) fn fixture(stereo: bool, packets: usize) -> (Vec<u8>, Vec<u8>) {
+        fixture_with_sound(stereo, packets, |_| true)
+    }
+
+    fn fixture_with_sound(
+        stereo: bool,
+        packets: usize,
+        audible: impl Fn(usize) -> bool,
+    ) -> (Vec<u8>, Vec<u8>) {
         let channels = if stereo {
             Channels::Stereo
         } else {
@@ -363,9 +416,12 @@ pub(crate) mod tests {
         writer.write_packet(tags, 1, EndPage, 0).unwrap();
         let mut pcm = Vec::new();
         for i in 0..packets {
-            let input = (0..960 * stride)
+            let mut input = (0..960 * stride)
                 .map(|k| ((i * 960 * stride + k) as f32 * 0.047).sin() * 0.25)
                 .collect::<Vec<_>>();
+            if !audible(i) {
+                input.fill(0.);
+            }
             let mut bytes = vec![0; 4_096];
             let count = enc.encode_float(&input, &mut bytes).unwrap();
             bytes.truncate(count);
@@ -434,6 +490,49 @@ pub(crate) mod tests {
             // A request can come back to a partial sample after a probe near EOF.
             assert_eq!(audio.read(51, 4_009).unwrap(), wave[51..4060]);
             assert!(std::fs::read(&file.0).unwrap() == bytes);
+        }
+    }
+
+    #[test]
+    fn virtual_playback_wave_preserves_the_final_note_and_excludes_verified_silence() {
+        let (bytes, pcm) = fixture_with_sound(true, 600, |i| i < 120 || (504..510).contains(&i));
+        let file = Temp::with(&bytes);
+        let audio = OpusAudio::playback_wave(&file.0).unwrap();
+        // Count from an independent, full linear decode. The shared reader
+        // instead seeks into the last ten seconds with one second of preroll.
+        let last = pcm
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .rposition(|&b| f32::from_le_bytes(b).abs() > crate::playback_tail::QUIET)
+            .unwrap()
+            / 2
+            + 1;
+        assert!(last > 10 * RATE as usize);
+        let frames = last + RATE as usize / 5;
+        let length = WAVE_HEADER + frames as u64 * 8;
+        assert_eq!(audio.content_length(), length);
+        let header = audio.read(0, WAVE_HEADER as u32).unwrap();
+        let word = |i: usize| u32::from_le_bytes(header[i..i + 4].try_into().unwrap()) as u64;
+        assert_eq!(word(4), length - 8);
+        assert_eq!(word(46), frames as u64);
+        assert_eq!(word(54), length - WAVE_HEADER);
+        assert_eq!(audio.read(length - 19, 2048).unwrap().len(), 19);
+        assert!(audio.read(length, 1).unwrap().is_empty());
+        assert_eq!(audio.read(WAVE_HEADER, 1024).unwrap(), &pcm[..1024]);
+        let full = OpusAudio::new(file.0.to_string_lossy().into()).unwrap();
+        assert_eq!(full.content_length(), WAVE_HEADER + pcm.len() as u64);
+        assert_eq!(std::fs::read(&file.0).unwrap(), bytes);
+    }
+
+    #[test]
+    fn playback_wave_keeps_silent_music_and_short_pauses_at_their_exact_length() {
+        for sounding_packets in [0, 85, 100] {
+            let (bytes, pcm) = fixture_with_sound(false, 100, |i| i < sounding_packets);
+            let file = Temp::with(&bytes);
+            let audio = OpusAudio::playback_wave(&file.0).unwrap();
+            assert_eq!(audio.content_length(), WAVE_HEADER + pcm.len() as u64);
+            assert_eq!(audio.read(WAVE_HEADER, 4096).unwrap(), &pcm[..4096]);
         }
     }
 

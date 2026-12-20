@@ -44,6 +44,7 @@ pub(super) fn engine(core: &Arc<NativeCore>, input: &Sender<Msg>) -> Audio {
     let player = gst::ElementFactory::make("playbin3")
         .build()
         .expect("playbin3 required");
+    crate::audio_source::connect(&player);
     if std::env::var_os("ZAY_SILENT").is_some() {
         let sink = gst::ElementFactory::make("fakesink")
             .property("sync", true)
@@ -78,7 +79,7 @@ pub(super) fn engine(core: &Arc<NativeCore>, input: &Sender<Msg>) -> Audio {
                     })
             };
             if let Some(uri) = uri {
-                player.set_property("uri", uri);
+                crate::audio_source::select(&player, &uri);
             }
         }
         None
@@ -621,7 +622,7 @@ impl App {
                 .emit(Msg::Bus(stream, Bus::Error { offline: false }));
             return;
         };
-        self.player.set_property("uri", url);
+        crate::audio_source::select(&self.player, &url);
         // Match the phone's original-level playback. Only explicit desktop
         // volume changes affect the signal, including across gapless handoffs.
         self.player.set_property("volume", self.volume);
@@ -667,8 +668,8 @@ impl App {
                 }
                 let local = self
                     .player
-                    .property::<Option<String>>("uri")
-                    .is_some_and(|s| s.starts_with("file:"));
+                    .property::<Option<String>>("current-uri")
+                    .is_some_and(|s| crate::audio_source::is_local(&s));
                 if self.position > 0. {
                     self.save_position(self.position);
                 }
@@ -818,12 +819,26 @@ impl App {
         }
         self.last_radio_error = v["radioError"].as_str().unwrap_or("").to_owned();
         self.position = self.clock();
-        let length = self
+        let key = self.tail_key(&v);
+        let reported = self
             .player
             .query_duration::<gst::ClockTime>()
             .map(|v| v.seconds_f64())
             .filter(|n| *n > 0.);
-        let key = self.tail_key(&v);
+        // While playbin prepares a gapless successor, its duration query
+        // can already refer to the next URI. Until StreamStart the clock,
+        // measured end and seek bar must still belong to this recording.
+        let length = if self
+            .pending
+            .lock()
+            .unwrap()
+            .front()
+            .is_some_and(|p| p.epoch == key.epoch)
+        {
+            self.tail.source_length(key)
+        } else {
+            reported
+        };
         self.duration = self.tail.update(
             key,
             &self.player,

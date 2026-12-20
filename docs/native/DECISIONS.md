@@ -246,10 +246,19 @@ are historical where they describe a supported web client or hosted Linux CI.
 - The analysis never rewrites music. For a stream, the phone requests a 96 KiB
   prefix and up to 1.5 MiB at the end after the opening buffer. A missing range
   fails the probe. A late result belongs only to the player item that requested it.
-- On Linux a separate GStreamer decoder inspects the same suffix. For streams
-  it receives only verified ranges from this app's gateway. A missing byte,
+- On Linux, feed saved Ogg Opus recordings to GStreamer through the iPhone's
+  seekable float reader. Some remuxed songs start at a nonzero Ogg granule.
+  The system demuxer can retain the encoder's pre-skip on these recordings.
+  Prepare the WAVE length on the streaming thread using the verified end,
+  including the release. GStreamer can then play the next sample without
+  tearing down the output device. The original file stays intact. Unsupported
+  layouts and mixes too long for WAVE use the original bytes.
+- For other formats and streams a separate GStreamer decoder inspects the
+  suffix. For streams it receives only verified ranges from this app's gateway. A missing byte,
   channel, timestamp or sample keeps the untrimmed duration. Convert timestamps
   to stream time before comparing them to the clock, including AAC edit lists.
   The seek bar, listening history and MPRIS use the measured boundary. The
   player rechecks its position and queue item at the boundary, so pausing,
   seeking or switching tracks cancels or moves the scheduled transition.
+  Keep the current song's length until StreamStart. The duration query can
+  already describe the next song while playbin prepares it.

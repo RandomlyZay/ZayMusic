@@ -80,7 +80,9 @@ available. Otherwise it builds a rootless Podman image from
 `apps/linux/Containerfile`. The UI checks use Xvfb, xdotool, a private D-Bus
 session, gdbus, Python 3 and Pillow. The offline resume check uses
 `gst-launch-1.0` with the Opus encoder and Ogg muxer to create a short
-recording. Playback goes to a synchronized fake sink.
+recording with a quiet ending. It verifies the duration before Play, two paused
+seeks across relaunches and the transition to a different audio format.
+Playback goes to a synchronized fake sink.
 
 `scripts/native-linux-smoke.sh` accepts `--catalog`, `--editing`, `--states`,
 `--end`, `--resume` or `--handoff` for an individual scenario. With no arguments it runs them all.
@@ -108,6 +110,12 @@ the gateway.
 The driver checks the audio clock, MPRIS duration, seeking and automatic
 transitions on local stereo and HTTP range fixtures with known silent
 endings. A separate three-track check verifies handoff order and history.
+Core tests decode Ogg Opus with a nonzero first granule, verify the final
+note against a full linear decode and check that playback preserves the
+original bytes. For output timing, use a separate PipeWire session with a
+private stereo sink, a disconnected copy of downloaded music and no physical
+devices. Compare the monitor stream with independent decodes of both songs
+on either side of the handoff. Include a natural end and a measured release.
 Listening through physical speakers, assessing the
 audible transition between tracks and testing hardware media keys require
 the actual output route and keyboard.

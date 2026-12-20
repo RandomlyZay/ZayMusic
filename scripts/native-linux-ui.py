@@ -309,21 +309,30 @@ def playback_end(origin):
 
 
 def opus_resume(_origin):
-    """Opus page boundaries must not move the clock backwards on each launch."""
+    """Check the trimmed length during preroll, real seeks and the next stream."""
     offline = "http://127.0.0.1:9"
     with Desktop("opus", offline) as blank:
         profile = blank.db.parent
     song = {"id": "resume", "title": "Offline Opus", "duration": 13, "suffix": "opus"}
     path = "audio/resume.opus"
-    run("gst-launch-1.0", "-q", "audiotestsrc", "wave=sine", "volume=0.05",
-        "num-buffers=650", "samplesperbuffer=960", "!", "audio/x-raw,rate=48000,channels=1",
-        "!", "opusenc", "!", "oggmux", "!", "filesink", f"location={profile / path}")
+    # 11 seconds of sound followed by 2 seconds of silence. Encoding can
+    # leave a short decay. The final duration must be ready before Play.
+    run("gst-launch-1.0", "-q", "concat", "name=join", "!", "audio/x-raw,rate=48000,channels=1",
+        "!", "opusenc", "!", "oggmux", "!", "filesink", f"location={profile / path}",
+        "audiotestsrc", "wave=sine", "volume=0.05", "num-buffers=550", "samplesperbuffer=960", "!", "join.",
+        "audiotestsrc", "wave=silence", "num-buffers=100", "samplesperbuffer=960", "!", "join.")
+    successor = {"id": "after", "title": "After Opus", "duration": 5, "suffix": "wav"}
+    next_path = "audio/after.wav"
+    with wave.open(str(profile / next_path), "wb") as wav:
+        wav.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+        wav.writeframes(bytes(5 * 2 * 48000))
     with sqlite3.connect(profile / "catalog.sqlite") as db:
-        values = {"queue": {"queue": [song], "index": 0}, "autoplay": False,
+        values = {"queue": {"queue": [song, successor], "index": 0}, "autoplay": False,
                   "playbackPosition": {"id": song["id"], "position": 7.375}}
         db.executemany("INSERT OR REPLACE INTO kv VALUES(?,?)", [(k, json.dumps(v)) for k, v in values.items()])
-        db.execute("INSERT INTO downloads (id,state,path,meta,bytes,error) VALUES(?, 'ready', ?, ?, ?, NULL)",
-                   [song["id"], path, json.dumps(song), (profile / path).stat().st_size])
+        for item, name in [(song, path), (successor, next_path)]:
+            db.execute("INSERT INTO downloads (id,state,path,meta,bytes,error) VALUES(?, 'ready', ?, ?, ?, NULL)",
+                       [item["id"], name, json.dumps(item), (profile / name).stat().st_size])
 
     def exact(app, seconds):
         def reached():
@@ -335,12 +344,18 @@ def opus_resume(_origin):
     with Desktop("opus", offline) as app:
         app.wait(track="Offline Opus", playing=False)
         exact(app, 7.375)
+        assert 11.18 < app.state()["duration"] < 11.35, app.state()["duration"]
         app.set_position(4.618)
         exact(app, 4.618)
     with Desktop("opus", offline) as app:
         app.wait(track="Offline Opus", playing=False)
         exact(app, 4.618)
-    print("Paused Opus seek and precise position after two relaunches passed.")
+        app.set_position(10.2)
+        exact(app, 10.2)
+        app.player("Play")
+        wait_for("Opus to WAV at measured end", lambda: app.state()["track"] == "After Opus", timeout=2.5)
+        app.wait(track="After Opus", playing=True, duration=5)
+    print("Paused Opus seek, precise position after two relaunches and trimmed Opus to WAV passed.")
 
 
 if __name__ == "__main__" and "--handoff" in sys.argv:

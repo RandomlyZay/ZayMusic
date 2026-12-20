@@ -2,6 +2,7 @@
 //! pages never owns the lifetime of playback, downloads or pending label edits.
 mod actions;
 mod artist;
+mod audio_source;
 mod audio_tail;
 mod catalog;
 mod controls;
@@ -21,7 +22,6 @@ mod sidebar;
 mod tags;
 mod tail;
 mod tail_ranges;
-mod tail_source;
 mod ui;
 
 use gstreamer::{self as gst, prelude::*};

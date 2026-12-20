@@ -8,82 +8,10 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::{Duration, Instant};
+use zay_core::playback_tail::{PlaybackTail as Tail, DURATION_TOLERANCE, QUIET};
 
-const WINDOW: f64 = 10.0;
-const QUIET: f32 = 0.00031623; // -70 dBFS peak, checked in every channel
-const MIN_SILENCE: f64 = 0.8;
-const RELEASE: f64 = 0.20;
-const DURATION_TOLERANCE: f64 = 0.15;
 const PREROLL_TIMEOUT: Duration = Duration::from_secs(10);
 const PLAY_TIMEOUT: Duration = Duration::from_secs(20);
-
-#[derive(Debug)]
-struct Tail {
-    start_frame: i64,
-    total_frames: i64,
-    rate: f64,
-    channels: usize,
-    cursor: i64,
-    last_sound: Option<i64>,
-}
-
-impl Tail {
-    fn new(total_frames: i64, rate: f64, channels: usize) -> Option<Self> {
-        if !rate.is_finite()
-            || !(8_000.0..=192_000.0).contains(&rate)
-            || !(1..=2).contains(&channels)
-            || total_frames <= 0
-        {
-            return None;
-        }
-        let window = (rate * WINDOW) as i64;
-        let start_frame = (total_frames - window).max(0);
-        Some(Self {
-            start_frame,
-            total_frames,
-            rate,
-            channels,
-            cursor: start_frame,
-            last_sound: None,
-        })
-    }
-
-    fn remaining(&self) -> i64 {
-        self.total_frames - self.cursor
-    }
-
-    /// Interleaved, unscaled float samples, starting at the current cursor.
-    fn append(&mut self, samples: &[f32]) -> bool {
-        let frames = samples.len() / self.channels;
-        if frames == 0
-            || !samples.len().is_multiple_of(self.channels)
-            || frames as i64 > self.remaining()
-            || !samples.iter().all(|sample| sample.is_finite())
-        {
-            return false;
-        }
-        if let Some(index) = samples.iter().rposition(|sample| sample.abs() > QUIET) {
-            self.last_sound = Some(self.cursor + (index / self.channels) as i64 + 1);
-        }
-        self.cursor += frames as i64;
-        true
-    }
-
-    fn end_time(&self, item_duration: f64) -> Option<f64> {
-        if !item_duration.is_finite() || self.remaining() != 0 {
-            return None;
-        }
-        let last = self.last_sound?;
-        let total_seconds = self.total_frames as f64 / self.rate;
-        if !total_seconds.is_finite()
-            || (item_duration - total_seconds).abs() >= DURATION_TOLERANCE
-            || (self.total_frames - last) as f64 / self.rate < MIN_SILENCE
-        {
-            return None;
-        }
-        Some(last as f64 / self.rate + RELEASE)
-    }
-}
 
 fn verified_end(tail: &Tail, item_duration: f64, cancelled: &AtomicBool) -> Option<f64> {
     if cancelled.load(Ordering::Relaxed) {
@@ -99,8 +27,9 @@ fn handoff(tail: &mut Tail, buffer: &gst::BufferRef, pad: &gst::Pad) -> Option<(
     let event = pad.sticky_event::<gst::event::Segment>(0)?;
     let segment = event.segment().downcast_ref::<gst::ClockTime>()?;
     let pts = segment.to_stream_time(buffer.pts()?)?.seconds_f64();
-    if (pts * tail.rate - tail.cursor as f64).abs() > 1.01
-        || (tail.cursor > tail.start_frame && buffer.flags().contains(gst::BufferFlags::DISCONT))
+    if (pts * tail.rate() - tail.cursor() as f64).abs() > 1.01
+        || (tail.cursor() > tail.start_frame()
+            && buffer.flags().contains(gst::BufferFlags::DISCONT))
         || buffer.flags().intersects(
             gst::BufferFlags::CORRUPTED | gst::BufferFlags::GAP | gst::BufferFlags::DECODE_ONLY,
         )
@@ -109,9 +38,9 @@ fn handoff(tail: &mut Tail, buffer: &gst::BufferRef, pad: &gst::Pad) -> Option<(
     }
     let mapped = buffer.map_readable().ok()?;
     let bytes = mapped.as_slice();
-    let frames = bytes.len() / (4 * tail.channels);
+    let frames = bytes.len() / (4 * tail.channels());
     let remaining = tail.remaining() as usize;
-    if !bytes.len().is_multiple_of(4 * tail.channels) || frames > remaining + 1 {
+    if !bytes.len().is_multiple_of(4 * tail.channels()) || frames > remaining + 1 {
         return None;
     }
     let samples: Vec<_> = bytes
@@ -121,19 +50,25 @@ fn handoff(tail: &mut Tail, buffer: &gst::BufferRef, pad: &gst::Pad) -> Option<(
         .copied()
         .map(f32::from_le_bytes)
         .collect();
-    // GStreamer rounds a segment's final partial buffer up by up to one
-    // sample frame. Accept that padding only at the exact, quiet endpoint.
+    // GStreamer may round the final partial buffer up to a sample frame.
     if frames > remaining {
         let stop = pts + buffer.duration()?.seconds_f64();
-        let (body, extra) = samples.split_at(remaining * tail.channels);
-        if (stop * tail.rate - tail.total_frames as f64).abs() > 0.01
-            || extra.iter().any(|v| !v.is_finite() || v.abs() > QUIET)
-        {
+        let (body, extra) = samples.split_at(remaining * tail.channels());
+        if !quiet_padding(tail, stop, extra) {
             return None;
         }
         return tail.append(body).then_some(());
     }
     tail.append(&samples).then_some(())
+}
+
+fn quiet_padding(tail: &Tail, stop: f64, extra: &[f32]) -> bool {
+    // Some decoders report the clipped duration, others include the padded
+    // sample. Never accept an early endpoint or ignore non-silent samples.
+    let overrun = stop * tail.rate() - tail.total_frames() as f64;
+    (-0.01..=1.01).contains(&overrun)
+        && extra.len() == tail.channels()
+        && extra.iter().all(|v| v.is_finite() && v.abs() <= QUIET)
 }
 
 struct PipelineGuard(gst::Element);
@@ -187,7 +122,7 @@ pub(super) fn measure(uri: &str, duration: f64, cancelled: Arc<AtomicBool>) -> O
     .ok()?;
     let sink = sink_bin.by_name("tail-sink")?;
     player.set_property("audio-sink", &sink_bin);
-    crate::tail_source::configure(&player, uri, duration, cancelled.clone())?;
+    crate::audio_source::configure_probe(&player, uri, duration, cancelled.clone())?;
 
     if player.set_state(gst::State::Paused).is_err() {
         return None;
@@ -229,18 +164,8 @@ pub(super) fn measure(uri: &str, duration: f64, cancelled: Arc<AtomicBool>) -> O
     }
     let total_frames = frames.round() as i64;
     let tail = Tail::new(total_frames, rate, channels)?;
-    let seek_seconds = tail.start_frame as f64 / rate;
+    let seek_seconds = tail.start_frame() as f64 / rate;
     let seek_ns = (seek_seconds * 1e9).round().max(0.0) as u64;
-    if player
-        .seek_simple(
-            gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
-            gst::ClockTime::from_nseconds(seek_ns),
-        )
-        .is_err()
-    {
-        return None;
-    }
-
     let state = Arc::new(Mutex::new(Some(tail)));
     let callback_state = state.clone();
     let callback_cancelled = cancelled.clone();
@@ -265,7 +190,14 @@ pub(super) fn measure(uri: &str, duration: f64, cancelled: Arc<AtomicBool>) -> O
         None
     });
 
-    if player.set_state(gst::State::Playing).is_err() {
+    if player
+        .seek_simple(
+            gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+            gst::ClockTime::from_nseconds(seek_ns),
+        )
+        .is_err()
+        || player.set_state(gst::State::Playing).is_err()
+    {
         return None;
     }
     if !matches!(
@@ -298,13 +230,26 @@ mod tests {
     }
 
     #[test]
+    fn only_one_complete_quiet_frame_can_pad_the_final_buffer() {
+        let tail = Tail::new(48_000, 48_000., 2).unwrap();
+        let stop = |frames: f64| 1. + frames / tail.rate();
+        assert!(quiet_padding(&tail, stop(0.), &[0., 0.]));
+        assert!(quiet_padding(&tail, stop(1.), &[QUIET, -QUIET]));
+        assert!(!quiet_padding(&tail, stop(-1.), &[0., 0.]));
+        assert!(!quiet_padding(&tail, stop(2.), &[0., 0.]));
+        assert!(!quiet_padding(&tail, stop(1.), &[0.]));
+        assert!(!quiet_padding(&tail, stop(1.), &[0., 0.1]));
+        assert!(!quiet_padding(&tail, stop(1.), &[f32::NAN, 0.]));
+    }
+
+    #[test]
     fn trailing_silence_uses_the_right_channel_on_the_absolute_clock() {
         let mut samples = vec![0.0; 80_000 * 2];
         samples[112_000 - 1] = -0.5;
         let Some(tail) = scan(&samples, 2, 213) else {
             panic!("valid stereo fixture");
         };
-        assert_eq!(tail.start_frame, 203 * 8_000);
+        assert_eq!(tail.start_frame(), 203 * 8_000);
         assert!(close(tail.end_time(213.0), 210.2));
     }
 
