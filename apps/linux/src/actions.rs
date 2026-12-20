@@ -92,6 +92,9 @@ impl App {
         if !options.is_empty() && row["songCount"] != 0 {
             options.push(option("Play next", "nextCollection"));
             options.push(option("Add to queue", "queueCollection"));
+            if matches!(kind, "playlists" | "liked") {
+                options.push(option("Shuffle into queue", "mixCollection"));
+            }
             shuffle.push(option("A few new songs", "fewCollection"));
             shuffle.push(option("Lots of new songs", "lotsCollection"));
             if matches!(kind, "playlists" | "albums" | "newAlbums") {
@@ -285,9 +288,11 @@ impl App {
             "tags" => tags::show(self.core.clone(), tx, item, &self.window),
             "songRadio" => self.song_radio(item),
             "playContext" => self.play_shortcut(item),
-            "nextCollection" | "queueCollection" | "labelCollection" | "fewCollection"
-            | "lotsCollection" | "shuffleCollection" => self.load_collection_action(item, op),
-            "playNext" | "playLast" | "queueAll" | "nextAll" => {
+            "nextCollection" | "queueCollection" | "mixCollection" | "labelCollection"
+            | "fewCollection" | "lotsCollection" | "shuffleCollection" => {
+                self.load_collection_action(item, op)
+            }
+            "playNext" | "playLast" | "queueAll" | "nextAll" | "mixAll" => {
                 let (rows, context) = if op.ends_with("All") {
                     let rows = self
                         .rows
@@ -299,7 +304,12 @@ impl App {
                 } else {
                     (vec![item], Value::Null)
                 };
-                self.enqueue_tracks(rows, matches!(op, "playNext" | "nextAll"), context);
+                let op = match op {
+                    "playNext" | "nextAll" => "playNext",
+                    "mixAll" => "shuffleIn",
+                    _ => "playLast",
+                };
+                self.enqueue_tracks(rows, op, context);
             }
             "editOrder" => self.edit_order(true),
             "select" => tx.emit(Msg::Select(true)),
@@ -317,9 +327,10 @@ impl App {
             _ => {}
         }
     }
-    /// A label or Liked Songs `context` makes the core add the songs shuffled,
-    /// the way they play.
-    fn enqueue_tracks(&mut self, rows: Vec<Value>, next: bool, context: Value) {
+    /// `op` is playNext, playLast or shuffleIn (mixed in with everything in
+    /// Next in queue). A label or Liked Songs `context` makes the core add the
+    /// songs shuffled, the way they play.
+    fn enqueue_tracks(&mut self, rows: Vec<Value>, op: &str, context: Value) {
         if rows.is_empty() {
             self.toast("There are no songs to add.");
         } else if self.current_id.is_empty() {
@@ -332,13 +343,11 @@ impl App {
             }
         } else {
             let n = rows.len();
-            self.queue_command(
-                json!({"op":if next{"playNext"}else{"playLast"},"songs":rows,"context":context}),
-            );
-            let message = if next {
-                "Playing next"
-            } else {
-                "Added to queue"
+            self.queue_command(json!({"op":op,"songs":rows,"context":context}));
+            let message = match op {
+                "playNext" => "Playing next",
+                "shuffleIn" => "Shuffled into queue",
+                _ => "Added to queue",
             };
             if n > 1 {
                 self.toast(&format!("{message} · {}", ui::count(n, "song")));
@@ -396,9 +405,9 @@ impl App {
             return;
         }
         match op {
-            "nextCollection" | "queueCollection" => {
-                self.enqueue_tracks(rows, op == "nextCollection", item)
-            }
+            "nextCollection" => self.enqueue_tracks(rows, "playNext", item),
+            "queueCollection" => self.enqueue_tracks(rows, "playLast", item),
+            "mixCollection" => self.enqueue_tracks(rows, "shuffleIn", item),
             "labelCollection" => self.pick_labels(rows, Selection::Collection),
             _ if request == self.play_request => {
                 let density = match op {

@@ -537,6 +537,19 @@ def catalog(origin):
         wait_for("deleted label", lambda: membership("Morning walks") is None)
         print("Label intersection and union, Listen Later, automatic download and label CRUD passed.")
 
+        # Shuffle into queue mixes a label into Next in queue and keeps what was waiting.
+        def waiting():
+            return [s["id"] for s in app.setting("queue")["secondaryQueue"]]
+        before, label = waiting(), membership("Harbor Drive")
+        app.click("Options for Harbor Drive", area=lambda c: c["x"] < 300)
+        app.control("Shuffle into queue", menu=True)
+        app.capture("label-menu")
+        app.click("Shuffle into queue", menu=True)
+        assert label, "Harbor Drive fixture has songs"
+        wait_for("label shuffled into queue", lambda: set(waiting()) >= set(before) | set(label))
+        assert len(waiting()) == len(set(waiting())), waiting()
+        print("Shuffle into queue passed.")
+
         app.click("Albums")
         app.control("Lanterns on the Pier", area=lambda c: c["x"] < 300)
         app.click("Lanterns on the Pier", area=lambda c: c["x"] < 300)

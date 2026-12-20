@@ -481,3 +481,46 @@ fn queueing_a_label_or_liked_songs_adds_them_shuffled() {
         assert_eq!(added, names, "{op} from {context} adds every song once");
     }
 }
+#[test]
+fn shuffling_a_label_into_the_queue_mixes_it_with_songs_already_waiting() {
+    let root = Root::new("shuffle-in");
+    let core = root.core("http://127.0.0.1:9");
+    queue(
+        &core,
+        json!({"op":"set","songs":songs(&["now", "m1", "m2"]),"index":0}),
+    );
+    let waiting: Vec<String> = (0..20).map(|n| format!("w{n}")).collect();
+    let waiting: Vec<&str> = waiting.iter().map(String::as_str).collect();
+    let label: Vec<String> = (0..20).map(|n| format!("l{n}")).collect();
+    let label: Vec<&str> = label.iter().map(String::as_str).collect();
+    queue(&core, json!({"op":"playLast","songs":songs(&waiting)}));
+    let state = queue(
+        &core,
+        json!({"op":"shuffleIn","songs":songs(&[&label[..], &["m2"]].concat()),
+               "context":{"kind":"playlists","id":"label"}}),
+    );
+    let next = ids(&state["state"]["secondaryQueue"]);
+    assert_eq!(state["current"]["id"], "now");
+    assert_eq!(
+        queue_ids(&state),
+        ["now", "m1"],
+        "m2 moves to Next in queue once"
+    );
+    assert_eq!(next.len(), 41);
+    assert!(
+        next[..20].iter().any(|id| id.starts_with('l')),
+        "Label songs are mixed in, not added as a block: {next:?}"
+    );
+    let mut sorted = next.clone();
+    sorted.sort();
+    let mut expected: Vec<String> = [&waiting[..], &label[..], &["m2"]]
+        .concat()
+        .iter()
+        .map(|id| id.to_string())
+        .collect();
+    expected.sort();
+    assert_eq!(
+        sorted, expected,
+        "Every waiting and label song stays exactly once"
+    );
+}

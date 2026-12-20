@@ -847,10 +847,14 @@ impl App {
             let labels = ui::icon_button("list-add-symbolic", "Add all songs to labels");
             labels.connect_clicked(move |_| tx.emit(Msg::Action(Value::Null, "allLabels".into())));
             bar.append(&labels);
-            menu.push(vec![
+            let mut queue = vec![
                 ("Play next".into(), "nextAll".into()),
                 ("Add to queue".into(), "queueAll".into()),
-            ]);
+            ];
+            if zay_core::queue::shuffles_by_default(&self.play_context()) {
+                queue.push(("Shuffle into queue".into(), "mixAll".into()));
+            }
+            menu.push(queue);
             let mut edit = vec![("Select songs".into(), "select".into())];
             if kind == "playlists" && self.context["readonly"] != true && self.source_rows.len() > 1
             {

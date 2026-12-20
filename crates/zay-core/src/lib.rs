@@ -279,7 +279,7 @@ impl NativeCore {
                 songs.shuffle(&mut rand::rng());
                 songs
             }
-            "set" | "playNext" | "playLast" | "append" | "weave" | "radio" => {
+            "set" | "playNext" | "playLast" | "shuffleIn" | "append" | "weave" | "radio" => {
                 search::playable(rows)?
             }
             _ => vec![],
@@ -379,6 +379,7 @@ impl NativeCore {
             }
             "playNext" => q.priority(songs, false),
             "playLast" => q.priority(songs, true),
+            "shuffleIn" => q.shuffle_in(songs),
             "append" => q.append(songs),
             "jumpSecondary" => q.jump_secondary(index("index")),
             "jump" => q.jump(index("index")),

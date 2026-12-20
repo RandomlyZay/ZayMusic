@@ -46,6 +46,12 @@ struct CollectionMenu: View {
                 Label("Add to queue", systemImage: "text.append")
             }
             .disabled(songs?.isEmpty == true)
+            if ["playlists", "liked"].contains(kind) {
+                Button { enqueue(last: true, mix: true) } label: {
+                    Label("Shuffle into queue", systemImage: "shuffle")
+                }
+                .disabled(songs?.isEmpty == true)
+            }
             Menu {
                 shuffleButton("A few new songs", density: "sparse", symbol: "sparkles")
                 shuffleButton("Lots of new songs", density: "dense", symbol: "sparkles")
@@ -92,9 +98,9 @@ struct CollectionMenu: View {
         }
     }
 
-    private func enqueue(last: Bool) {
-        if let songs { music.enqueue(songs, last: last, showCount: true, context: collection) }
-        else { music.enqueueCollection(kind, row: collection, last: last) }
+    private func enqueue(last: Bool, mix: Bool = false) {
+        if let songs { music.enqueue(songs, last: last, showCount: true, context: collection, mix: mix) }
+        else { music.enqueueCollection(kind, row: collection, last: last, mix: mix) }
     }
 
     private func shuffleButton(_ title: String, density: String, symbol: String) -> some View {

@@ -232,7 +232,7 @@ func lockScreenArtwork(_ image: UIImage) -> MPMediaItemArtwork {
             request["view"] = "playback"
             let result = decodeJSON(try core.queueCommand(command: encodeJSON(request)))
             applyModes(result)
-            if let op = value["op"] as? String, ["shuffle", "repeat", "playNext", "playLast", "append", "remove", "move", "removeSecondary", "moveSecondary", "moveUpcoming", "moveItem", "clearSecondary", "clearMain", "restore"].contains(op) {
+            if let op = value["op"] as? String, ["shuffle", "repeat", "playNext", "playLast", "shuffleIn", "append", "remove", "move", "removeSecondary", "moveSecondary", "moveUpcoming", "moveItem", "clearSecondary", "clearMain", "restore"].contains(op) {
                 refreshUpcoming()
             }
             return result

@@ -388,6 +388,11 @@ impl Queue {
             self.secondary_queue = unique;
         }
     }
+    /// Mix songs in with everything already in Next in queue.
+    pub fn shuffle_in(&mut self, songs: Vec<Song>) {
+        self.priority(songs, true);
+        self.secondary_queue.shuffle(&mut rand::rng());
+    }
     pub fn jump_secondary(&mut self, i: usize) {
         if i < self.secondary_queue.len() {
             if let Some(s) = self.current().cloned() {
