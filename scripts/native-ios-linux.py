@@ -107,6 +107,13 @@ def typecheck(tools):
 
 
 def rust_library(tools, target):
+    # A clean buildbox gate can inherit compiled dependencies from the
+    # working tree. CMake embeds the build path and rejects a relocated cache.
+    build = target / RUST_TARGET / 'release/build'
+    for cache in build.glob('opusic-sys*/**/out/build/CMakeCache.txt'):
+        if f'CMAKE_CACHEFILE_DIR:INTERNAL={cache.parent.resolve()}' not in cache.read_text().splitlines():
+            run(['cargo', 'clean', '--release', '--target', RUST_TARGET, '-p', 'opusic-sys'])
+            break
     env = dict(os.environ, IPHONEOS_DEPLOYMENT_TARGET=tools.minimum, SDKROOT=str(tools.sdk))
     key = RUST_TARGET.replace('-', '_')
     env.setdefault(f'CC_{key}', str(tools.swift / 'clang'))
