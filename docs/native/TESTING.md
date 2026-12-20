@@ -57,10 +57,12 @@ libadwaita 1.5+, GStreamer playbin3, HTTP, Opus, AAC and WAV plugins is required
 The build script uses a local toolchain when the development headers are
 available. Otherwise it builds a rootless Podman image from
 `apps/linux/Containerfile`. The UI checks use Xvfb, xdotool, a private D-Bus
-session, gdbus, Python 3 and Pillow. Audio goes to a synchronized fake sink.
+session, gdbus, Python 3 and Pillow. The offline resume check uses
+`gst-launch-1.0` with the Opus encoder and Ogg muxer to create a short
+recording. Playback goes to a synchronized fake sink.
 
 `scripts/native-linux-smoke.sh` accepts `--catalog`, `--editing`, `--states`,
-`--end` or `--handoff` for an individual scenario. With no arguments it runs them all.
+`--end`, `--resume` or `--handoff` for an individual scenario. With no arguments it runs them all.
 The script creates a fresh data directory. The driver clicks mapped GTK controls
 and checks the resulting UI, SQLite state, MPRIS properties and loopback server
 mutations. It fails on GTK layout warnings. Use `ZAY_TEST_TRACE=1` for a click

@@ -382,15 +382,14 @@ impl App {
         if self.pending_seek.is_some() {
             // Not prerolled yet: move the restore target instead.
             self.pending_seek = Some(target);
-        } else if self
-            .player
-            .seek_simple(
-                gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
-                gst::ClockTime::from_nseconds((target * 1e9) as u64),
-            )
-            .is_err()
-        {
-            return;
+        } else {
+            // KEY_UNIT snaps Ogg Opus to an earlier page. Repeated paused
+            // restores would then overwrite the saved clock with that page.
+            let time = gst::ClockTime::from_nseconds((target * 1e9).round() as u64);
+            let seek = |flags| self.player.seek_simple(gst::SeekFlags::FLUSH | flags, time);
+            if seek(gst::SeekFlags::ACCURATE).is_err() && seek(gst::SeekFlags::empty()).is_err() {
+                return;
+            }
         }
         self.position = target;
         self.tail

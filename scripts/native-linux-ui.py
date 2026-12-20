@@ -308,6 +308,41 @@ def playback_end(origin):
     print("Verified offline and streamed playback boundaries, seek, MPRIS length and final stop passed.")
 
 
+def opus_resume(_origin):
+    """Opus page boundaries must not move the clock backwards on each launch."""
+    offline = "http://127.0.0.1:9"
+    with Desktop("opus", offline) as blank:
+        profile = blank.db.parent
+    song = {"id": "resume", "title": "Offline Opus", "duration": 13, "suffix": "opus"}
+    path = "audio/resume.opus"
+    run("gst-launch-1.0", "-q", "audiotestsrc", "wave=sine", "volume=0.05",
+        "num-buffers=650", "samplesperbuffer=960", "!", "audio/x-raw,rate=48000,channels=1",
+        "!", "opusenc", "!", "oggmux", "!", "filesink", f"location={profile / path}")
+    with sqlite3.connect(profile / "catalog.sqlite") as db:
+        values = {"queue": {"queue": [song], "index": 0}, "autoplay": False,
+                  "playbackPosition": {"id": song["id"], "position": 7.375}}
+        db.executemany("INSERT OR REPLACE INTO kv VALUES(?,?)", [(k, json.dumps(v)) for k, v in values.items()])
+        db.execute("INSERT INTO downloads (id,state,path,meta,bytes,error) VALUES(?, 'ready', ?, ?, ?, NULL)",
+                   [song["id"], path, json.dumps(song), (profile / path).stat().st_size])
+
+    def exact(app, seconds):
+        def reached():
+            actual = re.search(r"int64 (\d+)", app.prop("Position"))
+            return actual and abs(int(actual[1]) / 1e6 - seconds) < .02
+        wait_for(f"paused decoder at {seconds} seconds", reached, timeout=5)
+        wait_for("desktop clock at decoder position", lambda: abs(app.state()["position"] - seconds) < .02)
+
+    with Desktop("opus", offline) as app:
+        app.wait(track="Offline Opus", playing=False)
+        exact(app, 7.375)
+        app.set_position(4.618)
+        exact(app, 4.618)
+    with Desktop("opus", offline) as app:
+        app.wait(track="Offline Opus", playing=False)
+        exact(app, 4.618)
+    print("Paused Opus seek and precise position after two relaunches passed.")
+
+
 if __name__ == "__main__" and "--handoff" in sys.argv:
     handoff()
 
@@ -812,7 +847,8 @@ def states(origin):
 
 if __name__ == "__main__" and "--handoff" not in sys.argv:
     with fixture() as origin:
-        sections = {"--catalog": catalog, "--editing": editing, "--states": states, "--end": playback_end}
+        sections = {"--catalog": catalog, "--editing": editing, "--states": states,
+                    "--end": playback_end, "--resume": opus_resume}
         if len(sys.argv) > 2:
             for arg in sys.argv[2:]:
                 sections[arg](origin)
