@@ -19,8 +19,6 @@ pub(super) const CSS: &str = "
 .artist-actions button.pill { min-height: 34px; padding-top: 5px; padding-bottom: 5px; }
 .artist-actions button.pill { padding-left: 16px; padding-right: 16px; }
 .artist-actions > flowboxchild { padding: 0; }
-button.following { color: #f6f7f7; background: transparent; box-shadow: inset 0 0 0 1px alpha(white,.58); }
-button.following:hover { background-color: alpha(white,.08); box-shadow: inset 0 0 0 1px white; }
 .artist-shelf-header { margin-top: 4px; }
 .artist-shelf-title { font-size: 1.35em; font-weight: 800; }
 .artist-see-all { color: alpha(white, 0.62); min-height: 44px; padding-left: 10px; padding-right: 10px; }
@@ -938,12 +936,7 @@ impl App {
         bar.append(&shuffle);
 
         let saved = ui::present(&context["starred"]);
-        let follow = gtk::Button::with_label(if saved { "Following" } else { "Follow" });
-        follow.add_css_class("pill");
-        if saved {
-            follow.add_css_class("following");
-        }
-        follow.set_valign(gtk::Align::Center);
+        let follow = ui::library_action(if saved { "Following" } else { "Follow" }, saved);
         follow.set_tooltip_text(Some(if saved {
             "Unfollow"
         } else {

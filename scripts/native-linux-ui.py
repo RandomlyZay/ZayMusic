@@ -190,6 +190,17 @@ class Desktop:
         ImageGrab.grab(bbox=(0, 0, self.width, self.height),
                        xdisplay=os.environ["DISPLAY"]).save(SNAPS / f"linux-{name}.png")
 
+    def narrow(self, name, *labels):
+        """Test the same page, including any open dialog, after a live resize."""
+        old = self.width, self.height
+        self.resize(590, 540)
+        for label in labels:
+            c = self.control(label)
+            assert 0 <= c["x"] - c["w"] / 2 and c["x"] + c["w"] / 2 <= self.width, (label, c)
+            assert 0 <= c["y"] - c["h"] / 2 and c["y"] + c["h"] / 2 <= self.height, (label, c)
+        self.capture("narrow-" + name)
+        self.resize(*old)
+
     def player(self, action, *args):
         return run(*MPRIS, f"{PLAYER}.{action}", *args)
 
@@ -257,6 +268,7 @@ def report(app, origin):
     app.menu("Main menu", "Report a problem")
     app.control("Send")
     app.capture("report")
+    app.narrow("report", "Send")
     app.type_text("Test the desktop player")
     fixture_request(origin, {"fail": ["agent-reports"]})
     app.click("Send")
@@ -295,6 +307,7 @@ def catalog(origin):
         assert "Playing" in app.prop("PlaybackStatus")
         assert "Low Tide Radio" in app.prop("Metadata")
         app.capture("label")
+        app.narrow("label", "Queue (Ctrl+J)", "Pause Harbor Drive")
         app.click("Pause Harbor Drive")
         app.wait(playing=False)
         app.click("Play Harbor Drive")
@@ -320,7 +333,10 @@ def catalog(origin):
         app.key("ctrl+j")
         app.wait(queue=True, dialog=True)
         app.control("Remove from queue: Static Bloom")
+        queued_title = app.control("Static Bloom", last=True)
+        assert queued_title["w"] >= 100, "Queue collapsed the song title into an ellipsis"
         app.capture("queue")
+        app.narrow("queue", "Queue options for Static Bloom", "Remove from queue: Static Bloom")
         app.click("Queue options for Static Bloom")
         app.control("Edit labels", menu=True)
         app.control("Start Radio", menu=True)
@@ -372,6 +388,7 @@ def catalog(origin):
         wait_for("saved stream", lambda: membership("Empty Draft") == ["fixture-stream-1"])
         app.wait(rows=2, total=16, ready=16)
         app.capture("picker")
+        app.narrow("picker", "Done")
         app.click("Done")
         app.wait(dialog=False)
         app.click("New label")
@@ -424,6 +441,19 @@ def catalog(origin):
         app.wait(playing=True, source="artists", artistMode=None, shuffle=True)
         app.click("Shuffle My Library")
         wait_for("library shuffle", lambda: "libraryShuffle" in str(app.setting("queue").get("artistPlayback")))
+        # Library matches remain usable while online search is delayed.
+        fixture_request(origin, {"hold": ["/api/fetch/search"]})
+        try:
+            app.key("ctrl+k")
+            app.key("ctrl+a")
+            app.type_text("Static Bloom")
+            app.key("Return")
+            app.page("Search", query="Static Bloom", pending=True)
+            app.control("Static Bloom", area=lambda c: c["x"] > 320)
+            app.capture("search-loading")
+        finally:
+            fixture_request(origin, {"hold": []})
+        app.page("Search", query="Static Bloom", pending=False)
         app.search("Odette")
         app.control("Odette Voss", area=lambda c: c["x"] > 350 and c["y"] < 350)
         app.capture("search")
@@ -479,6 +509,7 @@ def catalog(origin):
         app.search("Low Tide")
         app.control("Low Tide Radio", area=lambda c: c["x"] > 320 and c["y"] < 360)
         app.capture("search-recordings")
+        app.narrow("search", "Top result", "Queue (Ctrl+J)")
         # The library and online releases have the same title but distinct durations.
         saved = lambda c: c["y"] > 320 and c["x"] > 800
         app.menu("Options for Low Tide Radio", "Unlike", area=saved)
@@ -499,6 +530,7 @@ def catalog(origin):
         app.click("Downloads")
         app.page("Downloads", rows=16)
         app.capture("downloads")
+        app.narrow("downloads", "Pause")
         app.click("Pause")
         app.wait(paused=True)
         report(app, origin)
@@ -611,6 +643,7 @@ def editing(origin):
         app.menu("Options for Static Bloom", "Edit tags")
         app.control("Track number")
         app.capture("tags")
+        app.narrow("tags", "Cancel", "Save")
         app.field("Track number", "1000")
         app.control("Enter a track number from 1 to 999")
         assert not app.control("Save")["sensitive"]
@@ -634,7 +667,41 @@ def editing(origin):
         app.wait(dialog=False)
         app.control("Static Bloom (mix)")
         app.capture("tags-saved")
-    print("Label order, last-label guard, original position undo and tag validation passed.")
+
+        # Start with two confirmed labels. Hold the first detach in flight
+        # and try to remove the other copy from its song menu. The original
+        # snapshot alone would incorrectly treat the first label as a home.
+        app.click("Edit labels for Glasshouse Tides")
+        app.control("Done")
+        app.click("Empty Draft", last=True)
+        app.click("Done")
+        wait_for("second label confirmed", lambda: any(
+            label["name"] == "Empty Draft" and "fixture-7" in label["songIds"]
+            for label in app.setting("desktop.library.v1")["labels"]))
+        fixture_request(origin, {"hold": ["library/detach"]})
+        try:
+            app.click("Empty Draft", area=lambda c: c["x"] < 300)
+            app.page("Collection", rows=1)
+            app.click("Add all songs to labels")
+            app.control("Label 1 song")
+            app.click("Empty Draft", last=True)
+            app.click("Done")
+            app.wait(dialog=False, rows=1)
+            assert not app.setting("desktop.labelEdits.v1")["pending"]
+            app.menu("Options for Glasshouse Tides", "Remove from label")
+            app.page("Collection", rows=0)
+            app.click("Harbor Drive", area=lambda c: c["x"] < 300)
+            app.page("Collection", rows=4)
+            app.menu("Options for Glasshouse Tides", "Remove from label")
+            app.control("Remove this song from your library?")
+            app.click("Cancel")
+            app.wait(dialog=False, rows=4)
+            assert len(app.setting("desktop.labelEdits.v1")["pending"]) == 1
+        finally:
+            fixture_request(origin, {"hold": []})
+        wait_for("first removal completed", lambda: not app.setting("desktop.labelEdits.v1")["pending"])
+        assert harbor() == before
+    print("Label order, overlapping removals, one-song bulk edits, original position undo and tag validation passed.")
 
 
 def states(origin):
@@ -666,6 +733,7 @@ def states(origin):
         app.page("Home", offline=True)
         app.control("Try again")
         app.capture("connection-error")
+        app.narrow("connection-error", "Try again")
         fixture_request(origin, {"fail": [], "hold": ["/rest/download"]})
         app.click("Try again")
         app.page("Home", synced=True, offline=False, ready=0, total=15)

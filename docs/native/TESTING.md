@@ -183,8 +183,11 @@ the actual output route and keyboard.
 
 Every check runs locally. Nothing starts a GitHub runner, and no PR is needed.
 Run `buildbox verify` on the working tree or `buildbox gate <commit>` on a clean
-commit. For one area, run `buildbox run ./scripts/native-local-checks.sh <scope>` with:
+commit. Run `buildbox run --big ./scripts/native-local-checks.sh <scope>` for
+one area.
 
+- `linux` covers the Rust core and desktop, the launcher and the GTK playback,
+  editing and recovery scenarios above.
 - `ios`: the Rust core's tests, the generated Swift bridge and the app's Foundation-only
   logic on Linux, then the whole app and both test bundles compiled against the real iOS
   SDK, then the IPA with its linkage and metadata checks.
@@ -205,14 +208,13 @@ only the owner starts.
 
 ## Current evidence and known risks
 
-Automated evidence on devbox: **114 Rust core tests**, **15 gateway tests** and
-nine gateway fixture checks, the generated Swift/UniFFI bridge, **304 Python
-service tests**, Linux release/Clippy, and the real silent-WAV offline handoff
-(history and per-track gain), playlist CRUD and management/search/queue/badge
-fixture drivers. The live dev-gateway smoke covers playback, navigation and MPRIS.
-Logs: `build/attention-*.log`, `build/linux-recovery-*.log`; screenshots under
-`build/native-screenshots/`. The current Linux release is installed on mypc with
-a matching SHA-256.
+The clean gate runs on mypc and includes all four scopes above. The desktop
+driver covers delayed search, library and queue drag-and-drop, label edits
+across restarts, overlapping removals, tag validation and failed-save recovery,
+report delivery to the fixture server, and offline playback. It checks MPRIS
+properties and track history through automatic handoffs at the recorded level.
+Inspect `build/native-desktop-app.log` for GTK diagnostics and
+`build/native-screenshots/` for wide and compact windows.
 
 Backend tag editing is served by ZayFetch. An empty native tag-edit request
 was rejected through the live gateway before file lookup; no real library song was
@@ -231,7 +233,7 @@ Other known risks:
 - Simulator UI runs log a SwiftUI warning about a UIKit toolbar added to a hosting
   view (collection navigation and queue sheet). Tests pass; check the toolbars on
   the phone.
-- Faint stale player-title pixels appeared under Xvfb; check the mypc renderer.
-- Rows marked "code audit" in PARITY.md are implemented but not exercised by an
-  automated test (woven shuffle, radio refill, warming, bulk downloads, tag save,
-  library filters/sort). Exercise them during the device pass.
+- The Xvfb driver uses Cairo and reduced motion. Check the installed app with
+  the default Wayland renderer as well.
+- The historical web migration table in PARITY.md describes older checks.
+  Use the current listening experience table for the desktop release.

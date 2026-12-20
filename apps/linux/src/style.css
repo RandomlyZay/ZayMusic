@@ -59,6 +59,10 @@ button.play-hero:hover { background-color: #49e87e; }
 button.play-main { min-width: 44px; min-height: 44px; background: #fafafa; }
 button.play-main:hover { background-color: #dedede; }
 button.icon-action.liked { color: #1ed760; }
+button.library-action { min-height: 34px; padding: 5px 16px; background: transparent; box-shadow: inset 0 0 0 1px alpha(white,.55); }
+button.library-action:hover { background: alpha(white,.10); box-shadow: inset 0 0 0 1px white; }
+button.library-action.saved { background: alpha(#1ed760,.15); color: #63ee95; box-shadow: none; }
+button.library-action.saved:hover { background: alpha(#1ed760,.24); }
 .page-bar { padding: 8px 28px; }
 .hero-kind { font-weight: 700; }
 .hero-title { font-size: 42px; font-weight: 800; letter-spacing: -1px; }
@@ -87,5 +91,6 @@ button.icon-action.liked { color: #1ed760; }
 .downloaded { color: #1ed760; }
 
 #report-error { font-weight: 600; background-color: alpha(#ffb44d,.10); padding: 10px 12px; border-radius: 8px; }
-#report-send:disabled { opacity: 1; background-color: #239b51; color: #070807; }
+.report-status { font-size: 1.05em; font-weight: 700; color: #63ee95; }
+button.tag-save:disabled { background: alpha(white,.12); color: #f0f0f0; }
 button.chip:focus-visible, .library-list row:focus-visible { outline-color: alpha(white,.75); outline-offset: 1px; }

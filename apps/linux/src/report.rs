@@ -297,10 +297,11 @@ impl App {
         note_view.set_pixels_above_lines(2);
         note_view.set_pixels_below_lines(2);
         note_view.set_widget_name("report-note");
-        note_view.update_property(&[gtk::accessible::Property::Label("What went wrong?")]);
+        let prompt = "What went wrong? (optional)";
+        note_view.update_property(&[gtk::accessible::Property::Label(prompt)]);
         let note_buffer = note_view.buffer();
 
-        let placeholder = gtk::Label::new(Some("What went wrong?"));
+        let placeholder = gtk::Label::new(Some(prompt));
         placeholder.set_halign(gtk::Align::Start);
         placeholder.set_valign(gtk::Align::Start);
         placeholder.set_margin_start(14);
@@ -365,6 +366,10 @@ impl App {
 
         let send_content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         send_content.set_halign(gtk::Align::Center);
+        send_content.set_size_request(-1, 44);
+        send_content.set_accessible_role(gtk::AccessibleRole::Status);
+        send_content.add_css_class("report-status");
+        send_content.set_visible(false);
         let spinner = gtk::Spinner::new();
         spinner.set_visible(false);
         spinner.set_size_request(20, 20);
@@ -372,13 +377,12 @@ impl App {
         let sent_check = gtk::Image::from_icon_name("object-select-symbolic");
         sent_check.set_visible(false);
         sent_check.set_valign(gtk::Align::Center);
-        let send_label = gtk::Label::new(Some("Send"));
+        let send_label = gtk::Label::new(None);
         send_content.append(&spinner);
         send_content.append(&sent_check);
         send_content.append(&send_label);
 
-        let send_button = gtk::Button::new();
-        send_button.set_child(Some(&send_content));
+        let send_button = gtk::Button::with_label("Send");
         send_button.add_css_class("suggested-action");
         send_button.add_css_class("pill");
         send_button.set_halign(gtk::Align::Fill);
@@ -402,6 +406,7 @@ impl App {
         footer.set_margin_bottom(20);
         footer.append(&error_label);
         footer.append(&send_button);
+        footer.append(&send_content);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
@@ -536,9 +541,12 @@ fn apply_phase(
         }
     };
     label.set_text(title);
-    button.set_sensitive(sensitive);
-    button.set_tooltip_text(Some(title));
-    button.update_property(&[gtk::accessible::Property::Label(title)]);
+    // A progress message is status text and must remain legible in themes
+    // that dim inactive controls. The send gate still rejects duplicate sends.
+    button.set_visible(sensitive);
+    if let Some(status) = label.parent() {
+        status.set_visible(!sensitive);
+    }
 }
 
 /// Renders this app window only through a widget paintable. Returns no image

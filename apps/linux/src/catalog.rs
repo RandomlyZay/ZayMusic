@@ -336,11 +336,7 @@ impl App {
         let pending = self.extra["pending"] == true;
         if self.rows.is_empty() {
             if pending {
-                let spinner = gtk::Spinner::new();
-                spinner.set_size_request(28, 28);
-                spinner.start();
-                spinner.set_halign(gtk::Align::Center);
-                self.body.append(&spinner);
+                self.search_progress();
                 return;
             }
             let msg = if self.offline {
@@ -399,12 +395,19 @@ impl App {
         }
         self.more();
         if pending {
-            let spinner = gtk::Spinner::new();
-            spinner.set_size_request(28, 28);
-            spinner.start();
-            spinner.set_halign(gtk::Align::Center);
-            self.body.append(&spinner);
+            self.search_progress();
         }
+    }
+    fn search_progress(&self) {
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        line.set_halign(gtk::Align::Center);
+        line.set_accessible_role(gtk::AccessibleRole::Status);
+        let spinner = gtk::Spinner::new();
+        spinner.set_size_request(20, 20);
+        spinner.start();
+        line.append(&spinner);
+        line.append(&ui::label("Searching for more results…", &["dim"]));
+        self.body.append(&line);
     }
     fn correction_button(&self, centered: bool) -> Option<gtk::Button> {
         let correction = match &self.extra["correction"] {
@@ -518,6 +521,12 @@ impl App {
                     ));
                 },
             );
+            if let Some(all) = buttons.first_child() {
+                all.set_tooltip_text(Some("Songs in every selected label"));
+            }
+            if let Some(any) = buttons.last_child() {
+                any.set_tooltip_text(Some("Songs in at least one selected label"));
+            }
             self.body.append(&buttons);
         }
         if self.rows.is_empty() {
@@ -683,14 +692,6 @@ impl App {
                 .map(title)
                 .collect();
             facts.push(names.join(" + "));
-            facts.push(
-                if self.context["all"] == true {
-                    "Match all: songs in every selected label"
-                } else {
-                    "Match any: songs in any selected label"
-                }
-                .to_owned(),
-            );
         }
         if let Some(artist) = self.context["artist"].as_str().filter(|s| !s.is_empty()) {
             facts.push(artist.to_owned());
@@ -822,7 +823,7 @@ impl App {
                 .collect();
             let add = ui::text_button(
                 &format!("Label {}", ui::count(chosen.len(), "song")),
-                move || tx.emit(Msg::Pick(chosen.clone(), false)),
+                move || tx.emit(Msg::Pick(chosen.clone())),
             );
             add.add_css_class("suggested-action");
             add.set_sensitive(!self.selected.is_empty());
@@ -846,24 +847,14 @@ impl App {
             }
             if matches!(kind, "albums" | "newAlbums") {
                 let saved = self.is_saved_album(&self.context);
-                let button = if saved {
-                    let button = gtk::Button::new();
-                    button.set_child(Some(
-                        &adw::ButtonContent::builder()
-                            .icon_name("object-select-symbolic")
-                            .label("Saved")
-                            .build(),
-                    ));
-                    button.add_css_class("pill");
-                    button.add_css_class("liked");
-                    button.set_tooltip_text(Some("Remove saved album"));
-                    button
-                        .update_property(&[gtk::accessible::Property::Label("Remove saved album")]);
-                    button
+                let button = ui::library_action(if saved { "Saved" } else { "Save" }, saved);
+                let label = if saved {
+                    "Remove saved album"
                 } else {
-                    ui::icon_button("folder-music-symbolic", "Save album")
+                    "Save album"
                 };
-                button.set_valign(gtk::Align::Center);
+                button.set_tooltip_text(Some(label));
+                button.update_property(&[gtk::accessible::Property::Label(label)]);
                 let tx = self.input.clone();
                 let item = self.context.clone();
                 button.connect_clicked(move |_| {
@@ -1043,6 +1034,11 @@ impl App {
             text.set_valign(gtk::Align::Center);
             text.set_hexpand(true);
             let heading = ui::label(name, &["track-title"]);
+            if top {
+                heading.set_wrap(true);
+                heading.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                heading.set_lines(2);
+            }
             if song {
                 heading.set_widget_name(&format!("track:{id}"));
                 if id == self.current_id {
@@ -1142,7 +1138,7 @@ impl App {
                         ui::icon_button("list-add-symbolic", &format!("Edit labels for {name}"));
                     let tx = self.input.clone();
                     let saved = item.clone();
-                    labels.connect_clicked(move |_| tx.emit(Msg::Pick(vec![saved.clone()], false)));
+                    labels.connect_clicked(move |_| tx.emit(Msg::Pick(vec![saved.clone()])));
                     line.append(&labels);
                 }
             }

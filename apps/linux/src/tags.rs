@@ -285,7 +285,6 @@ fn read_draft(fields: &[(&str, adw::EntryRow)]) -> TagDraft {
 fn error_label() -> gtk::Label {
     let label = gtk::Label::new(None);
     label.add_css_class("error");
-    label.add_css_class("caption");
     label.set_wrap(true);
     label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     label.set_xalign(0.);
@@ -293,6 +292,7 @@ fn error_label() -> gtk::Label {
     label.set_halign(gtk::Align::Fill);
     label.set_margin_start(12);
     label.set_margin_end(12);
+    label.set_margin_bottom(4);
     label.set_visible(false);
     label
 }
@@ -374,13 +374,14 @@ pub fn show(core: Arc<NativeCore>, tx: Sender<Msg>, song: Value, window: &adw::A
     let dialog = adw::Dialog::builder()
         .title("Edit tags")
         .content_width(520)
-        .content_height(640)
+        .content_height(690)
         .build();
     let header = adw::HeaderBar::new();
     header.set_show_end_title_buttons(false);
     let cancel = gtk::Button::with_label("Cancel");
     let save = gtk::Button::with_label("Save");
     save.add_css_class("suggested-action");
+    save.add_css_class("tag-save");
     save.set_sensitive(false);
     header.pack_start(&cancel);
     header.pack_end(&save);
@@ -435,12 +436,20 @@ pub fn show(core: Arc<NativeCore>, tx: Sender<Msg>, song: Value, window: &adw::A
     let details_error = error_label();
     let track_error = error_label();
     let year_error = error_label();
+    let number_hint = gtk::Label::new(Some("Leave track number or year blank to clear it."));
+    number_hint.add_css_class("dim");
+    number_hint.set_xalign(0.);
+    number_hint.set_margin_start(12);
+    number_hint.set_margin_end(12);
+    number_hint.set_margin_bottom(4);
+    number_hint.set_wrap(true);
     let details_block = gtk::Box::new(gtk::Orientation::Vertical, 6);
     details_block.append(&details);
     details_block.append(&details_error);
     content.append(&details_block);
     let numbers_block = gtk::Box::new(gtk::Orientation::Vertical, 6);
     numbers_block.append(&numbers);
+    numbers_block.append(&number_hint);
     numbers_block.append(&track_error);
     numbers_block.append(&year_error);
     content.append(&numbers_block);
@@ -515,6 +524,7 @@ pub fn show(core: Arc<NativeCore>, tx: Sender<Msg>, song: Value, window: &adw::A
             let draft = read_draft(&fields);
             let problems = tag_problems(&original, &draft);
             set_message(&details_error, problems.details_message().as_deref());
+            number_hint.set_visible(problems.track.is_none() && problems.year.is_none());
             set_message(&track_error, problems.track.as_deref());
             set_message(&year_error, problems.year.as_deref());
             for (key, row) in fields.iter() {

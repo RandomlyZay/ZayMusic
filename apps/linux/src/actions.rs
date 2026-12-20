@@ -1,4 +1,5 @@
 //! Every copy of a song uses the same menu, including the player and search.
+use super::picker::Selection;
 use super::{adw, gtk, json, parse, songs, tags, title, ui, App, Msg, Value};
 use adw::prelude::*;
 
@@ -191,15 +192,17 @@ impl App {
             }
             "removeLabel" => {
                 let cmd = json!({"op":"labelRemove","id":item["playlistId"],"songs":[item]});
-                if self
-                    .library
-                    .snapshot
-                    .as_ref()
-                    .is_some_and(|s| s.other_home(&item))
+                let label = item["playlistId"].as_str().unwrap_or_default();
+                if !self.library.offline
+                    && self
+                        .library
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|s| self.edits.other_home(s, label, &item))
                 {
                     self.enqueue_edit(cmd);
                 } else {
-                    let detail = format!("“{}” will leave “{}”, its last label. You can undo the removal. The server keeps the song for seven days.", title(&item), self.header);
+                    let detail = super::picker::removal_detail(&item, &self.header);
                     confirm(
                         &self.window,
                         "Remove this song from your library?",
@@ -250,7 +253,7 @@ impl App {
                         json!({"op":if liked{"unsave"}else{"save"},"kind":"songs","item":song}),
                     );
                 } else {
-                    self.pick_labels(vec![item], true);
+                    self.pick_labels(vec![item], Selection::FileAndLike);
                 }
             }
             "laterAdd" | "laterRemove" => self
@@ -260,7 +263,7 @@ impl App {
                     self.search_for(text.into(), true);
                 }
             }
-            "labels" => self.pick_labels(vec![item], false),
+            "labels" => self.pick_labels(vec![item], Selection::Song),
             "album" => {
                 if let Some(album) = ui::album_link(&item) {
                     self.open("albums".into(), album);
@@ -296,7 +299,7 @@ impl App {
                     .filter(|s| ui::is_song(s))
                     .cloned()
                     .collect(),
-                false,
+                Selection::Collection,
             ),
             "fresh" | "dense" => tx.emit(Msg::ShuffleList(
                 if op == "fresh" { "sparse" } else { "dense" }.into(),
@@ -376,7 +379,7 @@ impl App {
             "nextCollection" | "queueCollection" => {
                 self.enqueue_tracks(rows, op == "nextCollection")
             }
-            "labelCollection" => self.pick_labels(rows, false),
+            "labelCollection" => self.pick_labels(rows, Selection::Collection),
             _ if request == self.play_request => {
                 let density = match op {
                     "fewCollection" => "sparse",

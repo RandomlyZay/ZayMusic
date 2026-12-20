@@ -11,9 +11,6 @@ use ui::{Art, ArtLoader};
 /// Rows rendered per on-demand page. Longer queues append pages with Show more rather
 /// than building a widget for every queued song up front.
 const QUEUE_PAGE: usize = 50;
-const QUEUE_MIN_HEIGHT: i32 = 380;
-const QUEUE_MAX_HEIGHT: i32 = 680;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lane {
     Priority,
@@ -287,35 +284,6 @@ fn restore_command(song: &Value, lane: Lane, to: usize) -> Value {
     })
 }
 
-/// Fit the dialog to the queue while leaving room for a few more rows and scrolling.
-fn queue_content_height(has_current: bool, items: &[QueueItem], mode: PlaybackMode) -> i32 {
-    let mut height = 112;
-    if has_current {
-        height += 104;
-    }
-    if mode != PlaybackMode::Standard {
-        height += 26;
-    }
-    let mut songs = 0usize;
-    for item in items {
-        height += match item {
-            QueueItem::HeadingNextInQueue => 44,
-            QueueItem::HeadingSource => 42,
-            QueueItem::Song(_) => {
-                songs += 1;
-                56
-            }
-            QueueItem::AutoplayToggle => 84,
-            QueueItem::Empty => 184,
-            QueueItem::LoadError => 44,
-        };
-    }
-    if songs > QUEUE_PAGE {
-        height += 56;
-    }
-    height.clamp(QUEUE_MIN_HEIGHT, QUEUE_MAX_HEIGHT)
-}
-
 /// Only the first page and any trailing controls/headings before the next song are built.
 fn chunk_end(items: &[QueueItem], start: usize) -> usize {
     let mut index = start;
@@ -428,7 +396,6 @@ pub(super) struct Page {
     items: Vec<QueueItem>,
     cursor: Cell<usize>,
     more: gtk::Button,
-    content_height: i32,
 }
 
 impl App {
@@ -514,12 +481,6 @@ impl App {
                         .map(QueueItem::Song),
                 );
 
-                let content_height = queue_content_height(has_current, &items, mode);
-                if let Some(dialog) = &self.queue_dialog {
-                    if dialog.content_height() != content_height {
-                        dialog.set_content_height(content_height);
-                    }
-                }
                 let ctx = QueueContext {
                     rows,
                     layout,
@@ -551,15 +512,9 @@ impl App {
                     items,
                     cursor,
                     more,
-                    content_height,
                 });
             }
             None => {
-                if let Some(dialog) = &self.queue_dialog {
-                    if dialog.content_height() != QUEUE_MIN_HEIGHT {
-                        dialog.set_content_height(QUEUE_MIN_HEIGHT);
-                    }
-                }
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
                 row.set_margin_top(8);
                 row.append(&warning_icon());
@@ -568,6 +523,13 @@ impl App {
                     &["warning-text"],
                 ));
                 self.queue_box.append(&row);
+            }
+        }
+        if let Some(dialog) = &self.queue_dialog {
+            if let Some(content) = dialog.child() {
+                let (_, height, _, _) =
+                    content.measure(gtk::Orientation::Vertical, dialog.content_width());
+                dialog.set_content_height(height);
             }
         }
         if let Some((value, adjustment)) = saved_scroll {
@@ -582,20 +544,20 @@ impl App {
         }
         self.clear_notice();
         self.render_queue();
-        let content_height = self
-            .queue_page
-            .as_ref()
-            .map_or(QUEUE_MIN_HEIGHT, |page| page.content_height);
         let dialog = adw::Dialog::builder()
             .title("Play queue")
             .content_width(656)
-            .content_height(content_height)
             .build();
         dialog.set_widget_name("play-queue");
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&adw::HeaderBar::new());
         let scroll = gtk::ScrolledWindow::builder()
+            // Follow real allocations including wrapped titles, font scaling,
+            // and status messages. Long queues scroll inside the dialog.
             .child(&self.queue_box)
+            .propagate_natural_height(true)
+            .min_content_height(218)
+            .max_content_height(634)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .vexpand(true)
@@ -1058,13 +1020,15 @@ fn queue_song_row(app: &App, ctx: &QueueContext, entry: Entry) -> gtk::ListBoxRo
     let handle = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     handle.set_valign(gtk::Align::Center);
     handle.set_halign(gtk::Align::Center);
-    handle.set_size_request(28, 44);
+    handle.set_hexpand(false);
+    handle.set_size_request(44, 44);
     handle.set_cursor_from_name(Some("grab"));
     let handle_hint = format!("Drag to reorder: {title}");
     handle.set_tooltip_text(Some(&handle_hint));
     handle.update_property(&[gtk::accessible::Property::Label(&handle_hint)]);
     let grip = gtk::Image::from_icon_name("list-drag-handle-symbolic");
     grip.set_pixel_size(16);
+    grip.set_hexpand(true);
     grip.set_valign(gtk::Align::Center);
     grip.set_halign(gtk::Align::Center);
     grip.add_css_class("dim");

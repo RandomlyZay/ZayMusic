@@ -80,6 +80,7 @@ impl Sidebar {
         toggle.set_tooltip_text(Some("Search your library"));
         toggle.add_css_class("flat");
         toggle.add_css_class("circular");
+        toggle.set_margin_end(10);
         let entry = search.clone();
         let bar = reveal.clone();
         toggle.connect_toggled(move |b| {
@@ -264,7 +265,7 @@ impl App {
                 });
             }
         }
-        if items.is_empty() {
+        if items.is_empty() && !(snapshot.is_none() && self.page == "Home" && self.loading) {
             let message = if snapshot.is_none() && self.library.offline {
                 "Connect to load your library"
             } else if snapshot.is_none() {

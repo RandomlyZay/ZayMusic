@@ -7,6 +7,20 @@ use std::{
     rc::Rc,
 };
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Selection {
+    Song,
+    FileAndLike,
+    Collection,
+}
+
+pub(super) fn removal_detail(song: &Value, label: &str) -> String {
+    format!(
+        "Without another label or a saved album, removing “{}” from “{label}” also removes it from your library. You can undo this. The server keeps the song for seven days.",
+        title(song)
+    )
+}
+
 struct Picker {
     dialog: adw::Dialog,
     list: gtk::ListBox,
@@ -194,7 +208,11 @@ impl App {
         });
         picker.dialog.present(Some(&self.window));
     }
-    pub(super) fn pick_labels(&mut self, items: Vec<Value>, like: bool) {
+    pub(super) fn pick_labels(&mut self, items: Vec<Value>, selection: Selection) {
+        let like = selection == Selection::FileAndLike;
+        // A one-song release and a collection with duplicated tracks still
+        // mean "add all". They must never give the user a removal toggle.
+        let bulk = selection == Selection::Collection || items.len() > 1;
         let mut seen = HashSet::new();
         let items: Vec<_> = items
             .into_iter()
@@ -212,11 +230,10 @@ impl App {
             self.name_label(None, items, like);
             return;
         }
-        let bulk = items.len() > 1;
         let heading = if like {
             "Choose a label to like this song".into()
         } else if bulk {
-            format!("Label {} songs", items.len())
+            format!("Label {}", ui::count(items.len(), "song"))
         } else {
             "Edit labels".into()
         };
@@ -249,7 +266,8 @@ impl App {
         let selected = Rc::new(RefCell::new(HashSet::new()));
         let snapshot = self.library.snapshot.as_ref();
         let already_saved = snapshot.is_some_and(|s| s.saved(&items[0]).is_some());
-        let in_album = snapshot.is_some_and(|s| s.album_saved(&items[0]));
+        let reliable = !self.library.offline && snapshot.is_some();
+        let in_album = reliable && snapshot.is_some_and(|s| s.album_saved(&items[0]));
         let selection = Rc::new(items);
         for label in self.playlists.iter().filter(|p| p["readonly"] != true) {
             let Some(id) = label["id"].as_str().map(str::to_owned) else {
@@ -297,7 +315,8 @@ impl App {
                     }
                 } else {
                     let remove = json!({"op":"labelRemove","id":id,"songs":*rows});
-                    let last = already_saved && !in_album && selected.borrow().len() == 1;
+                    let last =
+                        already_saved && !in_album && (!reliable || selected.borrow().len() == 1);
                     let count = total.saturating_sub(matches);
                     if last {
                         guarded.set(true);
@@ -313,7 +332,7 @@ impl App {
                         confirm(
                             &dialog,
                             "Remove this song from your library?",
-                            &format!("“{}” will leave “{label_name}”, its last label. The server keeps the song for seven days.", title(&rows[0])),
+                            &removal_detail(&rows[0], &label_name),
                             "Remove",
                             move || {
                                 selected.borrow_mut().remove(&id);

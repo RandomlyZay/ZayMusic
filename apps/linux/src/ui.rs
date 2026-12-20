@@ -259,6 +259,27 @@ pub fn count(n: usize, singular: &str) -> String {
     format!("{n} {singular}{}", if n == 1 { "" } else { "s" })
 }
 
+/// The same control shows album and artist membership, with a check as
+/// well as a color change for the saved state.
+pub fn library_action(label: &str, saved: bool) -> gtk::Button {
+    let button = gtk::Button::new();
+    button.add_css_class("pill");
+    button.add_css_class("library-action");
+    button.set_valign(gtk::Align::Center);
+    if saved {
+        button.add_css_class("saved");
+        button.set_child(Some(
+            &relm4::adw::ButtonContent::builder()
+                .icon_name("object-select-symbolic")
+                .label(label)
+                .build(),
+        ));
+    } else {
+        button.set_label(label);
+    }
+    button
+}
+
 pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
     let button = gtk::Button::from_icon_name(icon);
     button.set_tooltip_text(Some(tooltip));

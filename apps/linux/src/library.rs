@@ -22,7 +22,6 @@ pub(super) struct Snapshot {
     recordings: HashMap<(String, String), Vec<usize>>,
     members: HashMap<String, HashSet<String>>,
     likes: Vec<usize>,
-    homes: HashMap<String, usize>,
     albums: HashSet<String>,
 }
 
@@ -44,7 +43,7 @@ fn recording_key(song: &Value) -> Option<(String, String)> {
 }
 
 impl Snapshot {
-    fn new(data: Value) -> Option<Self> {
+    pub(super) fn new(data: Value) -> Option<Self> {
         data["revision"].as_str().filter(|s| !s.is_empty())?;
         let mut index = HashMap::new();
         let rows = data["songs"].as_array()?;
@@ -89,7 +88,6 @@ impl Snapshot {
         for item in data["albums"].as_array()? {
             albums.insert(key(item)?.to_owned());
         }
-        let mut homes = HashMap::new();
         let mut members = HashMap::new();
         for label in data["labels"].as_array()? {
             let mut counted = HashSet::new();
@@ -98,9 +96,7 @@ impl Snapshot {
                 if !index.contains_key(id) || streams.contains(id) {
                     return None;
                 }
-                if counted.insert(id.to_owned()) {
-                    *homes.entry(id.to_owned()).or_default() += 1;
-                }
+                counted.insert(id.to_owned());
             }
             if members.insert(key(label)?.to_owned(), counted).is_some() {
                 return None;
@@ -135,7 +131,6 @@ impl Snapshot {
             index,
             streams,
             later,
-            homes,
             albums,
         })
     }
@@ -177,8 +172,11 @@ impl Snapshot {
     pub(super) fn album_saved(&self, row: &Value) -> bool {
         self.albums.contains(row["albumId"].as_str().unwrap_or(""))
     }
-    pub(super) fn other_home(&self, row: &Value) -> bool {
-        self.album_saved(row) || self.homes.get(key(row).unwrap_or("")).copied().unwrap_or(0) > 1
+    pub(super) fn labels_for<'a>(&'a self, row: &'a Value) -> impl Iterator<Item = &'a str> {
+        let song = key(row).unwrap_or_default();
+        self.members
+            .iter()
+            .filter_map(move |(id, members)| members.contains(song).then_some(id.as_str()))
     }
     pub(super) fn in_inbox(&self, row: &Value) -> bool {
         let id = self.canonical_id(key(row).unwrap_or(""));
@@ -475,8 +473,8 @@ mod tests {
     #[test]
     fn album_is_a_home_but_duplicate_label_entries_and_inbox_are_not() {
         let s = Snapshot::new(fixture()).unwrap();
-        assert!(!s.other_home(s.track("1").unwrap()));
-        assert!(s.other_home(s.track("2").unwrap()));
+        assert_eq!(s.labels_for(s.track("1").unwrap()).count(), 1);
+        assert!(s.album_saved(s.track("2").unwrap()));
         assert_eq!(s.later.len(), 1);
         assert!(s.in_inbox(&json!({"id":"yt:other"})));
         assert!(s.saved(s.track("3").unwrap()).is_none());

@@ -171,7 +171,7 @@ enum Msg {
     Select(bool),
     ToggleSelected(String),
     SelectAll,
-    Pick(Vec<Value>, bool),
+    Pick(Vec<Value>),
     NewLabel(Vec<Value>, bool),
     LabelEdit(Value),
     UndoLabel(Vec<Value>),
@@ -570,7 +570,7 @@ impl SimpleComponent for App {
                 self.render(true);
             }
             Msg::SelectAll => self.select_all(),
-            Msg::Pick(items, like) => self.pick_labels(items, like),
+            Msg::Pick(items) => self.pick_labels(items, picker::Selection::Song),
             Msg::NewLabel(items, like) => self.name_label(None, items, like),
             Msg::LabelEdit(edit) => self.enqueue_edit(edit),
             Msg::UndoLabel(edits) => {

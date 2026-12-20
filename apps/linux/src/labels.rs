@@ -100,6 +100,22 @@ impl Edits {
         self.all().any(|cmd| target(cmd) == id)
     }
 
+    /// Only a confirmed, surviving home can suppress the last-label prompt.
+    /// A second removal can arrive while the first is still on the wire.
+    pub(super) fn other_home(&self, snapshot: &Snapshot, label: &str, song: &Value) -> bool {
+        let saved = snapshot.saved(song).unwrap_or(song);
+        snapshot.album_saved(saved)
+            || snapshot.labels_for(saved).any(|other| {
+                other != label
+                    && !self.all().any(|edit| {
+                        target(edit) == other
+                            && (op(edit) == "delete"
+                                || op(edit) == "labelRemove"
+                                    && (includes(edit, saved) || includes(edit, song)))
+                    })
+            })
+    }
+
     // Drop only dependent operations. Losing an unrelated unchecked label on
     // another song would silently revert an edit made while offline.
     fn reject(&mut self, failed: &Value) {
@@ -396,7 +412,7 @@ impl App {
                 .library
                 .snapshot
                 .as_ref()
-                .is_some_and(|s| !s.other_home(&edit["songs"][0]))
+                .is_some_and(|s| !self.edits.other_home(s, target(&edit), &edit["songs"][0]))
         {
             if let Some(new_home) =
                 self.edits
@@ -560,6 +576,28 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_removed_or_deleted_label_cannot_bypass_last_home_confirmation() {
+        let snapshot = Snapshot::new(json!({
+            "revision":"fresh", "removed":[], "albums":[{"id":"album"}],
+            "songs":[{"id":"x"},{"id":"y","albumId":"album"}],
+            "labels":[{"id":"a","songIds":["x","x","y"]},{"id":"b","songIds":["x"]}],
+            "listenLater":{"streamOnlyIds":[],"items":[],"videos":{}}
+        }))
+        .unwrap();
+        let song = snapshot.track("x").unwrap();
+        for op in ["labelRemove", "delete"] {
+            let mut edits = Edits::default();
+            assert!(edits.other_home(&snapshot, "a", song));
+            edits.push(json!({"op":op, "id":"b", "songs":[song]}));
+            assert!(!edits.other_home(&snapshot, "a", song));
+            edits.accepted.push(edits.pending.remove(0).command);
+            assert!(!edits.other_home(&snapshot, "a", song));
+            edits.push(json!({"op":"labelAdd","id":"c","songs":[song]}));
+            assert!(!edits.other_home(&snapshot, "a", song));
+            assert!(edits.other_home(&snapshot, "a", &json!({"id":"y"})));
+        }
+    }
     #[test]
     fn only_a_never_dispatched_add_can_be_cancelled_locally() {
         let add = json!({"op":"labelAdd","id":"a","songs":[{"id":"yt:video"}]});

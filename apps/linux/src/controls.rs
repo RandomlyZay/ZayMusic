@@ -193,6 +193,12 @@ pub(super) struct PlayerBar {
     pub root: gtk::Box,
     pub queue: gtk::ToggleButton,
     pub volume: gtk::Scale,
+    grid: gtk::Grid,
+    prev: gtk::Button,
+    next: gtk::Button,
+    overlay: gtk::Overlay,
+    timeline: gtk::Box,
+    spacers: Vec<gtk::Box>,
     info: gtk::Button,
     title: gtk::Label,
     artist: gtk::Label,
@@ -250,21 +256,24 @@ fn scale(name: &str, tx: &Sender<Msg>, msg: fn(f64) -> Msg) -> gtk::Scale {
 }
 impl PlayerBar {
     pub(super) fn new(tx: &Sender<Msg>) -> Self {
-        let root = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         root.add_css_class("player-bar");
-        let left = gtk::Box::new(gtk::Orientation::Horizontal, 9);
-        left.set_hexpand(true);
+        let grid = gtk::Grid::new();
+        grid.set_hexpand(true);
+        grid.set_column_spacing(0);
+        grid.set_row_spacing(0);
         let art = gtk::Button::new();
         art.add_css_class("flat");
         art.add_css_class("track-info");
         art.set_tooltip_text(Some("Now playing (Ctrl+P)"));
         art.set_valign(gtk::Align::Center);
+        art.set_margin_end(9);
         let input = tx.clone();
         art.connect_clicked(move |_| input.emit(Msg::NowPlaying));
-        left.append(&art);
         let info = gtk::Button::new();
         info.add_css_class("flat");
         info.add_css_class("track-info");
+        info.set_margin_end(9);
         let names = gtk::Box::new(gtk::Orientation::Vertical, 3);
         names.set_valign(gtk::Align::Center);
         let title = ui::label("", &["player-title"]);
@@ -276,27 +285,20 @@ impl PlayerBar {
         info.set_child(Some(&names));
         let input = tx.clone();
         info.connect_clicked(move |_| input.emit(Msg::NowPlaying));
-        left.append(&info);
         let like = action("emote-love-symbolic", "Like", tx, || {
             Msg::Action(serde_json::Value::Null, "like".into())
         });
+        like.set_margin_end(9);
         let labels = action("list-add-symbolic", "Edit labels", tx, || {
             Msg::Action(serde_json::Value::Null, "labels".into())
         });
-        left.append(&like);
-        left.append(&labels);
-        root.append(&left);
-        let center = gtk::Box::new(gtk::Orientation::Vertical, 1);
-        center.set_valign(gtk::Align::Center);
-        center.set_hexpand(true);
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 7);
-        buttons.set_halign(gtk::Align::Center);
         let shuffle = toggle(
             "media-playlist-shuffle-symbolic",
             "Shuffle (Ctrl+S)",
             tx,
             || Msg::Shuffle,
         );
+        shuffle.set_margin_end(7);
         let repeat = toggle("media-playlist-repeat-symbolic", "Repeat", tx, || {
             Msg::Repeat
         });
@@ -304,29 +306,31 @@ impl PlayerBar {
         play.add_css_class("play-main");
         let busy = gtk::Spinner::new();
         let overlay = gtk::Overlay::new();
+        overlay.set_valign(gtk::Align::Center);
+        overlay.set_margin_end(7);
         overlay.set_child(Some(&play));
         busy.set_can_target(false);
         busy.set_halign(gtk::Align::Center);
         busy.set_valign(gtk::Align::Center);
         busy.add_css_class("transport-wait");
         overlay.add_overlay(&busy);
-        buttons.append(&shuffle);
-        buttons.append(&action(
+        let prev = action(
             "media-skip-backward-symbolic",
             "Previous (Ctrl+Left)",
             tx,
             || Msg::Previous,
-        ));
-        buttons.append(&overlay);
-        buttons.append(&action(
+        );
+        prev.set_margin_end(7);
+        let next = action(
             "media-skip-forward-symbolic",
             "Next (Ctrl+Right)",
             tx,
             || Msg::Next,
-        ));
-        buttons.append(&repeat);
-        center.append(&buttons);
+        );
+        next.set_margin_end(7);
         let timeline = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        timeline.set_valign(gtk::Align::Center);
+        timeline.set_margin_top(1);
         let elapsed = ui::label("0:00", &["caption", "dim", "numeric"]);
         let total = ui::label("0:00", &["caption", "dim", "numeric"]);
         elapsed.set_xalign(1.);
@@ -337,24 +341,14 @@ impl PlayerBar {
         timeline.append(&elapsed);
         timeline.append(&seek);
         timeline.append(&total);
-        center.append(&timeline);
-        let clamp = adw::Clamp::builder()
-            .child(&center)
-            .maximum_size(650)
-            .tightening_threshold(360)
-            .hexpand(true)
-            .build();
-        root.append(&clamp);
-        let right = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        right.set_hexpand(true);
-        right.set_halign(gtk::Align::End);
         let menu = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        right.append(&menu);
+        menu.set_margin_end(2);
         let queue = toggle("view-list-ordered-symbolic", "Queue (Ctrl+J)", tx, || {
             Msg::QueueToggle
         });
-        right.append(&queue);
+        queue.set_margin_end(2);
         let mute = ui::icon_button("audio-volume-high-symbolic", "Mute");
+        mute.set_margin_end(2);
         let volume = scale("Volume", tx, Msg::Volume);
         volume.set_width_request(100);
         let before = Rc::new(Cell::new(1.));
@@ -371,13 +365,43 @@ impl PlayerBar {
                 }));
             }
         });
-        right.append(&mute);
-        right.append(&volume);
-        root.append(&right);
+        let mut spacers = Vec::with_capacity(6);
+        for _ in 0..6 {
+            let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            spacer.set_hexpand(true);
+            spacers.push(spacer);
+        }
+        grid.attach(&art, 0, 0, 1, 2);
+        grid.attach(&info, 1, 0, 1, 2);
+        grid.attach(&like, 2, 0, 1, 2);
+        grid.attach(&labels, 3, 0, 1, 2);
+        grid.attach(&spacers[0], 4, 0, 1, 1);
+        grid.attach(&spacers[1], 5, 0, 1, 1);
+        grid.attach(&spacers[2], 6, 0, 1, 1);
+        grid.attach(&shuffle, 7, 0, 1, 1);
+        grid.attach(&prev, 8, 0, 1, 1);
+        grid.attach(&overlay, 9, 0, 1, 1);
+        grid.attach(&next, 10, 0, 1, 1);
+        grid.attach(&repeat, 11, 0, 1, 1);
+        grid.attach(&spacers[3], 12, 0, 1, 1);
+        grid.attach(&spacers[4], 13, 0, 1, 1);
+        grid.attach(&spacers[5], 14, 0, 1, 1);
+        grid.attach(&timeline, 6, 1, 7, 1);
+        grid.attach(&menu, 15, 0, 1, 2);
+        grid.attach(&queue, 16, 0, 1, 2);
+        grid.attach(&mute, 17, 0, 1, 2);
+        grid.attach(&volume, 18, 0, 1, 2);
+        root.append(&grid);
         Self {
             root,
             queue,
             volume,
+            grid,
+            prev,
+            next,
+            overlay,
+            timeline,
+            spacers,
             info,
             title,
             artist,
@@ -415,6 +439,57 @@ impl PlayerBar {
                 ] {
                     breakpoint.add_setter(widget, "visible", Some(&false.to_value()));
                 }
+                for spacer in &self.spacers {
+                    breakpoint.add_setter(spacer, "visible", Some(&false.to_value()));
+                }
+                let layout = self.grid.layout_manager().expect("grid layout");
+                let place =
+                    |widget: &gtk::Widget, row: i32, column: i32, columns: i32, rows: i32| {
+                        let child = layout
+                            .layout_child(widget)
+                            .downcast::<gtk::GridLayoutChild>()
+                            .expect("grid layout child");
+                        breakpoint.add_setter(&child, "row", Some(&row.to_value()));
+                        breakpoint.add_setter(&child, "column", Some(&column.to_value()));
+                        breakpoint.add_setter(&child, "column-span", Some(&columns.to_value()));
+                        breakpoint.add_setter(&child, "row-span", Some(&rows.to_value()));
+                    };
+                let art = self.art.upcast_ref::<gtk::Widget>();
+                place(art, 0, 0, 1, 2);
+                let info = self.info.upcast_ref::<gtk::Widget>();
+                place(info, 0, 1, 1, 1);
+                let like = self.like.upcast_ref::<gtk::Widget>();
+                place(like, 0, 2, 1, 1);
+                let labels = self.labels.upcast_ref::<gtk::Widget>();
+                place(labels, 0, 3, 1, 1);
+                let shuffle = self.shuffle.upcast_ref::<gtk::Widget>();
+                place(shuffle, 1, 4, 1, 1);
+                let prev = self.prev.upcast_ref::<gtk::Widget>();
+                place(prev, 0, 3, 1, 1);
+                let overlay = self.overlay.upcast_ref::<gtk::Widget>();
+                place(overlay, 0, 4, 1, 1);
+                let next = self.next.upcast_ref::<gtk::Widget>();
+                place(next, 0, 5, 1, 1);
+                let repeat = self.repeat.upcast_ref::<gtk::Widget>();
+                place(repeat, 1, 5, 1, 1);
+                let timeline = self.timeline.upcast_ref::<gtk::Widget>();
+                place(timeline, 1, 1, 3, 1);
+                let menu = self.menu.upcast_ref::<gtk::Widget>();
+                place(menu, 1, 6, 1, 1);
+                let queue = self.queue.upcast_ref::<gtk::Widget>();
+                place(queue, 0, 6, 1, 1);
+                breakpoint.add_setter(&self.info, "hexpand", Some(&true.to_value()));
+                breakpoint.add_setter(&self.info, "margin-end", Some(&4.to_value()));
+                breakpoint.add_setter(&self.like, "margin-end", Some(&4.to_value()));
+                breakpoint.add_setter(&self.shuffle, "margin-end", Some(&0.to_value()));
+                breakpoint.add_setter(&self.prev, "margin-end", Some(&0.to_value()));
+                breakpoint.add_setter(&self.overlay, "margin-end", Some(&0.to_value()));
+                breakpoint.add_setter(&self.next, "margin-end", Some(&0.to_value()));
+                breakpoint.add_setter(&self.menu, "margin-start", Some(&4.to_value()));
+                breakpoint.add_setter(&self.menu, "margin-end", Some(&0.to_value()));
+                breakpoint.add_setter(&self.queue, "margin-start", Some(&4.to_value()));
+                breakpoint.add_setter(&self.queue, "margin-end", Some(&0.to_value()));
+                breakpoint.add_setter(&self.timeline, "margin-end", Some(&4.to_value()));
             }
             window.add_breakpoint(breakpoint);
         }
