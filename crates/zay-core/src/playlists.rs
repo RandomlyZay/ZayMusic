@@ -112,7 +112,7 @@ impl NativeCore {
                 if id.is_empty() {
                     return Err(err("Choose a playlist"));
                 }
-                if cfg!(target_os = "ios") {
+                if self.sync_labels {
                     self.detach(json!({"op":"delete","id":id}))?
                 } else {
                     post("deletePlaylist", json!({"id":id}))?
@@ -171,7 +171,7 @@ impl NativeCore {
                 let mut retired = json!([]);
                 if !removed.is_empty() {
                     let positions: Vec<_> = removed.iter().map(|row| &row["index"]).collect();
-                    if cfg!(target_os = "ios") {
+                    if self.sync_labels {
                         let expected: Vec<_> = removed.iter().map(|row| &row["songId"]).collect();
                         retired = self.detach(json!({"op":"remove","id":id,"positions":positions,"expected":expected}))?["removedIds"].clone();
                     } else {
@@ -219,7 +219,7 @@ impl NativeCore {
                     }
                 }
                 if op == "remove" {
-                    if cfg!(target_os = "ios") {
+                    if self.sync_labels {
                         self.detach(json!({"op":"remove","id":id,"positions":[from],"expected":[songs[from]["id"]]}))?
                     } else {
                         post(

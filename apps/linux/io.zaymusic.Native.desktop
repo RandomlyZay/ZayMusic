@@ -1,8 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=ZayMusic Native Preview
-Comment=Native music library and player
+Name=ZayMusic
+Comment=Play and organize your music
+Keywords=Music;Player;Audio;Library;
+StartupWMClass=io.zaymusic.Native
 Exec=zaymusic
 Icon=io.zaymusic.Native
 Terminal=false
-Categories=Audio;Music;Player;
+Categories=AudioVideo;Audio;Music;Player;

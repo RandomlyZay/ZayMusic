@@ -9,11 +9,11 @@ for it.
 
 - `buildbox verify` runs the checks on the current working tree; `buildbox gate <commit>`
   runs the full check on a clean commit before it ships. For one area, run
-  `buildbox run ./scripts/native-local-checks.sh <ios|gateway|services>`.
+  `buildbox run --big ./scripts/native-local-checks.sh <ios|linux|gateway|services>`.
 - The checks cover zay-core tests, the Swift bridge and Foundation-only logic tests, the
   iPhone app and both test bundles against the real iOS SDK, `build/ZayMusic-unsigned.ipa`
   (`buildbox pull build/ZayMusic-unsigned.ipa` returns it), gateway tests, Clippy, image
-  and fixture smoke, and ZayFetch tests.
+  and fixture smoke, ZayFetch tests, and the Linux release, Clippy and GTK driver.
 - `ZayMusicTests` and `ZayMusicUITests` must keep compiling. Put new Foundation-only
   logic in `apps/ios/ZayMusic/Logic` with a test in `apps/ios/ZayMusicTests/Logic`.
 - The local iPhone Simulator runs through the `ios-screenshots` skill: warm up first,
@@ -24,12 +24,14 @@ for it.
   wiring, not real audio routing, background playback, network or LiveContainer. In
   reports, say plainly what only a real iPhone can prove.
 
-## Client priority
+## Native clients
 
-The Linux client (`apps/linux`) is paused until the iOS app is perfected. Do not
-build, test, fix or port changes to it, and do not run the `native-linux-*`
-scripts. When a shared-core change would break it, note that in the report
-instead of fixing it. This lasts until the owner says otherwise.
+Use the iPhone listening experience as the reference for the Linux client
+(`apps/linux`). Keep the shared core compatible with both. Linux UI checks
+run in a private display and D-Bus session against `--desktop-fixtures` with
+silent GStreamer output. Retrieve captures with
+`buildbox pull build/native-screenshots`. Keep test profiles separate from
+the user's `~/.local/share/zaymusic` catalog, pending label edits and audio.
 
 ## Rebuild and serve app changes
 
@@ -37,7 +39,7 @@ After every gateway or service change, rebuild and serve the version that is act
 being reviewed before reporting completion. The API gateway (`crates/zay-gateway`,
 compose service `zaymusic`, container `zaymusic-gateway`) is served on loopback port
 `3847`. Native client changes are verified with `buildbox` checks and, for UI,
-simulator captures; there is no web client.
+simulator or Linux desktop captures. There is no web client.
 
 From the main checkout:
 
@@ -81,6 +83,10 @@ From a worktree, keep data and `dev.env` anchored at `/home/isaiah/Projects/ZayM
   `docker compose up -d --no-build --pull never` there. Keep the previous compose
   file and tags for rollback. From devbox, verify with `./scripts/wait-healthy.sh <rev>`
   and `./scripts/smoke.sh`; exact steps are in README.
+- **Linux (mypc):** after the gate passes, run
+  `./scripts/native-install-linux.sh --mypc` from the clean checkout on devbox.
+  It uses buildbox to build, test and atomically install `~/.local/bin/zaymusic`
+  and the ZayMusic launcher and icon. Verify the installed app on mypc.
 - **iPhone (LiveContainer source):** build and check with `buildbox`. Stage
   `~/.local/share/zaymusic-builds/ZayMusic-<git-sha>.notes.txt` first, then atomically
   place the checked IPA beside it as `ZayMusic-<git-sha>.ipa`. The `zaymusic-source.path`

@@ -19,14 +19,14 @@ pub fn track_path(id: &str) -> String {
     format!("/io/zaymusic/track/{:x}", hash.finish())
 }
 fn snapshot(core: &NativeCore) -> serde_json::Value {
-    core.queue_command("{}".into())
+    core.queue_command(super::PLAYBACK.into())
         .map(|s| super::parse(&s))
         .unwrap_or_default()
 }
 /// Desktop shells read artwork from disk; only an already-cached file is offered so
 /// property reads never touch the network.
 fn art_url(core: &NativeCore, song: &serde_json::Value) -> Option<String> {
-    [300, 96]
+    [600, 240, 96]
         .into_iter()
         .find_map(|size| core.artwork_cache_url(song.to_string(), size).ok())
 }
@@ -66,13 +66,21 @@ fn metadata(core: &NativeCore, song: &serde_json::Value) -> glib::Variant {
     m.to_variant()
 }
 fn status(player: &gst::Element, song: &serde_json::Value) -> &'static str {
-    if song.is_null() {
+    if song.is_null() || player.current_state() == gst::State::Null {
         "Stopped"
     } else if player.current_state() == gst::State::Playing {
         "Playing"
     } else {
         "Paused"
     }
+}
+fn navigation(v: &serde_json::Value, player: &gst::Element) -> (bool, bool) {
+    let next = v["upcoming"][0]["id"].is_string();
+    let previous = v["canGoPrevious"] == true
+        || player
+            .query_position::<gst::ClockTime>()
+            .is_some_and(|t| t.seconds_f64() > 3.);
+    (next, previous)
 }
 fn emit(name: &str, interface: &str, args: glib::Variant) {
     BUS.with(|bus| {
@@ -96,7 +104,11 @@ pub fn notify(core: &NativeCore, player: &gst::Element) {
     let shuffle = v["state"]["shuffle"] == true;
     let repeat = loop_status(v["state"]["repeat"].as_str().unwrap_or("off"));
     let art = art_url(core, song).unwrap_or_default();
-    let key = format!("{song}|{status}|{}|{shuffle}|{repeat}|{art}", core.volume());
+    let (next, previous) = navigation(&v, player);
+    let key = format!(
+        "{song}|{status}|{}|{shuffle}|{repeat}|{art}|{next}|{previous}",
+        core.volume()
+    );
     let changed = LAST.with(|last| {
         let mut last = last.borrow_mut();
         if *last == key {
@@ -118,6 +130,8 @@ pub fn notify(core: &NativeCore, player: &gst::Element) {
     values.insert("CanPlay".into(), (!song.is_null()).to_variant());
     values.insert("CanPause".into(), (!song.is_null()).to_variant());
     values.insert("CanSeek".into(), (!song.is_null()).to_variant());
+    values.insert("CanGoNext".into(), next.to_variant());
+    values.insert("CanGoPrevious".into(), previous.to_variant());
     emit(
         "PropertiesChanged",
         "org.freedesktop.DBus.Properties",
@@ -158,7 +172,7 @@ pub fn register(core: Arc<NativeCore>, player: gst::Element, tx: relm4::Sender<M
             continue;
         };
         let tx = tx.clone();
-        let p = player.clone();
+
         let props = player.clone();
         let core = core.clone();
         let set_tx = tx.clone();
@@ -169,16 +183,9 @@ pub fn register(core: Arc<NativeCore>, player: gst::Element, tx: relm4::Sender<M
                     "Next" => tx.emit(Msg::Next),
                     "Previous" => tx.emit(Msg::Previous),
                     "PlayPause" => tx.emit(Msg::Toggle),
-                    "Play" => {
-                        if p.current_state() != gst::State::Playing {
-                            tx.emit(Msg::Toggle);
-                        }
-                    }
-                    "Pause" | "Stop" => {
-                        if p.current_state() == gst::State::Playing {
-                            tx.emit(Msg::Toggle);
-                        }
-                    }
+                    "Play" => tx.emit(Msg::Play(true)),
+                    "Pause" => tx.emit(Msg::Play(false)),
+                    "Stop" => tx.emit(Msg::Stop),
                     "Seek" => {
                         if let Some((offset,)) = args.get::<(i64,)>() {
                             tx.emit(Msg::SeekBy(offset));
@@ -191,7 +198,8 @@ pub fn register(core: Arc<NativeCore>, player: gst::Element, tx: relm4::Sender<M
                             tx.emit(Msg::SetPosition(track.as_str().to_owned(), position));
                         }
                     }
-                    "Raise" | "Quit" => {}
+                    "Raise" => tx.emit(Msg::Raise),
+                    "Quit" => tx.emit(Msg::Quit),
                     _ => {
                         invocation.return_dbus_error(
                             "org.freedesktop.DBus.Error.NotSupported",
@@ -224,9 +232,12 @@ pub fn register(core: Arc<NativeCore>, player: gst::Element, tx: relm4::Sender<M
                     .to_variant(),
                     "Rate" | "MinimumRate" | "MaximumRate" => 1_f64.to_variant(),
                     "Volume" => core.volume().to_variant(),
-                    "CanQuit" | "CanRaise" | "HasTrackList" => false.to_variant(),
+                    "HasTrackList" => false.to_variant(),
                     "CanPlay" | "CanPause" | "CanSeek" => (!v["current"].is_null()).to_variant(),
-                    _ => true.to_variant(),
+                    "CanGoNext" => navigation(&v, &props).0.to_variant(),
+                    "CanGoPrevious" => navigation(&v, &props).1.to_variant(),
+                    "CanRaise" | "CanQuit" | "CanControl" => true.to_variant(),
+                    _ => false.to_variant(),
                 }
             })
             .set_property(move |_, _, _, _, property, value| match property {

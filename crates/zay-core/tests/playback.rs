@@ -394,3 +394,58 @@ fn search_tap_preserves_priority_and_an_immediate_skip_works_without_priming() {
         "priority"
     );
 }
+
+#[test]
+fn gapless_handoff_rejects_reordered_items_and_replaced_selections() {
+    let root = Root::new("handoff-guard");
+    let core = root.core("http://127.0.0.1:9");
+    let play = || parse(&core.play_rows(songs().to_string(), 0, "{}".into()).unwrap());
+    let pending = |v: &Value| {
+        json!({
+            "op":"next","expectedPlaybackEpoch":v["playbackEpoch"],"expectedNextId":"b"
+        })
+        .to_string()
+    };
+    let first = play();
+    let old = pending(&first);
+    core.queue_command(json!({"op":"playNext","songs":[{"id":"new"}]}).to_string())
+        .unwrap();
+    assert!(core.queue_command(old.clone()).is_err());
+    let state = parse(&core.queue_command("{}".into()).unwrap());
+    assert_eq!(state["current"]["id"], "a");
+    assert_eq!(state["upcoming"][0]["id"], "new");
+    assert_eq!(state["canGoPrevious"], false);
+    let replacement = play();
+    assert!(core.queue_command(old).is_err());
+    let state = parse(&core.queue_command(pending(&replacement)).unwrap());
+    assert_eq!(state["current"]["id"], "b");
+    assert_eq!(state["canGoPrevious"], true);
+}
+
+#[test]
+fn invalidation_while_indexing_rolls_back_library_and_derived_pages_together() {
+    use std::cell::Cell;
+    let root = Root::new("superseded-sync");
+    let core = root.core("http://127.0.0.1:9");
+    let snapshot = |id: &str| {
+        json!({
+            "revision":id, "songs":[{"id":id,"title":id}],
+            "labels":[{"id":"label","name":"Label","songIds":[id]}], "albums":[], "removed":[]
+        })
+        .to_string()
+    };
+    let key = "fixture.library";
+    core.cache_library_if_current(snapshot("current"), Some(key), || true)
+        .unwrap();
+    let started = Cell::new(false);
+    core.cache_library_if_current(snapshot("old"), Some(key), || !started.replace(true))
+        .unwrap();
+    assert!(started.get());
+    assert_eq!(core.setting(key.into(), None).unwrap(), snapshot("current"));
+    let page = parse(
+        &core
+            .cached_collection("playlists".into(), "label".into())
+            .unwrap(),
+    );
+    assert_eq!(ids(&page["rows"]), ["current"]);
+}

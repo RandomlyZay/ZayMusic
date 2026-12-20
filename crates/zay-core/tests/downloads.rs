@@ -439,3 +439,64 @@ fn recover_catalog_after_restore_without_all_audio_files() {
     drop(core);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn removed_song_invalidates_a_waiting_worker_before_it_contacts_the_server() {
+    let (core, dir) = fixture();
+    let song = json!({"id":"gone","title":"Gone","suffix":"wav"});
+    let pending = core.prepare_download(song.to_string()).unwrap().unwrap();
+    assert_eq!(record(&core, "gone")["state"], "queued");
+    core.delete_download("gone".into()).unwrap();
+    core.run_download(pending, &std::sync::atomic::AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(core.downloads().unwrap(), "[]");
+    drop(core);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn paused_transfer_resumes_on_the_same_ticket_and_sends_only_one_request() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dir = std::env::temp_dir().join(format!("zay-pause-{}", rand::random::<u64>()));
+    let core = NativeCore::new(
+        format!("http://{}", listener.local_addr().unwrap()),
+        dir.to_string_lossy().into(),
+    )
+    .unwrap();
+    let paused = Arc::new(AtomicBool::new(false));
+    let song = json!({"id":"paused","title":"Paused","suffix":"wav"});
+    let pending = core.prepare_download(song.to_string()).unwrap().unwrap();
+    let ticket = record(&core, "paused")["ticket"].clone();
+    let (tx, done) = mpsc::channel();
+    let worker_core = core.clone();
+    let flag = paused.clone();
+    let worker =
+        std::thread::spawn(move || tx.send(worker_core.run_download(pending, &flag)).unwrap());
+    let (mut stream, _) = listener.accept().unwrap();
+    for line in BufReader::new(stream.try_clone().unwrap()).lines() {
+        if line.unwrap().is_empty() {
+            break;
+        }
+    }
+    paused.store(true, Ordering::Release);
+    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Type: audio/wav\r\nConnection: close\r\n\r\nDATA").unwrap();
+    drop(stream);
+    drop(listener);
+    assert!(matches!(
+        done.recv_timeout(Duration::from_millis(300)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    assert_eq!(record(&core, "paused")["state"], "downloading");
+    paused.store(false, Ordering::Release);
+    done.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    worker.join().unwrap();
+    assert_eq!(record(&core, "paused")["ticket"], ticket);
+    assert_eq!(record(&core, "paused")["state"], "ready");
+    drop(core);
+    std::fs::remove_dir_all(dir).unwrap();
+}

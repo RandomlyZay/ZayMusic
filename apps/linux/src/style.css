@@ -1,0 +1,91 @@
+@define-color accent_bg_color #1db954;
+@define-color accent_color #1ed760;
+@define-color accent_fg_color #000000;
+.section-title { font-size: 1.35em; font-weight: 800; margin-top: 16px; }
+.track-list { background: transparent; }
+.track-list > row { border-radius: 6px; }
+.track-list > row:hover { background-color: alpha(white, 0.07); }
+.track-title { font-weight: 600; }
+.track-title.now-playing { color: #1ed760; }
+.dim { color: alpha(white, 0.62); }
+.badge { font-size: 0.75em; font-weight: 700; padding: 1px 6px; border-radius: 4px; background-color: alpha(white, 0.14); }
+.badge.ready { background-color: alpha(#1ed760, 0.18); color: #1ed760; }
+.badge.failed { background-color: alpha(#ff7b63, 0.18); color: #ff7b63; }
+.player-title { font-weight: 700; }
+switch:checked { background-color: #1db954; }
+.art { border-radius: 4px; }
+.art.large { border-radius: 8px; box-shadow: 0 8px 24px alpha(black, 0.5); }
+.art.round { border-radius: 9999px; }
+.art-glyph { color: alpha(white, 0.78); }
+.art-hue-0 { background-image: linear-gradient(135deg, #4b3a8f, #1f1b3a); }
+.art-hue-1 { background-image: linear-gradient(135deg, #8f3a5c, #2e1424); }
+.art-hue-2 { background-image: linear-gradient(135deg, #2f6f8f, #102633); }
+.art-hue-3 { background-image: linear-gradient(135deg, #8f6a2f, #33240f); }
+.art-hue-4 { background-image: linear-gradient(135deg, #2f8f63, #0f3322); }
+.art-hue-5 { background-image: linear-gradient(135deg, #6f2f8f, #261033); }
+.art-hue-6 { background-image: linear-gradient(135deg, #8f3f2f, #33150f); }
+.art-hue-7 { background-image: linear-gradient(135deg, #3f4f6f, #151b26); }
+.art-liked { background-image: linear-gradient(135deg, #450af5, #8e8ee5 60%, #c4efd9); }
+.art-liked .art-glyph { color: #ffffff; }
+button.liked { color: #1ed760; }
+.warning-text { color: #ffb44d; }
+.correction { color: alpha(white, 0.7); }
+.correction button { font-weight: 700; color: #1ed760; }
+
+window.main-window { background-color: #080909; color: #fafafa; }
+.content-pane, .content-pane headerbar { background-color: #121313; }
+.content-pane headerbar, .sidebar-pane headerbar { padding: 6px 8px; }
+.content-pane headerbar searchentry { border-radius: 22px; padding: 2px 14px; background-color: #292a2a; }
+.content-pane headerbar searchentry:focus-within { box-shadow: inset 0 0 0 2px alpha(white, 0.72); }
+.sidebar-pane, .sidebar-pane headerbar { background-color: #090a0a; }
+.app-title { font-size: 18px; font-weight: 800; letter-spacing: -0.4px; }
+.library { padding: 4px 12px 10px; }
+.library-list { background: transparent; }
+.library-list row { padding: 7px 6px 7px 10px; border-radius: 8px; }
+.library-list row:hover, .navigation-button:hover { background-color: alpha(white,0.08); }
+.library-list row.current-page, .navigation-button.current-page { background-color: alpha(white,0.115); }
+.library-list menubutton { color: alpha(white,0.6); }
+.navigation-button { padding: 6px 12px; min-height: 32px; border-radius: 9px; }
+.section-heading { font-weight: 800; font-size: 16px; }
+.library-hint { padding: 8px; }
+.art-later { background-image: linear-gradient(140deg,#15666c,#59ad99); }
+button.chip { border-radius: 9999px; padding: 4px 13px; min-height: 27px; font-size: .95em; font-weight: 600; background-color: alpha(white,.09); }
+button.chip:hover { background-color: alpha(white,.15); }
+button.chip:checked { color: #101111; background-color: #f6f7f7; }
+button.icon-action, menubutton.icon-action > button { padding: 0; min-width: 44px; min-height: 44px; }
+button.icon-action:checked { color: #1ed760; background-color: alpha(#1ed760,.10); }
+button.play-hero, button.play-main { padding: 0; min-width: 54px; min-height: 54px; background: #1ed760; color:#060907; }
+button.play-hero:hover { background-color: #49e87e; }
+button.play-main { min-width: 44px; min-height: 44px; background: #fafafa; }
+button.play-main:hover { background-color: #dedede; }
+button.icon-action.liked { color: #1ed760; }
+.page-bar { padding: 8px 28px; }
+.hero-kind { font-weight: 700; }
+.hero-title { font-size: 42px; font-weight: 800; letter-spacing: -1px; }
+.hero-meta { color: alpha(white, 0.78); }
+.page-title { font-size: 30px; font-weight: 800; letter-spacing: -0.6px; }
+.track-list > row { padding: 6px 8px; min-height: 44px; }
+.track-list > row.top-result { background-color: alpha(white,0.05); padding: 14px; border-radius: 12px; }
+.track-list > row.top-result:hover { background-color: alpha(white,0.10); }
+.top-result .track-title { font-size: 1.45em; font-weight: 800; }
+.player-bar { padding: 9px 16px; background: #090a0a; border-top: 1px solid alpha(white,.07); }
+.player-bar .track-info { padding: 0; }
+.player-bar .track-info:hover label { text-decoration-line: underline; }
+.player-bar scale { padding: 9px 6px; }
+.player-bar scale highlight { background-color: #e8e8e8; }
+.player-bar scale:hover highlight { background-color: #1ed760; }
+.player-bar scale slider { min-width: 12px; min-height: 12px; margin: -4px; }
+.player-bar .player-title { font-size: 1.04em; }
+.player-source { font-size: 1.05em; font-weight: 600; }
+.player-track { font-size: 32px; font-weight: 800; }
+.player-artist { font-size: 18px; color: alpha(white,.8); }
+.home-view { background-image: linear-gradient(180deg,#203636 0px,#121313 340px); }
+.collection-view { background-image: linear-gradient(180deg,#252831 0px,#121313 355px); }
+.liked-view { background-image: linear-gradient(180deg,#40366f 0px,#121313 360px); }
+.later-view { background-image: linear-gradient(180deg,#184949 0px,#121313 360px); }
+.transport-wait { color: #121212; min-width: 20px; min-height: 20px; }
+.downloaded { color: #1ed760; }
+
+#report-error { font-weight: 600; background-color: alpha(#ffb44d,.10); padding: 10px 12px; border-radius: 8px; }
+#report-send:disabled { opacity: 1; background-color: #239b51; color: #070807; }
+button.chip:focus-visible, .library-list row:focus-visible { outline-color: alpha(white,.75); outline-offset: 1px; }

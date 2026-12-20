@@ -7,64 +7,7 @@ use std::sync::{
 };
 use zay_core::NativeCore;
 
-pub const CSS: &str = "
-@define-color accent_bg_color #1db954;
-@define-color accent_color #1ed760;
-@define-color accent_fg_color #000000;
-window.main-window, .content-pane, .content-pane headerbar, .player-bar { background-color: #121212; }
-.sidebar-pane, .sidebar-pane headerbar { background-color: #000000; }
-.navigation-sidebar { background: transparent; }
-.navigation-sidebar > row:selected { background-color: alpha(white, 0.1); }
-.sidebar-heading { color: alpha(white, 0.6); font-size: 0.8em; font-weight: 700; letter-spacing: 0.06em; margin: 14px 12px 4px 12px; }
-.app-title { font-weight: 800; }
-.hero { padding: 8px 0 4px 0; }
-.hero-kind { font-size: 0.85em; font-weight: 700; }
-.hero-title { font-size: 44px; font-weight: 800; letter-spacing: -0.02em; }
-.hero-meta { color: alpha(white, 0.7); }
-.section-title { font-size: 1.35em; font-weight: 800; margin-top: 16px; }
-.track-list { background: transparent; }
-.track-list > row { border-radius: 6px; }
-.track-list > row:hover { background-color: alpha(white, 0.07); }
-.track-title { font-weight: 600; }
-.track-title.now-playing { color: #1ed760; }
-.dim { color: alpha(white, 0.62); }
-.badge { font-size: 0.75em; font-weight: 700; padding: 1px 6px; border-radius: 4px; background-color: alpha(white, 0.14); }
-.badge.ready { background-color: alpha(#1ed760, 0.18); color: #1ed760; }
-.badge.failed { background-color: alpha(#ff7b63, 0.18); color: #ff7b63; }
-.play-hero { min-width: 56px; min-height: 56px; background-color: #1ed760; color: #000000; }
-.play-hero:hover { background-color: #3be477; }
-.play-main { min-width: 36px; min-height: 36px; background-color: #ffffff; color: #000000; }
-.play-main:hover { background-color: #e8e8e8; }
-.player-bar { border-top: 1px solid alpha(white, 0.08); }
-.player-title { font-weight: 700; }
-togglebutton.flat:checked { background: transparent; color: #1ed760; }
-switch:checked { background-color: #1db954; }
-.art { border-radius: 4px; }
-.art.large { border-radius: 8px; box-shadow: 0 8px 24px alpha(black, 0.5); }
-.art.round { border-radius: 9999px; }
-.art-glyph { color: alpha(white, 0.78); }
-.art-hue-0 { background-image: linear-gradient(135deg, #4b3a8f, #1f1b3a); }
-.art-hue-1 { background-image: linear-gradient(135deg, #8f3a5c, #2e1424); }
-.art-hue-2 { background-image: linear-gradient(135deg, #2f6f8f, #102633); }
-.art-hue-3 { background-image: linear-gradient(135deg, #8f6a2f, #33240f); }
-.art-hue-4 { background-image: linear-gradient(135deg, #2f8f63, #0f3322); }
-.art-hue-5 { background-image: linear-gradient(135deg, #6f2f8f, #261033); }
-.art-hue-6 { background-image: linear-gradient(135deg, #8f3f2f, #33150f); }
-.art-hue-7 { background-image: linear-gradient(135deg, #3f4f6f, #151b26); }
-.art-liked { background-image: linear-gradient(135deg, #450af5, #8e8ee5 60%, #c4efd9); }
-.art-liked .art-glyph { color: #ffffff; }
-.shortcut { background-color: alpha(white, 0.08); border-radius: 6px; }
-.shortcut:hover { background-color: alpha(white, 0.14); }
-.shortcut > button.flat { padding: 0; border-radius: 6px 0 0 6px; }
-.shortcut-play { min-width: 32px; min-height: 32px; padding: 0; background-color: #1ed760; color: #000000; }
-.shortcut-play:hover { background-color: #3be477; }
-button.liked { color: #1ed760; }
-.page-bar { padding: 8px 32px; }
-.warning-text { color: #ffb44d; }
-.correction { color: alpha(white, 0.7); }
-.correction button { font-weight: 700; color: #1ed760; }
-.sidebar-badge { font-size: 0.75em; font-weight: 700; padding: 0 6px; border-radius: 9999px; background-color: #ff7b63; color: #000000; }
-";
+pub const CSS: &str = include_str!("style.css");
 
 /// What an artwork tile depicts; selects the placeholder glyph and shape.
 #[derive(Clone, Copy, PartialEq)]
@@ -75,6 +18,7 @@ pub enum Art {
     Playlist,
     Genre,
     Liked,
+    Later,
     Other,
 }
 impl Art {
@@ -95,6 +39,7 @@ impl Art {
             Art::Artist => "avatar-default-symbolic",
             Art::Playlist => "view-list-bullet-symbolic",
             Art::Genre => "starred-symbolic",
+            Art::Later => "document-open-recent-symbolic",
             Art::Liked => "emote-love-symbolic",
             Art::Other => "folder-music-symbolic",
         }
@@ -106,6 +51,66 @@ struct Job {
     px: u32,
     generation: Option<u64>,
     target: glib::SendWeakRef<gtk::Picture>,
+    backdrop: bool,
+}
+
+// A small sample of the actual album or artist art tints the header. Avoid
+// letting black bars, transparent pixels or a white border dominate the color.
+fn artwork_color(texture: &gdk::Texture) -> Option<[u8; 3]> {
+    let (w, h) = (texture.width() as usize, texture.height() as usize);
+    if w.saturating_mul(h) > 4_000_000 {
+        return None;
+    }
+    let mut reader = gdk::TextureDownloader::new(texture);
+    reader.set_format(gdk::MemoryFormat::R8g8b8a8);
+    let (pixels, stride) = reader.download_bytes();
+    let samples = (0..h).step_by((h / 28).max(1)).flat_map(|y| {
+        let pixels = &pixels;
+        (0..w).step_by((w / 28).max(1)).map(move |x| {
+            let i = y * stride + 4 * x;
+            [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+        })
+    });
+    header_color(samples)
+}
+
+fn header_color(samples: impl Iterator<Item = [u8; 4]>) -> Option<[u8; 3]> {
+    let mut sum = [0_u64; 3];
+    let mut total = 0;
+    for [r, g, b, a] in samples {
+        if a < 128 || r.max(g).max(b) < 24 {
+            continue;
+        }
+        let weight = 6 + u64::from(r.max(g).max(b) - r.min(g).min(b));
+        for (i, channel) in [r, g, b].into_iter().enumerate() {
+            sum[i] += u64::from(channel) * weight;
+        }
+        total += weight;
+    }
+    // Cap even an all-white cover at #5e5e5e for legible white text.
+    (total > 0).then(|| sum.map(|v| (16 + v * 78 / (255 * total)) as u8))
+}
+
+fn paint_header(picture: &gtk::Picture, [r, g, b]: [u8; 3]) {
+    let Some(view) = picture.ancestor(gtk::ScrolledWindow::static_type()) else {
+        return;
+    };
+    if !view.has_css_class("collection-view") {
+        return;
+    }
+    thread_local! {
+        static PROVIDER: gtk::CssProvider = {
+            let css = gtk::CssProvider::new();
+            if let Some(display) = gdk::Display::default() {
+                gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+            }
+            css
+        };
+    }
+    PROVIDER.with(|css| css.load_from_string(&format!(
+        ".collection-view.art-tint {{ background-image: linear-gradient(180deg, rgb({r},{g},{b}) 0px, #121313 440px); }}"
+    )));
+    view.add_css_class("art-tint");
 }
 
 /// A small dedicated worker pool so artwork never occupies GIO's shared task threads.
@@ -141,9 +146,13 @@ impl ArtLoader {
                     continue;
                 };
                 let target = job.target;
+                let color = job.backdrop.then(|| artwork_color(&texture)).flatten();
                 glib::idle_add_once(move || {
                     if let Some(picture) = target.upgrade() {
                         picture.set_paintable(Some(&texture));
+                        if let Some(color) = color {
+                            paint_header(&picture, color);
+                        }
                     }
                 });
             });
@@ -174,7 +183,9 @@ impl ArtLoader {
             .or(item["name"].as_str())
             .or(item["value"].as_str())
             .unwrap_or("");
-        if art == Art::Liked {
+        if art == Art::Later {
+            frame.add_css_class("art-later");
+        } else if art == Art::Liked {
             frame.add_css_class("art-liked");
         } else {
             let hue = name
@@ -206,6 +217,7 @@ impl ArtLoader {
             let _ = self.jobs.send(Job {
                 item: item.to_string(),
                 px,
+                backdrop: page_scoped && size >= 176,
                 generation: page_scoped.then(|| self.generation.load(Ordering::SeqCst)),
                 target: glib::SendWeakRef::from(picture.downgrade()),
             });
@@ -254,7 +266,23 @@ pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
     button.add_css_class("flat");
     button.add_css_class("circular");
     button.set_valign(gtk::Align::Center);
+    button.add_css_class("icon-action");
     button
+}
+
+/// Use shape as well as color to distinguish an existing like.
+pub fn set_liked(button: &gtk::Button, liked: bool) {
+    if liked {
+        button.set_icon_name("emote-love-symbolic");
+        button.add_css_class("liked");
+    } else {
+        const OUTLINE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"><path d="M12 21 3.8 12.8C-2 6.4 6.4-1.4 12 5.2c5.6-6.6 14 1.2 8.2 7.6Z" fill="none" stroke="#eee" stroke-width="2.2" stroke-linejoin="round"/></svg>"##;
+        let icon = gio::BytesIcon::new(&glib::Bytes::from_static(OUTLINE));
+        let image = gtk::Image::from_gicon(&icon);
+        image.set_pixel_size(18);
+        button.set_child(Some(&image));
+        button.remove_css_class("liked");
+    }
 }
 
 /// A native popover menu whose items emit `group.act(<op>)` string actions.
@@ -271,7 +299,14 @@ pub fn action_menu(
             item.set_action_and_target_value(Some(&format!("{group}.act")), Some(&op.to_variant()));
             part.append_item(&item);
         }
-        menu.append_section(None, &part);
+        if section
+            .first()
+            .is_some_and(|(_, op)| matches!(op.as_str(), "fresh" | "fewCollection"))
+        {
+            menu.append_submenu(Some("Shuffle with new songs"), &part);
+        } else {
+            menu.append_section(None, &part);
+        }
     }
     let actions = gio::SimpleActionGroup::new();
     let act = gio::SimpleAction::new("act", Some(glib::VariantTy::STRING));
@@ -283,11 +318,13 @@ pub fn action_menu(
     actions.add_action(&act);
     let button = gtk::MenuButton::new();
     button.set_icon_name("view-more-symbolic");
+    button.set_tooltip_text(Some("More options"));
     button.set_menu_model(Some(&menu));
     button.insert_action_group(group, Some(&actions));
     button.add_css_class("flat");
     button.add_css_class("circular");
     button.set_valign(gtk::Align::Center);
+    button.add_css_class("icon-action");
     button
 }
 
@@ -327,7 +364,14 @@ pub fn album_link(song: &Value) -> Option<Value> {
 pub fn artist_link(song: &Value) -> Option<Value> {
     let id = song["artistId"]
         .as_str()
-        .filter(|s| !s.is_empty() && is_library_song(song))?;
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            song["candidate"]["artistBrowseId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|key| format!("ytartist:{key}"))
+        })?;
     Some(serde_json::json!({"id":id,"name":song["artist"].as_str().unwrap_or("Artist")}))
 }
 
@@ -339,6 +383,7 @@ pub fn filter_search(rows: &[Value], sections: &Value, filter: &str) -> (Vec<Val
         match filter {
             "songs" => kind == "songs",
             "albums" => kind == "albums" || kind == "newAlbums",
+            "artists" => kind == "artists",
             "library" => kind != "newAlbums" && !preview,
             _ => true,
         }
@@ -375,60 +420,13 @@ pub fn filter_search(rows: &[Value], sections: &Value, filter: &str) -> (Vec<Val
         if matches.is_empty() {
             continue;
         }
-        if !title.is_empty() {
+        {
             kept_sections
                 .push(serde_json::json!({"title":title,"start":kept.len(),"count":matches.len()}));
         }
         kept.extend(matches);
     }
     (kept, Value::Array(kept_sections))
-}
-
-/// "3 songs · 2 albums · 1 artist" for mixed search and library rows.
-pub fn mixed_count(rows: &[Value]) -> String {
-    let mut counts = [0usize; 4];
-    for row in rows {
-        match row["browseKind"].as_str().unwrap_or("songs") {
-            "albums" | "newAlbums" => counts[1] += 1,
-            "artists" => counts[2] += 1,
-            "playlists" | "liked" => counts[3] += 1,
-            _ => counts[0] += 1,
-        }
-    }
-    let parts: Vec<String> = counts
-        .iter()
-        .zip(["song", "album", "artist", "playlist"])
-        .filter(|(n, _)| **n > 0)
-        .map(|(n, noun)| count(*n, noun))
-        .collect();
-    if parts.is_empty() {
-        "No results".into()
-    } else {
-        parts.join(" · ")
-    }
-}
-
-/// ZayFetch job states grouped as the Jobs filters show them.
-pub fn job_bucket(status: &str) -> &'static str {
-    match status {
-        "queued" | "pending" | "running" | "downloading" => "active",
-        "failed" | "cancelled" | "error" => "attention",
-        _ => "done",
-    }
-}
-
-/// Copy for a YouTube Music connection that blocks imports and new downloads.
-pub fn youtube_attention(youtube: &Value) -> String {
-    if !youtube.is_object() {
-        return String::new();
-    }
-    if youtube["configured"] != true {
-        return "Connect YouTube Music in Settings to import playlists and add new songs.".into();
-    }
-    if youtube["verified"] != true {
-        return "YouTube Music needs attention. Reconnect it in Settings.".into();
-    }
-    String::new()
 }
 
 /// What the player says when an item cannot play. Never includes URLs or raw errors.
@@ -470,24 +468,59 @@ pub fn restore_scroll(adjustment: &gtk::Adjustment, value: f64) {
     });
 }
 
-/// A linked row of stock toggle buttons acting as one exclusive choice.
-pub fn toggle_group(
-    options: &[(String, String)],
+/// Use the ListBox's native row activation for mouse, touch and keyboard.
+pub fn activate(row: &gtk::ListBoxRow, callback: impl Fn() + 'static) {
+    let actions = gio::SimpleActionGroup::new();
+    let action = gio::SimpleAction::new("open", None);
+    action.connect_activate(move |_, _| callback());
+    actions.add_action(&action);
+    row.insert_action_group("item", Some(&actions));
+    row.set_action_name(Some("item.open"));
+}
+
+pub fn context_menu(widget: &impl IsA<gtk::Widget>, button: &gtk::MenuButton) {
+    let gesture = gtk::GestureClick::new();
+    gesture.set_button(gdk::BUTTON_SECONDARY);
+    let menu = button.downgrade();
+    gesture.connect_pressed(move |g, _, _, _| {
+        if let Some(menu) = menu.upgrade() {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            menu.popup();
+        }
+    });
+    widget.add_controller(gesture);
+    let key = gtk::EventControllerKey::new();
+    let menu = button.downgrade();
+    key.connect_key_pressed(move |_, k, _, mods| {
+        if k == gdk::Key::Menu
+            || (k == gdk::Key::F10 && mods.contains(gdk::ModifierType::SHIFT_MASK))
+        {
+            if let Some(menu) = menu.upgrade() {
+                menu.popup();
+                return glib::Propagation::Stop;
+            }
+        }
+        glib::Propagation::Proceed
+    });
+    widget.add_controller(key);
+}
+
+pub fn chips(
+    options: &[(&str, &str)],
     selected: &str,
     on_select: impl Fn(String) + Clone + 'static,
 ) -> gtk::Box {
-    let group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    group.add_css_class("linked");
-    let mut first: Option<gtk::ToggleButton> = None;
-    for (id, title) in options {
+    let group = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let mut first = None;
+    for &(id, title) in options {
         let button = gtk::ToggleButton::with_label(title);
-        if let Some(first) = &first {
-            button.set_group(Some(first));
-        } else {
+        button.add_css_class("chip");
+        button.set_group(first.as_ref());
+        if first.is_none() {
             first = Some(button.clone());
         }
-        button.set_active(id == selected);
-        let id = id.clone();
+        button.set_active(selected == id);
+        let id = id.to_string();
         let on_select = on_select.clone();
         button.connect_toggled(move |b| {
             if b.is_active() {
@@ -497,4 +530,51 @@ pub fn toggle_group(
         group.append(&button);
     }
     group
+}
+
+pub fn matches(row: &Value, needle: &str) -> bool {
+    let needle = crate::search::normalize_text(needle);
+    needle.is_empty()
+        || ["title", "name", "artist", "album", "value"]
+            .iter()
+            .any(|k| {
+                row[*k]
+                    .as_str()
+                    .is_some_and(|text| crate::search::normalize_text(text).contains(&needle))
+            })
+}
+
+pub fn clear(container: &gtk::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+}
+
+pub fn heading(text: &str) -> gtk::Label {
+    let label = label(text, &["section-title"]);
+    label.set_accessible_role(gtk::AccessibleRole::Heading);
+    label
+}
+
+pub fn text_button(text: &str, action: impl Fn() + 'static) -> gtk::Button {
+    let button = gtk::Button::with_label(text);
+    button.add_css_class("pill");
+    button.set_valign(gtk::Align::Center);
+    button.connect_clicked(move |_| action());
+    button
+}
+
+#[cfg(test)]
+mod art_tests {
+    use super::*;
+    #[test]
+    fn tint_prioritizes_vivid_art_and_preserves_text_contrast() {
+        assert_eq!(
+            header_color([[250, 0, 0, 0], [0, 0, 0, 255]].into_iter()),
+            None
+        );
+        let [r, g, b] = header_color([[0, 250, 50, 255], [255; 4]].into_iter()).unwrap();
+        assert!(g > r + 60 && g > b + 40);
+        assert_eq!(header_color([[255; 4]].into_iter()), Some([94; 3]));
+    }
 }

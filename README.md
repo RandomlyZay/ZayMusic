@@ -145,11 +145,24 @@ owner's private pre-squash archive; this public history starts after its removal
 [device testing and delivery](docs/native/TESTING.md) and
 [implementation decisions](docs/native/DECISIONS.md).
 
-On devbox, `cargo test -p zay-core` runs shared behavior/fixture tests and
-`./scripts/native-check-swift.sh` checks the Swift bridge without a Mac.
-`./scripts/native-linux-handoff.sh` verifies native short-track advancement with
-temporary silence; `./scripts/native-linux-smoke.sh` exercises the development
-stack silently under Xvfb. Install a requested desktop build with
-`./scripts/native-install-linux.sh --mypc`. There is no automatic update channel.
+### Linux desktop
+
+Launch **ZayMusic** from the application menu on mypc. Home shows recent
+listening and quick play. The sidebar keeps labels, albums and followed artists
+close at hand. Use **Ctrl+K** for library and YouTube search, **Ctrl+P** for
+Now Playing and **Ctrl+J** for the play queue. The main menu lists all shortcuts.
+
+Saved songs download automatically while the app runs. **Downloads** shows
+progress, storage and Pause or Resume. Listen Later stays stream-only until
+you save a song. Label changes made offline are kept on this desktop and retried
+on reconnect. The queue and listening position return paused after restart.
+
+Run the desktop checks from devbox with
+`buildbox run --big ./scripts/native-local-checks.sh linux`. The driver uses a
+temporary catalog, loopback fixtures, a private display and silent GStreamer
+output. Run `buildbox gate <commit>` before shipping. Install the checked tree
+on mypc with `./scripts/native-install-linux.sh --mypc`. The installer runs
+the release binary through the desktop tests before replacing the per-user
+launcher, icon and executable. Reopen the app after updating. No updater runs.
 
 Native, gateway and service dependency/toolchain versions and update evidence: [docs/native/DEPENDENCIES.md](docs/native/DEPENDENCIES.md).

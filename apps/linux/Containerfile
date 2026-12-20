@@ -1,0 +1,3 @@
+# Build-only GTK and GStreamer headers for desktops with the runtime packages.
+FROM registry.fedoraproject.org/fedora:45
+RUN dnf install -y --setopt=install_weak_deps=False gcc gcc-c++ cmake make pkgconf-pkg-config gtk4-devel libadwaita-devel gstreamer1-devel opus-devel && dnf clean all

@@ -30,9 +30,9 @@ is the reference for layout, tokens and component choices; DECISIONS.md records 
 | Elevated surface | `white 16%` (iOS mini player, search field) |
 | Accent | `#1ED760` (hover `#3BE477`), on-accent text black |
 | Secondary text | Linux `alpha(white, .62–.70)`; iOS `.secondary` |
-| Type | System font (Adwaita Sans/Cantarell; SF Pro). Hero 44 px/800 on Linux, `.title2.bold` on iPhone; track title 600 weight/`.body`; meta caption/`.subheadline` |
+| Type | System font (Adwaita Sans/Cantarell; SF Pro). Hero 42 px/800 on Linux, `.title2.bold` on iPhone; track title 600 weight/`.body`; meta caption/`.subheadline` |
 | Art radius | 4 px rows, 8 px large tiles, circle for artists |
-| Art sizes | Linux 32 sidebar, 40 track, 52 browse, 56 player, 192 hero. iPhone 40 mini player, 48 rows, 52 library, 220 hero, full width in Now Playing |
+| Art sizes | Linux 44 sidebar and track, 56 player, 160 shelf, 176 collection, 192 artist, 360 Now Playing. iPhone 40 mini player, 48 rows, 52 library, 220 hero, full width in Now Playing |
 
 **Placeholders:** a diagonal gradient chosen from eight muted hue pairs by a hash of
 the item name, with a white symbolic glyph for the kind (note, disc, person, list,
@@ -41,33 +41,33 @@ clients use the same palette.
 
 ## Linux (Relm4, GTK4, libadwaita 1.5+)
 
-- `AdwApplicationWindow` → `AdwOverlaySplitView`. Sidebar: `AdwToolbarView` with a
-  header and a `.navigation-sidebar` `GtkListBox`: Home, Search; *Your Library*
-  (Liked Songs, Playlists, Albums, Artists, Downloads, Queue); *Browse* (New music,
-  All Albums, All Artists, Settings); *Playlists* with each playlist's cover.
-- Content: `AdwToolbarView` with an `AdwHeaderBar` holding a clamped
-  `GtkSearchEntry` and a primary `GtkMenuButton` (Autoplay check item, Settings), an
-  `AdwBanner` for offline mode, and an `AdwToastOverlay` for transient messages.
-- Page header: collections and Liked Songs show a 192 px cover, kind label, large
-  title and real meta. Other pages show a `title-1` heading and count; Home uses a
-  time-of-day greeting.
-- Action row: green circular Play, Shuffle, Fresh shuffle menu (sparse/dense),
-  Download all, and a `view-more` popover menu for collection actions. Playlists
-  shows a pill **New playlist** button. Queue shows an Autoplay `GtkSwitch`.
-- Track rows (`GtkListBox`, activate to play): index or track number, 40 px art,
-  title over artist (Preview badge for YouTube items), album column, download
-  badge/progress, duration and a `GtkMenuButton` with a sectioned `GMenu` popover.
-  Queue rows add up/down/remove icon buttons. Home and Queue are split into titled
-  sections (Your top songs / Rediscover; Next in queue / Main queue).
-- Browse rows: 52 px art, name, "Album · Artist · Year", "Playlist · N songs",
-  "Artist · N albums", with a popover menu for downloads/rename/delete.
-- Dialogs: `AdwAlertDialog` for create/rename (with an entry), delete and remove-all
-  confirmations; `AdwDialog` with a boxed list for Add to playlist.
-- Player bar (`GtkCenterBox`): 56 px art, title/artist; shuffle and repeat
-  `GtkToggleButton`s, previous/next, white circular play/pause, elapsed and total
-  labels around a seek `GtkScale`; a Queue toggle on the right.
-- Empty and error states use `AdwStatusPage`; loading uses `GtkSpinner`. Settings is
-  a `.boxed-list` with an `AdwSwitchRow` and informational `AdwActionRow`s.
+- `AdwApplicationWindow` and `AdwOverlaySplitView` keep the library visible on
+  wide screens. The sidebar folds away at narrow widths. It has Home, pinned
+  Liked Songs and Listen Later, searchable Labels, Albums and Artists, a label
+  mix action and Downloads.
+- Back and forward keep each destination's search, sort and scroll position.
+  Global search accepts text and YouTube links. Results mix library, YouTube
+  Music and YouTube versions, show source badges and preserve the provider's
+  ranking. Browse, history, shortcuts and reporting live in the main menu.
+- Home pairs a local greeting with up to six quick-play tiles and horizontal
+  shelves. Album, artist and Now Playing backgrounds use a dark tint sampled
+  from the cover. Collection controls pause and resume the active selection.
+  Liked Songs and labels start shuffled. Albums start in track order.
+- Song rows use a shared context menu and direct label picker. The picker
+  shows complete and partial selections and confirms removal from the last
+  home. The label mix can require all selected labels or any of them.
+- Artists have Follow, Artist Radio, Shuffle My Library, Popular and release
+  shelves. Cached content stays useful during discography updates.
+- The player spans the window below the sidebar and page, with progress,
+  volume, modes and queue. Now Playing enlarges the cover and provides song
+  actions. The queue groups explicit requests, context and autoplay. Dragging
+  and move buttons both work across lanes. Remove and Clear offer Undo.
+- The app downloads eligible music automatically. Downloads shows free space,
+  progress, Pause or Resume and the list of ready recordings. Offline mode
+  keeps the catalog available and offers Retry in a banner.
+- Dialogs use libadwaita controls, optional notes for reports, and inline
+  validation plus discard protection for tag edits. Loading, empty and failure
+  states have dedicated layouts and retain navigation.
 
 ## iPhone (SwiftUI, iOS 17)
 
@@ -126,4 +126,4 @@ Linux). Icon-only buttons have labels/tooltips. Stable iOS identifiers:
 `collection-actions`, `playlist-selected-song`, `row-<id>` (value
 "Playlist position N"), `mini-player`. Picker rows keep the playlist name as their
 label and expose the song count as the value. Linux headless tests use the
-`ZAY_UI_READY_FILE` marker and window-relative coordinates for the 1100×760 layout.
+`ZAY_UI_READY_FILE` marker to read widget bounds and state at multiple window sizes.

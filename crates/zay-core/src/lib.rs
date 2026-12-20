@@ -77,6 +77,7 @@ pub struct NativeCore {
     artist_requests: Mutex<std::collections::HashMap<String, Arc<()>>>,
     download_commit: Mutex<()>,
     playlist_mutations: Mutex<()>,
+    sync_labels: bool,
     art_misses: Mutex<std::collections::HashSet<String>>,
     requests: Mutex<VecDeque<Value>>,
     server_job_failures: AtomicU64,
@@ -88,6 +89,18 @@ pub struct NativeCore {
 impl NativeCore {
     #[uniffi::constructor]
     pub fn new(server: String, directory: String) -> Result<Arc<Self>> {
+        Self::open(server, directory, cfg!(target_os = "ios"))
+    }
+}
+
+impl NativeCore {
+    /// The desktop uses the same serialized label writes and seven-day removal
+    /// policy as the phone. Other OpenSubsonic callers can still use new().
+    pub fn with_labels(server: String, directory: String) -> Result<Arc<Self>> {
+        Self::open(server, directory, true)
+    }
+
+    fn open(server: String, directory: String, sync_labels: bool) -> Result<Arc<Self>> {
         let base = url::Url::parse(&server).map_err(|_| err("Invalid server URL"))?;
         if !["http", "https"].contains(&base.scheme())
             || base.host_str().is_none()
@@ -171,6 +184,7 @@ impl NativeCore {
             artist_requests: Mutex::new(Default::default()),
             download_commit: Mutex::new(()),
             playlist_mutations: Mutex::new(()),
+            sync_labels,
             art_misses: Mutex::new(Default::default()),
             requests: Mutex::new(VecDeque::new()),
             server_job_failures: AtomicU64::new(0),
@@ -179,6 +193,10 @@ impl NativeCore {
             root,
         }))
     }
+}
+
+#[uniffi::export]
+impl NativeCore {
     /// JSON is the stable FFI envelope; no credentials or raw network errors cross it.
     pub fn queue_command(&self, command: String) -> Result<String> {
         let v: Value = serde_json::from_str(&command).map_err(|_| err("Invalid queue command"))?;
@@ -272,6 +290,18 @@ impl NativeCore {
             .prepared
             .lock()
             .map_err(|_| err("Playback plan unavailable"))?;
+        // A gapless decoder may have already queued a URI when a different
+        // song or queue is selected. Validate both parts under the queue lock.
+        if op == "next" {
+            if let Some(epoch) = v["expectedPlaybackEpoch"].as_u64() {
+                if self.playback_epoch.load(Ordering::SeqCst) != epoch
+                    || q.upcoming(&mut prepared).first().map(|s| s.id.as_str())
+                        != v["expectedNextId"].as_str()
+                {
+                    return Err(err("Playback selection changed"));
+                }
+            }
+        }
         if ["set", "weave"].contains(&op) {
             self.generation.fetch_add(1, Ordering::SeqCst);
         }
@@ -494,6 +524,7 @@ impl NativeCore {
         let current_radio = radio.generation == generation;
         let mut result = json!({
             "context":q.context, "restart":restart, "resumePosition":resume_position,
+            "canGoPrevious":!q.history.is_empty() || (!q.shuffle && q.index > 0),
             "playbackEpoch":self.playback_epoch.load(Ordering::SeqCst),
             "current":q.current(), "upcoming":upcoming, "volume":self.volume(),
             "gain":q.current().map(Song::gain).unwrap_or(1.0)*self.volume(),
@@ -629,13 +660,7 @@ impl NativeCore {
             );
             return Err(err(&message));
         }
-        self.record_request(
-            &method,
-            display_path,
-            Some(status_code),
-            started,
-            None,
-        );
+        self.record_request(&method, display_path, Some(status_code), started, None);
         let mut body: Value = res.json().map_err(|_| err("Invalid server response"))?;
         if service == "rest" {
             body = body["subsonic-response"].clone();

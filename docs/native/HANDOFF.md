@@ -18,14 +18,13 @@
 ## Verified
 
 - `./scripts/native-local-checks.sh` passes: core, Swift bridge, the app's logic tests,
-  the app and both test bundles against the iOS SDK, gateway and ZayFetch.
+  the app and both test bundles against the iOS SDK, Linux desktop, gateway and ZayFetch.
 - The iPhone app's UX overhaul (tabs, navigation, Library, Search, player, queue, downloads,
   label picker, settings) is on `main`. DESIGN.md describes it.
-- Linux release installed on mypc, SHA-256 matched. The client is paused (AGENTS.md).
+- The owner resumed the Linux client. The ZayMusic desktop launcher on mypc uses the native GTK app. See TESTING.md for checks and installation.
 - Apple run 40991220776 at 98ab134 (archive repo; same tree as the squashed commit): 18 unit and 4 UI tests passed.
   That was the last simulator run, and it predates the UX overhaul.
-- PARITY.md is fully audited: every web feature is implemented on both clients, with
-  its evidence level. TESTING.md lists the device checklist and known risks.
+- PARITY.md distinguishes current mobile and desktop behavior from the historical web migration. TESTING.md lists the device checklist and known risks.
 
 ## Remaining
 

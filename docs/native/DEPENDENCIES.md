@@ -20,6 +20,7 @@ Project dependencies were checked against the official package registries and up
 | opusic-sys | 0.7.9 |
 | relm4 | 0.11.0 |
 | gstreamer | 0.25.4 |
+| base64 | 0.23.1 |
 
 SQLite retains its checked unsigned-integer conversion through the new `fallible_uint` feature. Rand uses its current `RngExt` trait. Reqwest uses the current `rustls` feature; credentials remain on the gateway. UniFFI bindings are regenerated and exercised from Swift.
 

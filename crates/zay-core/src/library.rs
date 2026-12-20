@@ -62,10 +62,10 @@ impl NativeCore {
                         Some(json!(follows).to_string()),
                     )?;
                     reply
-                } else if cfg!(target_os = "ios") && kind == "albums" && op == "unsave" {
+                } else if self.sync_labels && kind == "albums" && op == "unsave" {
                     self.detach(json!({"op":"unsaveAlbum","id":id}))?
                         .to_string()
-                } else if cfg!(target_os = "ios") && kind == "albums" {
+                } else if self.sync_labels && kind == "albums" {
                     self.attach("star", json!({"albumId":id}))?
                 } else {
                     self.api(

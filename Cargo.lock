@@ -3019,9 +3019,13 @@ dependencies = [
 name = "zaymusic-linux"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "gstreamer",
  "relm4",
+ "reqwest",
+ "serde",
  "serde_json",
+ "unicode-normalization",
  "zay-core",
 ]
 

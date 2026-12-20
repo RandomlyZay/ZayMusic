@@ -41,21 +41,51 @@ reviewed. Screens have changed since.
 
 ## Linux
 
-The Linux client is paused; see AGENTS.md. This section describes its last release.
+Run from devbox. All builds and tests run on mypc via buildbox.
 
-The binary, desktop entry and icon are installed on mypc in the user prefix.
-Launch **ZayMusic Native Preview** from the application menu; restart after an update.
-The default server is the production Tailscale HTTPS origin; the saved server
-preference applies after restart. No updater runs.
+```sh
+buildbox run --big ./scripts/native-local-checks.sh linux
+buildbox pull build/native-screenshots build/native-desktop-app.log
+buildbox gate "$(git rev-parse HEAD)"
+./scripts/native-install-linux.sh --mypc
+```
 
-Run `./scripts/native-install-linux.sh --mypc` on devbox to build and install on
-request. GTK4, libadwaita and GStreamer HTTP/Opus/AAC plugins are required. Catalog
-and audio live under `$XDG_DATA_HOME/zaymusic`, normally `~/.local/share/zaymusic`.
+The Linux check runs the core and desktop tests, Clippy with warnings as errors,
+desktop entry validation, an optimized build and the GTK driver. The full gate
+also runs the iPhone, gateway and service checks. A Fedora desktop with GTK 4.14+,
+libadwaita 1.5+, GStreamer playbin3, HTTP, Opus, AAC and WAV plugins is required.
+The build script uses a local toolchain when the development headers are
+available. Otherwise it builds a rootless Podman image from
+`apps/linux/Containerfile`. The UI checks use Xvfb, xdotool, a private D-Bus
+session, gdbus, Python 3 and Pillow. Audio goes to a synchronized fake sink.
 
-For devbox testing, set `ZAY_SERVER=https://devbox.tailfc5dc.ts.net:8445`.
-Loopback HTTP is supported for local tests. Native writes use a matching Origin
-when present, and the gateway refuses cross-site browser requests. No credentials
-belong in native settings or test command lines.
+`scripts/native-linux-smoke.sh` accepts `--catalog`, `--editing`, `--states` or
+`--handoff` for an individual scenario. With no arguments it runs them all.
+The script creates a fresh data directory. The driver clicks mapped GTK controls
+and checks the resulting UI, SQLite state, MPRIS properties and loopback server
+mutations. It fails on GTK layout warnings. Use `ZAY_TEST_TRACE=1` for a click
+trace. Test profiles and the fixture server are disposable. Never point the
+driver at a real library.
+
+`scripts/native-fixture-server.py --desktop-fixtures` provides an isolated music
+catalog with stream-only items, labels, search results and artist discographies.
+Its `/api/fetch/__fixture/config` endpoint accepts JSON with `empty`, `fail` or
+`hold`. The latter two are lists of request path fragments. An empty list
+clears a fault or releases blocked requests. Use `{"reset":true}` to reset the
+catalog. These controls exist only in desktop fixture mode.
+
+Launch **ZayMusic** from the application menu. The binary lives in
+`~/.local/bin/zaymusic`. Updates replace files atomically and leave the
+production catalog and audio in `$XDG_DATA_HOME/zaymusic` (normally
+`~/.local/share/zaymusic`). The production server is the same Tailscale HTTPS
+origin as on iPhone. Setting `ZAY_SERVER` to another origin creates a separate
+catalog, label outbox and audio directory for that origin. Credentials stay on
+the gateway.
+
+The driver can establish that the audio clock advances and a handoff updates
+history exactly once. Listening through physical speakers, assessing the
+audible transition between tracks and testing hardware media keys require
+the actual output route and keyboard.
 
 ## Prioritized device checklist
 

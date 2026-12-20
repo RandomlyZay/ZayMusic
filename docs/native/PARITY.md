@@ -1,9 +1,38 @@
 # Native feature parity
 
-Audit of the native clients against the retired web client (historical source:
-`93f43ec:apps/web/...` (private pre-squash archive)). The web client was removed at the owner's request.
-Every web feature is implemented in both native clients. No feature was declared
-impossible. Evidence levels used below:
+## Current listening experience
+
+The iPhone app defines the product behavior. The Linux app uses native desktop
+navigation and audio controls. Both clients share the Rust catalog, queue,
+radio, listening history, playback policy, saved library and download tickets.
+
+| Area | Desktop behavior | Evidence |
+|---|---|---|
+| Home | Time-of-day greeting, recent shortcuts, favorite labels and listening shelves | GTK driver and shelf ordering tests |
+| Search | Local and cached results first, live order, late ranking, source variants, filters and recent searches | GTK driver, core search tests and merge tests |
+| Library | Pinned Liked Songs and Listen Later, labels, albums and artists with find and sort | GTK driver and snapshot validation tests |
+| Labels | Add and remove membership, multi-select, union and intersection, last-home guard, Undo, rename, order, delete and reconnect replay | GTK driver, outbox and service tests |
+| Artists | Follow, Popular, release shelves, discography, Artist Radio, artist shuffle and Shuffle My Library | GTK driver, artist, radio and collection tests |
+| Playback | Original levels, explicit volume, pause, seek, repeat, shuffle, priority and autoplay, song and artist radio, restored paused position | GTK and MPRIS driver, short WAV handoff and playback tests |
+| Queue | Drag and keyboard-accessible moves within and between lanes, jump, remove, clear explicit requests, Undo, song actions | GTK driver, drop and restoration tests |
+| Offline | Automatic files for eligible songs, two transfers, likes first, storage reserve, retry, pause and local playback | GTK driver, ticket, pause and scheduling tests |
+| Tag editing | Lookup, validation, changed fields only, discard confirmation, retry with retained draft | GTK driver and validation tests |
+| Reports | Optional note, app-only screenshot and diagnostics sent on explicit request | GTK driver with loopback failure and retry, report tests |
+| Platform | GNOME MPRIS and keyboard shortcuts on Linux, AVQueuePlayer and lock screen on iPhone | See [device tests and limitations](TESTING.md) |
+
+Management of server accounts, cookies, acquisition jobs and imports is outside
+the current music UI. Downloads happen automatically for saved music. On desktop
+the Downloads view also lists playable recordings. **Browse music** and
+**Recently played** are in the main menu. The [design guide](DESIGN.md)
+describes each platform's layout.
+
+## Historical web migration
+
+The table below records the earlier migration of the retired web client
+(`93f43ec:apps/web/...` in the private pre-squash archive). It preserves the
+original evidence for that migration. Later changes to both native clients,
+including the replacement of management screens, supersede the old screen names
+and test entry points. The evidence labels in this historical table mean
 
 - **Core test**: a Rust regression in `crates/zay-core/tests`.
 - **Linux driver**: an Xvfb GTK driver that clicks real controls (`scripts/native-linux-*.sh`),

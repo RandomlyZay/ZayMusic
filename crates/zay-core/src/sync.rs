@@ -13,7 +13,7 @@ impl NativeCore {
     }
 
     pub(crate) fn attach(&self, endpoint: &str, data: Value) -> Result<String> {
-        if cfg!(target_os = "ios") {
+        if self.sync_labels {
             self.api(
                 "fetch".into(),
                 "library/attach".into(),
@@ -53,6 +53,20 @@ impl NativeCore {
 #[uniffi::export]
 impl NativeCore {
     pub fn cache_library(&self, snapshot_json: String) -> Result<()> {
+        self.cache_library_if_current(snapshot_json, None, || true)
+    }
+}
+
+impl NativeCore {
+    /// Commit the full client snapshot and every derived page in one transaction.
+    /// An edit that supersedes the read during indexing rolls back all of them.
+    /// The predicate runs under the catalog lock and must not call back into the core.
+    pub fn cache_library_if_current(
+        &self,
+        snapshot_json: String,
+        snapshot_key: Option<&str>,
+        current: impl Fn() -> bool,
+    ) -> Result<()> {
         let snapshot: Value =
             serde_json::from_str(&snapshot_json).map_err(|_| err("Invalid library"))?;
         let mut pages = Vec::new();
@@ -204,6 +218,9 @@ impl NativeCore {
         let entries = crate::search::search_entries(&snapshot);
         let mut db = self.db.lock().map_err(|_| err("Catalog unavailable"))?;
         let failure = |_| err("Could not store library");
+        if !current() {
+            return Ok(());
+        }
         let tx = db.transaction().map_err(failure)?;
         // This complete snapshot replaces every label page. Forget retired
         // labels in Home shortcuts too, even when they were played recently.
@@ -278,6 +295,16 @@ impl NativeCore {
                 [key, value.to_string()],
             )
             .map_err(failure)?;
+        }
+        if let Some(key) = snapshot_key {
+            tx.execute(
+                "INSERT OR REPLACE INTO kv VALUES(?1,?2)",
+                [key, &snapshot_json],
+            )
+            .map_err(failure)?;
+        }
+        if !current() {
+            return Ok(());
         }
         tx.commit().map_err(failure)
     }

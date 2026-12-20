@@ -7,7 +7,10 @@ use std::{
     collections::VecDeque,
     io::Write,
     path::{Component, Path},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 pub(crate) fn migrate(db: &Connection) -> Result<()> {
@@ -698,7 +701,23 @@ impl NativeCore {
         }
         Ok(())
     }
+    /// Reserve the ticket on the coordinator thread, before passing work to a
+    /// transfer thread. Removing a song can now invalidate even a waiting job.
+    pub fn prepare_download(&self, song_json: String) -> Result<Option<PendingDownload>> {
+        let plan: Value = serde_json::from_str(&self.queue_download(song_json)?)
+            .map_err(|_| err("Invalid download plan"))?;
+        Ok((plan["ready"] != true).then_some(PendingDownload(plan)))
+    }
+
+    pub fn run_download(&self, job: PendingDownload, paused: &AtomicBool) -> Result<()> {
+        self.transfer_while_active(job.0, paused)
+    }
+
     fn transfer_download(&self, plan: Value) -> Result<()> {
+        self.transfer_while_active(plan, &AtomicBool::new(false))
+    }
+
+    fn transfer_while_active(&self, plan: Value, paused: &AtomicBool) -> Result<()> {
         let id = plan["id"].as_str().unwrap_or("").to_string();
         let ticket = plan["ticket"].as_u64().unwrap_or(0);
         if !self.begin_download(
@@ -725,7 +744,7 @@ impl NativeCore {
             let mut check = tokio::time::interval(Duration::from_millis(100));
             let mut response = loop {
                 tokio::select! {
-                    response = &mut request => break response.map_err(|_|err("Download connection failed"))?,
+                    response = &mut request, if !paused.load(Ordering::Acquire) => break response.map_err(|_|err("Download connection failed"))?,
                     _ = check.tick() => { if !self.download_active(id.clone(),ticket)? { return Err(err("Download cancelled")); } }
                 }
             };
@@ -735,7 +754,7 @@ impl NativeCore {
             loop {
                 let chunk = loop {
                     tokio::select! {
-                        chunk = response.chunk() => break chunk.map_err(|_|err("Download interrupted"))?,
+                        chunk = response.chunk(), if !paused.load(Ordering::Acquire) => break chunk.map_err(|_|err("Download interrupted"))?,
                         _ = check.tick() => { if !self.download_active(id.clone(),ticket)? {return Err(err("Download cancelled"));} }
                     }
                 };
@@ -761,6 +780,10 @@ impl NativeCore {
         result
     }
 }
+
+/// Rust-only transfer handle. Its source URL and ticket are issued together
+/// by the core, never supplied by a desktop widget or an imported snapshot.
+pub struct PendingDownload(Value);
 
 #[cfg(test)]
 mod tests {
