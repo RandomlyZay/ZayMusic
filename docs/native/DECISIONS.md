@@ -227,7 +227,7 @@ are historical where they describe a supported web client or hosted Linux CI.
   same catalog and decoder checks. Pause and the existing Wi-Fi and cellular
   policy apply to both kinds of transfer.
 
-## iPhone track transitions
+## Native track transitions
 
 - Leave AVQueuePlayer at unity for every recording. The phone ignores the
   shared queue's ReplayGain and old volume slider values. This applies to
@@ -246,3 +246,10 @@ are historical where they describe a supported web client or hosted Linux CI.
 - The analysis never rewrites music. For a stream, the phone requests a 96 KiB
   prefix and up to 1.5 MiB at the end after the opening buffer. A missing range
   fails the probe. A late result belongs only to the player item that requested it.
+- On Linux a separate GStreamer decoder inspects the same suffix. For streams
+  it receives only verified ranges from this app's gateway. A missing byte,
+  channel, timestamp or sample keeps the untrimmed duration. Convert timestamps
+  to stream time before comparing them to the clock, including AAC edit lists.
+  The seek bar, listening history and MPRIS use the measured boundary. The
+  player rechecks its position and queue item at the boundary, so pausing,
+  seeking or switching tracks cancels or moves the scheduled transition.

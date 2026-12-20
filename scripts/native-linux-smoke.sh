@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build/native-screenshots
+rm -f build/native-screenshots/linux-failure.png
 if [[ -z ${ZAY_LINUX_BINARY:-} ]]; then
   ./scripts/native-linux-cargo.sh build --locked --release -p zaymusic-linux
   export ZAY_LINUX_BINARY="$PWD/target/release/zaymusic-linux"

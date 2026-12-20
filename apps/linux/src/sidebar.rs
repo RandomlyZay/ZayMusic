@@ -125,6 +125,7 @@ impl Sidebar {
         root.append(&reveal);
         let items = gtk::ListBox::new();
         items.add_css_class("library-list");
+        items.set_margin_bottom(8);
         items.set_selection_mode(gtk::SelectionMode::None);
         let scroll = gtk::ScrolledWindow::builder()
             .child(&items)
@@ -194,7 +195,37 @@ impl App {
         };
         let mut child = self.sidebar.items.first_child();
         while let Some(row) = child {
-            set(&row, row.widget_name() == name);
+            let selected = row.widget_name() == name;
+            let reveal = selected && !row.has_css_class("current-page");
+            set(&row, selected);
+            if reveal {
+                // New labels can be appended below the last visible row
+                // before the viewport knows the new list height.
+                row.add_tick_callback(|row, _| {
+                    let weak = row.downgrade();
+                    gtk::glib::idle_add_local_once(move || {
+                        let Some(row) = weak.upgrade().filter(|r| r.has_css_class("current-page"))
+                        else {
+                            return;
+                        };
+                        let Some(scroll) = row
+                            .ancestor(gtk::ScrolledWindow::static_type())
+                            .and_then(|w| w.downcast::<gtk::ScrolledWindow>().ok())
+                        else {
+                            return;
+                        };
+                        let Some(list) = row.parent() else { return };
+                        let Some(rect) = row.compute_bounds(&list) else {
+                            return;
+                        };
+                        scroll.vadjustment().clamp_page(
+                            f64::from(rect.y()),
+                            f64::from(rect.y() + rect.height()) + 6.,
+                        );
+                    });
+                    gtk::glib::ControlFlow::Break
+                });
+            }
             child = row.next_sibling();
         }
     }

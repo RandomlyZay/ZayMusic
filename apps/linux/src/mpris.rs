@@ -3,13 +3,17 @@ use glib::variant::ToVariant;
 use gstreamer::{self as gst, prelude::*};
 use relm4::gtk::{gio, glib};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     hash::{Hash, Hasher},
     sync::Arc,
 };
 use zay_core::NativeCore;
-thread_local! {static BUS:RefCell<Option<gio::DBusConnection>>=const {RefCell::new(None)};static LAST:RefCell<String>=const {RefCell::new(String::new())};}
+thread_local! {
+    static BUS: RefCell<Option<gio::DBusConnection>> = const { RefCell::new(None) };
+    static LAST: RefCell<String> = const { RefCell::new(String::new()) };
+    static LENGTH: Cell<Option<(u64, f64)>> = const { Cell::new(None) };
+}
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 /// The MPRIS object path that identifies a queue song.
@@ -19,9 +23,20 @@ pub fn track_path(id: &str) -> String {
     format!("/io/zaymusic/track/{:x}", hash.finish())
 }
 fn snapshot(core: &NativeCore) -> serde_json::Value {
-    core.queue_command(super::PLAYBACK.into())
+    let mut data = core
+        .queue_command(super::PLAYBACK.into())
         .map(|s| super::parse(&s))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Some((epoch, length)) = LENGTH.get() {
+        if data["playbackEpoch"] == epoch && data["current"].is_object() {
+            data["current"]["duration"] = serde_json::json!(length);
+        }
+    }
+    data
+}
+
+pub fn track_length(epoch: u64, length: f64) {
+    LENGTH.set((length > 0.).then_some((epoch, length)));
 }
 /// Desktop shells read artwork from disk; only an already-cached file is offered so
 /// property reads never touch the network.

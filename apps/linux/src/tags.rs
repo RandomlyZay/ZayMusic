@@ -387,6 +387,7 @@ pub fn show(core: Arc<NativeCore>, tx: Sender<Msg>, song: Value, window: &adw::A
     header.pack_end(&save);
     let page = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
+        .overlay_scrolling(false)
         .vexpand(true)
         .build();
     let content = gtk::Box::new(gtk::Orientation::Vertical, 24);

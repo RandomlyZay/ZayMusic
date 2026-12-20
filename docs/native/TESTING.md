@@ -59,8 +59,8 @@ available. Otherwise it builds a rootless Podman image from
 `apps/linux/Containerfile`. The UI checks use Xvfb, xdotool, a private D-Bus
 session, gdbus, Python 3 and Pillow. Audio goes to a synchronized fake sink.
 
-`scripts/native-linux-smoke.sh` accepts `--catalog`, `--editing`, `--states` or
-`--handoff` for an individual scenario. With no arguments it runs them all.
+`scripts/native-linux-smoke.sh` accepts `--catalog`, `--editing`, `--states`,
+`--end` or `--handoff` for an individual scenario. With no arguments it runs them all.
 The script creates a fresh data directory. The driver clicks mapped GTK controls
 and checks the resulting UI, SQLite state, MPRIS properties and loopback server
 mutations. It fails on GTK layout warnings. Use `ZAY_TEST_TRACE=1` for a click
@@ -82,8 +82,10 @@ origin as on iPhone. Setting `ZAY_SERVER` to another origin creates a separate
 catalog, label outbox and audio directory for that origin. Credentials stay on
 the gateway.
 
-The driver can establish that the audio clock advances and a handoff updates
-history exactly once. Listening through physical speakers, assessing the
+The driver checks the audio clock, MPRIS duration, seeking and automatic
+transitions on local stereo and HTTP range fixtures with known silent
+endings. A separate three-track check verifies handoff order and history.
+Listening through physical speakers, assessing the
 audible transition between tracks and testing hardware media keys require
 the actual output route and keyboard.
 

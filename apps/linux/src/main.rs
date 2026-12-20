@@ -2,6 +2,7 @@
 //! pages never owns the lifetime of playback, downloads or pending label edits.
 mod actions;
 mod artist;
+mod audio_tail;
 mod catalog;
 mod controls;
 mod home;
@@ -18,6 +19,9 @@ mod report;
 mod search;
 mod sidebar;
 mod tags;
+mod tail;
+mod tail_ranges;
+mod tail_source;
 mod ui;
 
 use gstreamer::{self as gst, prelude::*};
@@ -92,6 +96,7 @@ struct App {
     downloaded: HashSet<String>,
 
     player: gst::Element,
+    tail: tail::Tail,
     bar: controls::PlayerBar,
     _bus_watch: gst::bus::BusWatchGuard,
     queue_box: gtk::Box,
@@ -206,6 +211,8 @@ enum Msg {
     Volume(f64),
     Tick,
     Bus(u64, Bus),
+    MeasuredEnd(tail::Key, f64, f64),
+    CheckEnd(tail::Key),
     Retry(u64),
     RadioDone(u64, bool),
     Raise,
@@ -352,6 +359,7 @@ impl SimpleComponent for App {
             .unwrap_or(true);
         let model = App {
             art: ArtLoader::new(core.clone()),
+            tail: tail::Tail::new(input.clone(), &server),
             window: root.clone(),
             server,
             split: adw::OverlaySplitView::new(),
@@ -641,6 +649,8 @@ impl SimpleComponent for App {
                 self.library_tick();
             }
             Msg::Bus(epoch, bus) => self.bus_event(epoch, bus),
+            Msg::MeasuredEnd(key, length, end) => self.measured_end(key, length, end),
+            Msg::CheckEnd(key) => self.check_end(key),
             Msg::Retry(ticket) => self.retry_playback(ticket),
             Msg::RadioDone(intent, extended) => self.radio_done(intent, extended),
             Msg::Raise => self.window.present(),

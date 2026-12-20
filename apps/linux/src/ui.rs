@@ -163,6 +163,32 @@ impl ArtLoader {
     pub fn next_page(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
+
+    pub fn hero(
+        &self,
+        item: &Value,
+        art: Art,
+        window: &relm4::adw::ApplicationWindow,
+    ) -> gtk::Widget {
+        let large = if art == Art::Artist { 192 } else { 176 };
+        let tile = self.tile(item, art, large, true);
+        // Keep the first song within reach on a short window without
+        // rebuilding the list or refetching artwork during a resize.
+        for axis in ["width-request", "height-request"] {
+            window
+                .bind_property("default-height", &tile, axis)
+                .transform_to(move |_, height: i32| {
+                    Some(if (1..=640).contains(&height) {
+                        100
+                    } else {
+                        large
+                    })
+                })
+                .sync_create()
+                .build();
+        }
+        tile
+    }
     /// A square (or round, for artists) tile. A deterministic gradient with a symbolic
     /// glyph shows immediately; real cover art replaces it when the gateway provides one.
     pub fn tile(&self, item: &Value, art: Art, size: i32, page_scoped: bool) -> gtk::Widget {

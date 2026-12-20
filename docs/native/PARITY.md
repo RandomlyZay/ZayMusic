@@ -13,7 +13,7 @@ radio, listening history, playback policy, saved library and download tickets.
 | Library | Pinned Liked Songs and Listen Later, labels, albums and artists with find and sort | GTK driver and snapshot validation tests |
 | Labels | Add and remove membership, multi-select, union and intersection, last-home guard, Undo, rename, order, delete and reconnect replay | GTK driver, outbox and service tests |
 | Artists | Follow, Popular, release shelves, discography, Artist Radio, artist shuffle and Shuffle My Library | GTK driver, artist, radio and collection tests |
-| Playback | Original levels, explicit volume, pause, seek, repeat, shuffle, priority and autoplay, song and artist radio, restored paused position | GTK and MPRIS driver, short WAV handoff and playback tests |
+| Playback | Original levels, verified trailing silence removal, volume, pause, seek, repeat, shuffle, priority and autoplay, song and artist radio, restored paused position | GTK and MPRIS driver, offline and streamed WAV endings, handoff and playback tests |
 | Queue | Drag and keyboard-accessible moves within and between lanes, jump, remove, clear explicit requests, Undo, song actions | GTK driver, drop and restoration tests |
 | Offline | Automatic files for eligible songs, two transfers, likes first, storage reserve, retry, pause and local playback | GTK driver, ticket, pause and scheduling tests |
 | Tag editing | Lookup, validation, changed fields only, discard confirmation, retry with retained draft | GTK driver and validation tests |

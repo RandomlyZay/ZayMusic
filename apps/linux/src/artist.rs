@@ -880,7 +880,7 @@ impl App {
         }
         let title = self.artist_title();
         ensure_artist_context(&mut context, &self.artist_id_value(), &title, &self.context);
-        hero.append(&self.art.tile(&context, ui::Art::Artist, 192, true));
+        hero.append(&self.art.hero(&context, ui::Art::Artist, &self.window));
 
         let text = gtk::Box::new(gtk::Orientation::Vertical, 6);
         text.set_valign(gtk::Align::End);
@@ -990,7 +990,7 @@ impl App {
             return None;
         }
         let section = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        section.append(&ui::label("Popular", &["section-title"]));
+        section.append(&ui::label("Popular", &["artist-shelf-title"]));
         let count = self.rows.len();
         let artist_id = self.artist_id_value();
         let expanded = popular_expanded(&artist_id);

@@ -1,7 +1,7 @@
 //! Playbin owns the audio clock. A queued URI is committed to the core only
 //! on StreamStart, never when the demuxer first asks for the next file.
 use super::{
-    glib, gst, gtk, json, mpris, parse, songs, ui, App, Bus, Msg, NativeCore, Value, PLAYBACK,
+    glib, gst, gtk, json, mpris, parse, songs, tail, ui, App, Bus, Msg, NativeCore, Value, PLAYBACK,
 };
 use gstreamer::prelude::*;
 use relm4::{gtk::prelude::*, Sender};
@@ -393,6 +393,8 @@ impl App {
             return;
         }
         self.position = target;
+        self.tail
+            .seek(target, self.wants_playback && self.pending_seek.is_none());
         self.save_position(target);
         mpris::seeked(target);
     }
@@ -701,35 +703,79 @@ impl App {
                 }
                 self.refresh_now(false);
             }
-            Bus::Eos => {
-                if !self.wants_playback {
-                    return;
-                }
-                let snapshot = self.snapshot();
-                let song = &snapshot["current"];
-                let duration = song["duration"].as_f64().unwrap_or(self.duration);
-                let _ = self.core.clone().playback_progress(
-                    snapshot["playbackEpoch"].as_u64().unwrap_or(0),
-                    song["id"].as_str().unwrap_or("").into(),
-                    duration,
-                    duration,
-                    true,
-                );
-                self.retry = Retry::default();
-                if self.advance() {
-                    self.start(true);
-                } else {
+            Bus::Eos => self.finish_item(self.snapshot()),
+        }
+    }
+
+    fn finish_item(&mut self, snapshot: Value) {
+        let song = &snapshot["current"];
+        if !self.wants_playback || song["id"] != self.current_id {
+            return;
+        }
+        let Some(epoch) = snapshot["playbackEpoch"].as_u64() else {
+            return;
+        };
+        let _ = self.core.clone().playback_progress(
+            epoch,
+            self.current_id.clone(),
+            self.duration,
+            self.duration,
+            true,
+        );
+        self.retry = Retry::default();
+        // A queued selection can finish loading while the decoder is
+        // stopping. Commit only the item that actually reached its end.
+        let next = json!({"op":"next","view":"playback","expectedPlaybackEpoch":epoch,
+                          "expectedNextId":snapshot["upcoming"][0]["id"]});
+        match self.core.queue_command(next.to_string()) {
+            Ok(reply) if parse(&reply)["continue"] == true => self.start(true),
+            Err(_) if self.snapshot()["playbackEpoch"] != epoch => self.start(self.wants_playback),
+            _ => {
+                if self.player.current_state() != gst::State::Null {
                     let _ = self.player.set_state(gst::State::Paused);
-                    self.playing = false;
-                    self.resume_after_radio = true;
-                    self.request_radio();
                 }
+                self.playing = false;
+                self.resume_after_radio = true;
+                self.request_radio();
             }
         }
     }
     pub(super) fn retry_playback(&mut self, id: u64) {
         if self.play_request == id && self.wants_playback && self.failed {
             self.start(true);
+        }
+    }
+    fn tail_key(&self, snapshot: &Value) -> tail::Key {
+        tail::Key {
+            stream: self.stream_epoch.load(Ordering::SeqCst),
+            epoch: snapshot["playbackEpoch"].as_u64().unwrap_or_default(),
+        }
+    }
+
+    pub(super) fn measured_end(&mut self, key: tail::Key, length: f64, end: f64) {
+        if self.tail.measured(key, length, end, self.clock()) {
+            self.refresh_now(false);
+        }
+    }
+
+    pub(super) fn check_end(&mut self, key: tail::Key) {
+        let playing = self.wants_playback && self.player.current_state() == gst::State::Playing;
+        if !self.tail.reached(key, self.clock(), playing) || self.tail_key(&self.snapshot()) != key
+        {
+            return;
+        }
+        // A decoder may already have selected the next URI. Stop that
+        // pipeline before completing this item through the normal EOS path.
+        let _ = self.player.set_state(gst::State::Null);
+        self.stream_epoch.fetch_add(1, Ordering::SeqCst);
+        self.pending.lock().unwrap().clear();
+        self.stream_started.store(false, Ordering::SeqCst);
+        let snapshot = self.snapshot();
+        if snapshot["playbackEpoch"] == key.epoch {
+            self.finish_item(snapshot);
+        } else {
+            // A real handoff won the race. Never advance twice.
+            self.start(self.wants_playback);
         }
     }
     pub(super) fn playback_tick(&mut self) {
@@ -772,12 +818,23 @@ impl App {
         }
         self.last_radio_error = v["radioError"].as_str().unwrap_or("").to_owned();
         self.position = self.clock();
-        self.duration = self
+        let length = self
             .player
             .query_duration::<gst::ClockTime>()
             .map(|v| v.seconds_f64())
-            .or(current["duration"].as_f64())
-            .unwrap_or(0.);
+            .filter(|n| *n > 0.);
+        let key = self.tail_key(&v);
+        self.duration = self.tail.update(
+            key,
+            &self.player,
+            length.or(current["duration"].as_f64()).unwrap_or(0.),
+            self.position,
+            length.is_some()
+                && self.playing
+                && self.pending_seek.is_none()
+                && self.player.current_state() == gst::State::Playing,
+        );
+        mpris::track_length(key.epoch, self.duration);
         if self.playing && self.player.current_state() == gst::State::Playing {
             let _ = self.core.clone().playback_progress(
                 v["playbackEpoch"].as_u64().unwrap_or(0),

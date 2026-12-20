@@ -637,6 +637,14 @@ def desktop_duration_for(key):
 
 def desktop_wav_request(url, endpoint, field):
     duration = None
+    if endpoint == 'stream' and field('id') == 'fixture-tail':
+        # Large enough that the two range requests leave a gap. The last
+        # sample above the threshold ends at 28s in a 32s recording.
+        data = io.BytesIO()
+        with wave.open(data, 'wb') as f:
+            f.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+            f.writeframes(bytes(27 * 32000) + b'\x00\x10' * 16000 + bytes(4 * 32000))
+        return data.getvalue()
     if url.path.startswith('/api/fetch/preview/'):
         try:
             requested = float(field('duration'))

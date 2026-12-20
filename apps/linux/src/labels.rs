@@ -350,7 +350,10 @@ impl App {
         index: usize,
     ) -> gtk::Box {
         let handle = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        handle.set_size_request(36, 44);
+        handle.set_size_request(44, 44);
+        // Only the title column grows. Otherwise the grip inherits the
+        // icon's expansion and the cover shifts with each title's length.
+        handle.set_hexpand(false);
         handle.set_cursor_from_name(Some("grab"));
         handle.set_tooltip_text(Some(&format!("Drag to reorder: {}", super::title(song))));
         let icon = gtk::Image::from_icon_name("list-drag-handle-symbolic");

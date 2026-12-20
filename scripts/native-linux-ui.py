@@ -210,6 +210,11 @@ class Desktop:
     def set_prop(self, name, value):
         run(*MPRIS, "org.freedesktop.DBus.Properties.Set", PLAYER, name, f"<{value}>")
 
+    def set_position(self, seconds):
+        track = re.search(r"/io/zaymusic/track/[0-9a-f]+", self.prop("Metadata"))
+        assert track
+        self.player("SetPosition", track[0], int(seconds * 1_000_000))
+
 
 def handoff():
     """A real GStreamer transition is easy to lose by applying next at preroll."""
@@ -258,6 +263,49 @@ def handoff():
         assert "true" in restored.prop("CanGoNext")
         assert "false" in restored.prop("CanGoPrevious")
     print("Offline handoff, restored history, original levels and MPRIS volume passed.")
+
+
+def playback_end(origin):
+    """Exercise a real suffix decode, a seek and a transition for both input paths."""
+    fixture_request(origin, {"reset": True})
+    with Desktop("boundaries", origin) as blank:
+        blank.page("Home", synced=True)
+        profile = blank.db.parent
+    offline = {"id": "fixture-offline-tail", "title": "Offline ending", "duration": 12, "suffix": "wav"}
+    remote = {"id": "fixture-tail", "title": "Stream ending", "duration": 32, "suffix": "wav"}
+    path = "audio/tail.wav"
+    with wave.open(str(profile / path), "wb") as wav:
+        wav.setparams((2, 2, 16000, 0, "NONE", "not compressed"))
+        # A pause followed by a quiet final note in the right channel,
+        # ending at 9s, then three full seconds of digital silence.
+        wav.writeframes(bytes(4 * 64000) + b"\x00\x10\x00\x00" * 16000
+                        + bytes(3 * 64000) + b"\x00\x00\x10\x00" * 16000 + bytes(3 * 64000))
+    with sqlite3.connect(profile / "catalog.sqlite") as db:
+        db.execute("INSERT OR REPLACE INTO kv VALUES('autoplay','false')")
+        db.execute("INSERT OR REPLACE INTO kv VALUES('queue',?)",
+                   [json.dumps({"queue": [offline, remote], "index": 0})])
+        db.execute("INSERT INTO downloads (id,state,path,meta,bytes,error) VALUES(?, 'ready', ?, ?, ?, NULL)",
+                   [offline["id"], path, json.dumps(offline), (profile / path).stat().st_size])
+    with Desktop("boundaries", origin) as app:
+        app.wait(track="Offline ending", playing=False)
+        app.player("Play")
+        wait_for("measured stereo boundary", lambda: abs(app.state()["duration"] - 9.2) < .005)
+        assert "9200000" in app.prop("Metadata")
+        app.player("Pause")
+        app.wait(playing=False)
+        app.set_position(8)
+        wait_for("position inside final note", lambda: app.state()["position"] >= 8)
+        app.player("Play")
+        wait_for("offline boundary advance", lambda: app.state()["track"] == "Stream ending", timeout=3)
+        wait_for("stream started", lambda: "Playing" in app.prop("PlaybackStatus"))
+        app.set_position(5.5)
+        wait_for("remote range boundary", lambda: abs(app.state()["duration"] - 28.2) < .005)
+        assert "28200000" in app.prop("Metadata")
+        app.set_position(27)
+        wait_for("measured final stop", lambda: "Stopped" in app.prop("PlaybackStatus"), timeout=3)
+        assert app.state()["track"] == "Stream ending"
+        assert (profile / path).stat().st_size == 44 + 12 * 64000
+    print("Verified offline and streamed playback boundaries, seek, MPRIS length and final stop passed.")
 
 
 if __name__ == "__main__" and "--handoff" in sys.argv:
@@ -397,6 +445,8 @@ def catalog(origin):
         app.key("Return")
         wait_for("new label", lambda: membership("Long walks") == [])
         app.page("Collection", heading="Long walks", rows=0)
+        wait_for("new label visible above Downloads", lambda: app.find(
+            "Long walks", area=lambda c: c["x"] < 300 and 240 < c["y"] < 665))
         app.capture("empty-label")
         app.menu("Collection options", "Rename label")
         app.control("Rename", last=True)
@@ -607,6 +657,8 @@ def editing(origin):
         app.page("Collection", rows=4, sort="title")
         app.menu("Collection options", "Edit order")
         app.wait(editingOrder=True)
+        handles = [app.control("Drag to reorder: " + title) for title in ("Low Tide Radio", "Glasshouse Tides", "Static Bloom")]
+        assert all(abs(c["x"] - handles[0]["x"]) < 1 and c["w"] == 44 for c in handles)
         app.capture("edit-order")
         app.drag_after("Low Tide Radio", "Glasshouse Tides")
         wait_for("label drag and drop", lambda: harbor() == [before[1], before[0], *before[2:]])
@@ -760,7 +812,7 @@ def states(origin):
 
 if __name__ == "__main__" and "--handoff" not in sys.argv:
     with fixture() as origin:
-        sections = {"--catalog": catalog, "--editing": editing, "--states": states}
+        sections = {"--catalog": catalog, "--editing": editing, "--states": states, "--end": playback_end}
         if len(sys.argv) > 2:
             for arg in sys.argv[2:]:
                 sections[arg](origin)

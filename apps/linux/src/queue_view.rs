@@ -556,6 +556,7 @@ impl App {
             // and status messages. Long queues scroll inside the dialog.
             .child(&self.queue_box)
             .propagate_natural_height(true)
+            .overlay_scrolling(false)
             .min_content_height(218)
             .max_content_height(634)
             .hscrollbar_policy(gtk::PolicyType::Never)

@@ -665,7 +665,7 @@ impl App {
         } else {
             &self.context
         };
-        hero.append(&self.art.tile(fallback, art, 176, true));
+        hero.append(&self.art.hero(fallback, art, &self.window));
         let text = gtk::Box::new(gtk::Orientation::Vertical, 8);
         text.set_valign(gtk::Align::Center);
         text.set_hexpand(true);
