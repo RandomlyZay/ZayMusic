@@ -288,16 +288,18 @@ impl App {
             "nextCollection" | "queueCollection" | "labelCollection" | "fewCollection"
             | "lotsCollection" | "shuffleCollection" => self.load_collection_action(item, op),
             "playNext" | "playLast" | "queueAll" | "nextAll" => {
-                let rows = if op.ends_with("All") {
-                    self.rows
+                let (rows, context) = if op.ends_with("All") {
+                    let rows = self
+                        .rows
                         .iter()
                         .filter(|row| ui::is_song(row))
                         .cloned()
-                        .collect()
+                        .collect();
+                    (rows, self.play_context())
                 } else {
-                    vec![item]
+                    (vec![item], Value::Null)
                 };
-                self.enqueue_tracks(rows, matches!(op, "playNext" | "nextAll"));
+                self.enqueue_tracks(rows, matches!(op, "playNext" | "nextAll"), context);
             }
             "editOrder" => self.edit_order(true),
             "select" => tx.emit(Msg::Select(true)),
@@ -315,14 +317,24 @@ impl App {
             _ => {}
         }
     }
-    fn enqueue_tracks(&mut self, rows: Vec<Value>, next: bool) {
+    /// A label or Liked Songs `context` makes the core add the songs shuffled,
+    /// the way they play.
+    fn enqueue_tracks(&mut self, rows: Vec<Value>, next: bool, context: Value) {
         if rows.is_empty() {
             self.toast("There are no songs to add.");
         } else if self.current_id.is_empty() {
-            self.play_rows(rows, 0, Value::Null);
+            if zay_core::queue::shuffles_by_default(&context) {
+                self.start_request(
+                    json!({"op":"shuffle","density":"off","songs":rows,"context":context}),
+                );
+            } else {
+                self.play_rows(rows, 0, context);
+            }
         } else {
             let n = rows.len();
-            self.queue_command(json!({"op":if next{"playNext"}else{"playLast"},"songs":rows}));
+            self.queue_command(
+                json!({"op":if next{"playNext"}else{"playLast"},"songs":rows,"context":context}),
+            );
             let message = if next {
                 "Playing next"
             } else {
@@ -385,7 +397,7 @@ impl App {
         }
         match op {
             "nextCollection" | "queueCollection" => {
-                self.enqueue_tracks(rows, op == "nextCollection")
+                self.enqueue_tracks(rows, op == "nextCollection", item)
             }
             "labelCollection" => self.pick_labels(rows, Selection::Collection),
             _ if request == self.play_request => {

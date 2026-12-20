@@ -93,7 +93,7 @@ struct CollectionMenu: View {
     }
 
     private func enqueue(last: Bool) {
-        if let songs { music.enqueue(songs, last: last, showCount: true) }
+        if let songs { music.enqueue(songs, last: last, showCount: true, context: collection) }
         else { music.enqueueCollection(kind, row: collection, last: last) }
     }
 

@@ -609,6 +609,10 @@ pub(crate) fn play_context(mut value: Value) -> Result<Option<Value>> {
     }
     Ok(Some(value))
 }
+/// Labels and Liked Songs play shuffled by default: Play, Play next and Add to queue.
+pub fn shuffles_by_default(context: &Value) -> bool {
+    matches!(context["kind"].as_str(), Some("playlists" | "liked"))
+}
 pub fn weave(mut songs: Vec<Song>, fresh: Vec<Song>, dense: bool) -> Vec<Song> {
     let mut rng = rand::rng();
     songs.shuffle(&mut rng);

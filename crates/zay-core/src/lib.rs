@@ -20,6 +20,7 @@ pub mod search;
 mod sync;
 use model::Song;
 use queue::Queue;
+use rand::seq::SliceRandom;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::{
@@ -271,6 +272,12 @@ impl NativeCore {
                 selected = selection.first;
                 artist_playback = Some(selection.playback);
                 selection.songs
+            }
+            "playNext" | "playLast" if queue::shuffles_by_default(&v["context"]) => {
+                // Labels and Liked Songs play shuffled, so queueing one does too.
+                let mut songs = search::playable(rows)?;
+                songs.shuffle(&mut rand::rng());
+                songs
             }
             "set" | "playNext" | "playLast" | "append" | "weave" | "radio" => {
                 search::playable(rows)?

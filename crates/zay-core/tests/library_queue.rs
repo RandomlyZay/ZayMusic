@@ -450,3 +450,34 @@ fn remote_follow_and_unfollow_persist_service_and_cache_never_navidrome() {
     assert_eq!(requests[0].route(), "POST /api/fetch/library/followed-artists");
     assert_eq!(requests[0].json()["name"], "Remote Artist");
 }
+#[test]
+fn queueing_a_label_or_liked_songs_adds_them_shuffled() {
+    let root = Root::new("queue-shuffled");
+    let core = root.core("http://127.0.0.1:9");
+    let names: Vec<String> = (0..40).map(|n| format!("s{n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let album = json!({"kind":"albums","id":"al"});
+    let state = queue(
+        &core,
+        json!({"op":"playLast","songs":songs(&names),"context":album}),
+    );
+    assert_eq!(
+        ids(&state["state"]["secondaryQueue"]),
+        names,
+        "Albums keep their order"
+    );
+    for (op, context) in [
+        ("playLast", json!({"kind":"playlists","id":"label"})),
+        ("playNext", json!({"kind":"liked","id":"liked"})),
+    ] {
+        queue(&core, json!({"op":"clearSecondary"}));
+        let state = queue(
+            &core,
+            json!({"op":op,"songs":songs(&names),"context":context}),
+        );
+        let mut added = ids(&state["state"]["secondaryQueue"]);
+        assert_ne!(added, names, "{op} from {context} keeps the stored order");
+        added.sort_by_key(|id| id[1..].parse::<u32>().unwrap());
+        assert_eq!(added, names, "{op} from {context} adds every song once");
+    }
+}

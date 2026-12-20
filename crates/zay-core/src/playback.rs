@@ -135,8 +135,8 @@ impl NativeCore {
             "shuffle" => false,
             _ => return Err(err("Invalid selection")),
         };
-        let shuffle = op == "shuffle"
-            || (automatic && matches!(v["context"]["kind"].as_str(), Some("playlists" | "liked")));
+        let shuffle =
+            op == "shuffle" || (automatic && crate::queue::shuffles_by_default(&v["context"]));
         if op == "shortcut" {
             v["songs"] = self.context_songs(&v["context"])?;
         }

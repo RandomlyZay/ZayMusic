@@ -83,10 +83,13 @@ extension Music {
     }
 
     /// `last` puts the songs at the end of "Next in queue", which is what "Add to queue" means everywhere.
-    func enqueue(_ songs: [[String: Any]], last: Bool, showCount: Bool = false) {
+    /// A label or Liked Songs `context` makes the core add them shuffled, as they play.
+    func enqueue(_ songs: [[String: Any]], last: Bool, showCount: Bool = false, context: [String: Any]? = nil) {
         let songs = playableRows(songs)
         guard !songs.isEmpty else { toasts.show("Nothing to add", style: .info); return }
-        guard !command(["op": last ? "playLast" : "playNext", "songs": songs]).isEmpty else { return }
+        var request: [String: Any] = ["op": last ? "playLast" : "playNext", "songs": songs]
+        if let context { request["context"] = context }
+        guard !command(request).isEmpty else { return }
         if showCount || songs.count > 1 {
             let count = "\(songs.count) song\(songs.count == 1 ? "" : "s")"
             toasts.show(last ? "\(count) added to queue" : "\(count) playing next", style: .success)
@@ -98,7 +101,7 @@ extension Music {
     func enqueueCollection(_ kind: String, row: [String: Any], last: Bool) {
         guard let id = row["id"] as? String, !id.isEmpty else { return }
         Task {
-            do { enqueue(try await collectionSongs(kind, id: id), last: last, showCount: true) }
+            do { enqueue(try await collectionSongs(kind, id: id), last: last, showCount: true, context: row) }
             catch { toasts.show("Could not load \(rowTitle(row)). Check the connection and retry.", style: .error) }
         }
     }
