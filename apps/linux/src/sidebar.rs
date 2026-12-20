@@ -1,8 +1,6 @@
 //! Persistent library navigation. Filtering here never interrupts an open
 //! album, a search, or the playback context.
-use super::{
-    json, liked_context, offline::Progress, parse, songs, title, ui, App, Art, Msg, Value,
-};
+use super::{json, liked_context, parse, songs, title, ui, App, Art, Msg, Value};
 use relm4::{adw, adw::prelude::*, gtk, Sender};
 
 pub(super) struct Sidebar {
@@ -11,7 +9,6 @@ pub(super) struct Sidebar {
     items: gtk::ListBox,
     mix: gtk::Button,
     sort: gtk::MenuButton,
-    downloads: gtk::Button,
     filter: String,
     order: String,
     pub(super) text: String,
@@ -37,10 +34,7 @@ impl Sidebar {
         let home = nav_button("go-home-symbolic", "Home");
         let input = tx.clone();
         home.connect_clicked(move |_| input.emit(Msg::Page("Home".into())));
-        let navigation = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        home.set_hexpand(true);
-        navigation.append(&home);
-        root.append(&navigation);
+        root.append(&home);
 
         let controls = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let heading = gtk::Box::new(gtk::Orientation::Horizontal, 2);
@@ -142,12 +136,6 @@ impl Sidebar {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
         root.append(&scroll);
-        let downloads = nav_button("folder-download-symbolic", "Downloads");
-        downloads.set_hexpand(true);
-        let input = tx.clone();
-        downloads.connect_clicked(move |_| input.emit(Msg::Page("Downloads".into())));
-        root.append(&downloads);
-
         // A folded overlay sidebar still participates in the window's
         // minimum size. Let its controls share the list's one scroll area
         // when there is too little room above the player to keep them fixed.
@@ -180,7 +168,7 @@ impl Sidebar {
             }
         });
         let move_controls = {
-            let downloads = downloads.clone();
+            let home = home.clone();
             move |compact: bool| {
                 let focus = root
                     .root()
@@ -189,8 +177,6 @@ impl Sidebar {
                 let caret = search.position();
                 let selection = search.selection_bounds().unwrap_or((caret, caret));
                 if compact {
-                    root.remove(&downloads);
-                    navigation.append(&downloads);
                     heading.remove(&plus);
                     tools.append(&plus);
                     root.remove(&controls);
@@ -201,12 +187,10 @@ impl Sidebar {
                 } else {
                     let adjustment = scroll.vadjustment();
                     let top = adjustment.value() - f64::from(controls.height() + content.spacing());
-                    navigation.remove(&downloads);
-                    root.append(&downloads);
                     tools.remove(&plus);
                     heading.append(&plus);
                     content.remove(&controls);
-                    root.insert_child_after(&controls, Some(&navigation));
+                    root.insert_child_after(&controls, Some(&home));
                     adjustment.set_value(top.max(0.));
                 }
                 if let Some(widget) = focus {
@@ -227,20 +211,10 @@ impl Sidebar {
             items,
             sort,
             mix,
-            downloads,
             filter: "playlists".into(),
             order: "recent".into(),
             text: String::new(),
         }
-    }
-    pub(super) fn update_downloads(&self, p: &Progress) {
-        let info = if p.total > 0 {
-            format!("{} · {} of {} songs", p.status, p.ready, p.total)
-        } else {
-            p.status.clone()
-        };
-        self.downloads
-            .set_tooltip_text(Some(if info.is_empty() { "Downloads" } else { &info }));
     }
 }
 
@@ -288,10 +262,6 @@ impl App {
             }
         };
         set(self.sidebar.home.upcast_ref(), self.page == "Home");
-        set(
-            self.sidebar.downloads.upcast_ref(),
-            self.page == "Downloads",
-        );
         let name = match self.page.as_str() {
             "Liked Songs" => "liked:liked".to_owned(),
             "Listen Later" => "later:later".to_owned(),
@@ -385,11 +355,10 @@ impl App {
         let pinned_match = !needle.is_empty() && side.items.first_child().is_some();
         if items.is_empty()
             && !pinned_match
-            && !(snapshot.is_none() && self.page == "Home" && self.loading)
+            && !(snapshot.is_none()
+                && (self.library.offline || self.page == "Home" && self.loading))
         {
-            let message = if snapshot.is_none() && self.library.offline {
-                "Connect to load your library"
-            } else if snapshot.is_none() {
+            let message = if snapshot.is_none() {
                 "Loading your library…"
             } else if !needle.is_empty() {
                 "No matches in this view"

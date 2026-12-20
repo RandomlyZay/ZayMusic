@@ -57,10 +57,20 @@ append `--binary target/release/zaymusic-linux` to the gallery command after
 building it. It needs a synced desktop catalog, an online gateway and filesystem
 reflink support. It opens the original SQLite database read-only, clones ready
 audio into a temporary profile, and prepares a real label paused in a private
-queue. It checks the ends of long lists and captures wide, compact and minimum
-560 × 400 layouts in a private display and D-Bus session. It checks that the
-player remains reachable with a folded sidebar. It skips absent collections and never
-copies the user's pending edits. Treat the resulting PNGs as personal data.
+queue. It checks the ends of long labels and queues and captures wide, compact,
+portrait (540 × 960) and minimum (480 × 400) layouts in a private display and
+D-Bus session. It checks that the player remains reachable with a folded sidebar.
+It skips absent collections and never copies the user's pending edits. Treat
+the resulting PNGs as personal data.
+
+The full Linux check and installer first run the local appearance check.
+To run it alone, use `buildbox run --big ./scripts/native-linux-library.py --check`.
+It reads the current GTK stylesheet, GNOME font, icon and window settings and
+uses the default renderer. It loads the local library snapshot if available
+into a temporary catalog with a disconnected origin. It checks actual pixels
+in both the toolbar and main pane, opens a collection and its song menu and
+verifies the title-bar drag target at portrait width. No screenshots or
+personal metadata are saved in the build tree.
 
 Run the repeatable release checks separately. They exercise edits, deletion,
 report submission, empty states and outages against disposable data.
@@ -79,7 +89,8 @@ libadwaita 1.5+, GStreamer playbin3, HTTP, Opus, AAC and WAV plugins is required
 The build script uses a local toolchain when the development headers are
 available. Otherwise it builds a rootless Podman image from
 `apps/linux/Containerfile`. The UI checks use Xvfb, xdotool, a private D-Bus
-session, gdbus, Python 3 and Pillow. The offline resume check uses
+session, gdbus, Python 3, PyGObject, the GNOME settings schemas and Pillow.
+The offline resume check uses
 `gst-launch-1.0` with the Opus encoder and Ogg muxer to create a short
 recording with a quiet ending. It verifies the duration before Play, two paused
 seeks across relaunches and the transition to a different audio format.

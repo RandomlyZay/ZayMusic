@@ -169,7 +169,7 @@ impl App {
         match self.page.as_str() {
             "Liked Songs" => liked_context(),
             "Collection" => self.context.clone(),
-            "Listen Later" | "Shelf" | "Mix" | "Downloads" | "Recent Songs" | "Songs" => {
+            "Listen Later" | "Shelf" | "Mix" | "Recent Songs" | "Songs" => {
                 json!({"kind":"list","name":self.header})
             }
             _ => Value::Null,
@@ -209,7 +209,7 @@ impl App {
             };
             if let Ok(text) = cached {
                 let data = parse(&text);
-                if data["rows"].is_array() && page != "Downloads" {
+                if data["rows"].is_array() {
                     tx.emit(Msg::Loaded(id, page.clone(), data));
                 }
             }
@@ -321,10 +321,6 @@ impl App {
             _ => vec![],
         };
         self.source_extra = data["extra"].take();
-        if self.page == "Downloads" {
-            self.source_rows
-                .retain(|row| row["download"]["state"] == "ready");
-        }
         self.filter_rows();
         if was_loading {
             self.select_sidebar();

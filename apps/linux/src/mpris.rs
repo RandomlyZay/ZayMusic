@@ -229,7 +229,7 @@ pub fn register(core: Arc<NativeCore>, player: gst::Element, tx: relm4::Sender<M
                 let v = snapshot(&core);
                 match property {
                     "Identity" => "ZayMusic".to_variant(),
-                    "DesktopEntry" => "io.zaymusic.Native".to_variant(),
+                    "DesktopEntry" => super::APP_ID.to_variant(),
                     "SupportedUriSchemes" => vec!["https", "http", "file"].to_variant(),
                     "SupportedMimeTypes" => {
                         vec!["audio/ogg", "audio/mp4", "audio/mpeg", "audio/flac"].to_variant()

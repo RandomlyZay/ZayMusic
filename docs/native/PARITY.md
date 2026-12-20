@@ -21,9 +21,10 @@ radio, listening history, playback policy, saved library and download tickets.
 | Platform | GNOME MPRIS and keyboard shortcuts on Linux, AVQueuePlayer and lock screen on iPhone | See [device tests and limitations](TESTING.md) |
 
 Management of server accounts, cookies, acquisition jobs and imports is outside
-the current music UI. Downloads happen automatically for saved music. On desktop
-the Downloads view also lists playable recordings. **Browse music** and
-**Recently played** are in the main menu. The [design guide](DESIGN.md)
+the current music UI. Downloads happen automatically for saved music. Both
+clients keep sync progress, storage and Pause or Resume in **Downloads**.
+The desktop main menu also has **Browse music** and **Recently played**.
+The [design guide](DESIGN.md)
 describes each platform's layout.
 
 ## Historical web migration

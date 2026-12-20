@@ -39,6 +39,7 @@ impl App {
             state["controls"] = json!(controls);
             state["width"] = json!(window.width());
             state["height"] = json!(window.height());
+            state["maximized"] = json!(window.is_maximized());
             state["scroll"] = json!(adjustment.value());
             state["extent"] = json!((adjustment.upper() - adjustment.page_size()).max(0.));
             state["artPending"] = json!(art.pending_count());
@@ -54,7 +55,9 @@ fn collect(widget: &gtk::Widget, root: &gtk::Widget, in_menu: bool, out: &mut Ve
         return;
     }
     let menu = in_menu || widget.is::<gtk::Popover>();
-    let label = if let Some(button) = widget.downcast_ref::<gtk::Button>() {
+    let label = if widget.is::<gtk::WindowHandle>() && widget.widget_name() == "window-drag" {
+        Some(widget.widget_name())
+    } else if let Some(button) = widget.downcast_ref::<gtk::Button>() {
         button.label().or_else(|| button.tooltip_text())
     } else if let Some(row) = widget.downcast_ref::<adw::EntryRow>() {
         Some(row.title())

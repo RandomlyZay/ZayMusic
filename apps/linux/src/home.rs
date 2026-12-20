@@ -16,7 +16,7 @@ pub(super) const CSS: &str = r#"
 .home-shortcut:hover .home-play, .home-shortcut:focus-within .home-play, .home-shortcut .home-play.current-play { color: #070807; background: #1ed760; }
 .home-card .home-play.current-play { opacity: 1; }
 .home-greeting { font-size: 34px; font-weight: 800; letter-spacing: -0.02em; margin: 2px 0 4px 0; }
-.home-shortcut { background-color: alpha(white, 0.10); border-radius: 8px; min-width: 216px; }
+.home-shortcut { background-color: alpha(white, 0.10); border-radius: 8px; min-width: 208px; }
 .short-home .home-shortcut { min-width: 188px; }
 .short-home .home-greeting { font-size: 26px; margin: 0; }
 .short-home .home-shortcut .home-play { margin-right: 4px; }

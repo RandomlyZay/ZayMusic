@@ -5,6 +5,7 @@ Run on mypc through buildbox. Only navigation is exercised. No test-server
 controls, playback, tag/label commands, settings changes or report submission.
 """
 from contextlib import closing
+from configparser import ConfigParser
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import argparse
@@ -17,11 +18,12 @@ import subprocess
 import sys
 import time
 
-from PIL import ImageGrab
+from PIL import ImageChops, ImageGrab
 
 WIDE = (1280, 840)
 NARROW = (590, 540)
-MINIMUM = (560, 400)
+PORTRAIT = (540, 960)
+MINIMUM = (480, 400)
 
 
 def readonly(path):
@@ -74,20 +76,54 @@ def run(*args):
     return subprocess.check_output(list(map(str, args)), text=True, stderr=subprocess.DEVNULL).strip()
 
 
+def appearance(root):
+    """Xvfb has no GNOME settings daemon. Bring over the desktop's visual settings."""
+    from gi.repository import Gio
+
+    source = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "gtk-4.0"
+    config = root / "config/gtk-4.0"
+    config.mkdir(parents=True, exist_ok=True)
+    for name in ("gtk.css", "gtk-dark.css"):
+        if (source / name).is_file():
+            # Import at the original location so relative theme assets still resolve.
+            (config / name).write_text(f'@import url("{(source / name).as_uri()}");\n')
+    settings = ConfigParser(interpolation=None, strict=False)
+    settings.read(source / "settings.ini")
+    if not settings.has_section("Settings"):
+        settings.add_section("Settings")
+    interface = Gio.Settings.new("org.gnome.desktop.interface")
+    wm = Gio.Settings.new("org.gnome.desktop.wm.preferences")
+    settings["Settings"].update({
+        "gtk-theme-name": interface.get_string("gtk-theme"),
+        "gtk-icon-theme-name": interface.get_string("icon-theme"),
+        "gtk-font-name": interface.get_string("font-name"),
+        "gtk-enable-animations": str(interface.get_boolean("enable-animations")).lower(),
+        "gtk-xft-dpi": str(round(96 * 1024 * interface.get_double("text-scaling-factor"))),
+        "gtk-decoration-layout": wm.get_string("button-layout"),
+    })
+    with (config / "settings.ini").open("w") as output:
+        settings.write(output, space_around_delimiters=False)
+
+
 class Gallery:
-    def __init__(self, binary, root, output):
+    def __init__(self, binary, root, output=None):
         self.output = output
         self.marker = root / "state.json"
-        self.data, self.tracks = private_catalog(root)
-        config = root / "config/gtk-4.0"
-        config.mkdir(parents=True)
-        (config / "settings.ini").write_text("[Settings]\ngtk-enable-animations=false\ngtk-cursor-blink=false\n")
+        self.marker.unlink(missing_ok=True)
+        appearance(root)
         self.log = root / "client.log"
         env = dict(os.environ, XDG_DATA_HOME=str(root / "data"), XDG_CONFIG_HOME=str(root / "config"),
                    XDG_CACHE_HOME=str(root / "cache"), XDG_STATE_HOME=str(root / "state"),
-                   GDK_BACKEND="x11", GSK_RENDERER="cairo", GIO_USE_VFS="local", GTK_A11Y="none",
+                   XDG_DATA_DIRS=str(Path.home() / ".local/share") + ":" +
+                   os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share"),
+                   GDK_BACKEND="x11", GIO_USE_VFS="local", GTK_A11Y="none",
                    ZAY_SILENT="1", ZAY_UI_READY_FILE=str(self.marker))
-        env.pop("ZAY_SERVER", None)
+        if output is None:
+            # The gate uses real, locally cached metadata without accessing any live service.
+            env["ZAY_SERVER"] = "http://127.0.0.1:9"
+        else:
+            env.pop("ZAY_SERVER", None)
+            self.data, self.tracks = private_catalog(root)
         with self.log.open("wb") as log:
             self.app = subprocess.Popen([binary], env=env, stdout=log, stderr=log)
 
@@ -99,8 +135,8 @@ class Gallery:
             raise RuntimeError("Playback or a pending edit interrupted the gallery")
         return state
 
-    def wait(self, stage, check):
-        end = time.monotonic() + 50
+    def wait(self, stage, check, timeout=50):
+        end = time.monotonic() + timeout
         while time.monotonic() < end:
             state = self.state()
             if check(state):
@@ -116,6 +152,30 @@ class Gallery:
         self.wait("resize", lambda s: abs(s.get("width", 0) - w) <= 12 and abs(s.get("height", 0) - h) <= 12)
         self.size = (w, h)
 
+    def rendered_page(self, previous=None):
+        """Mapped, clickable GTK controls may still be painted over by a sibling."""
+        w, h = self.size
+        left = 365 if w >= 1000 else 20
+        page = None
+
+        def painted(state):
+            nonlocal page
+            if state.get("loading") or state.get("dialog"):
+                return False
+            frame = ImageGrab.grab(bbox=(0, 0, w, h), xdisplay=os.environ["DISPLAY"]).convert("L")
+            toolbar = frame.crop((left, 12, w - 32, 60))
+            page = frame.crop((left, 78, w - 30, h - 120))
+            for area in (toolbar, page):
+                low, high = area.getextrema()
+                if high - low < 64:
+                    return False
+            if previous is not None and not ImageChops.difference(previous, page).getbbox():
+                return False
+            return page
+
+        self.wait("visible toolbar and music pane", painted, timeout=8)
+        return page
+
     def capture(self, name):
         run("xdotool", "mousemove", 2, 2)
         # Wait for remote artwork, text layout and scroll bars to settle.
@@ -130,11 +190,15 @@ class Gallery:
             previous = pixels
             time.sleep(.35)
         state = self.state()
+        if not state["dialog"] and not name.endswith("-sidebar"):
+            self.rendered_page()
         shot.save(self.output / f"{name}.png")
         print(name, *self.size, "rows", state["rows"], flush=True)
 
     def sizes(self, name):
         self.capture(name)
+        self.resize(*PORTRAIT)
+        self.capture("portrait-" + name)
         self.resize(*NARROW)
         self.capture("narrow-" + name)
         self.resize(*MINIMUM)
@@ -146,9 +210,8 @@ class Gallery:
         # share a title with a label, an artist or even a navigation item.
         def choices(state):
             return [c for c in state["controls"] if c["kind"] == kind and c["label"] in names
-                    and not c["menu"] and 0 < c["x"] < 290 and 60 < c["y"] < WIDE[1] - 98
-                    and (kind != "GtkLabel" or c["y"] > WIDE[1] - 156)
-                    and (kind != "GtkListBoxRow" or 260 < c["y"] < WIDE[1] - 175)]
+                    and not c["menu"] and 0 < c["x"] < 290 and 60 < c["y"] < self.size[1] - 100
+                    and (kind != "GtkListBoxRow" or c["y"] > 160)]
         state = self.wait("sidebar", choices)
         control = min(choices(state), key=lambda c: names.index(c["label"]))
         run("xdotool", "mousemove", "--window", self.window, round(control["x"]), round(control["y"]),
@@ -162,6 +225,7 @@ class Gallery:
         target = self.sidebar([r["name"] for r in ordered], "GtkListBoxRow")
         self.wait(name, lambda s: s["page"] == "Collection" and s["heading"] == target and not s["loading"])
         self.sizes(name)
+        return next(row for row in rows if row["name"] == target)
 
     def track_menu(self, keyboard=False):
         """Focus a row without activating the song or any menu action."""
@@ -176,7 +240,8 @@ class Gallery:
 
     def queue(self):
         self.key("ctrl+j")
-        self.wait("open queue", lambda s: s["queue"] and s["dialog"])
+        self.wait("open queue", lambda s: s["queue"] and s["dialog"] and
+                  any(c["label"] == "Autoplay" for c in s["controls"]))
         self.sizes("queue")
         if len(self.tracks) > 11:
             for key, song in [("ctrl+End", self.tracks[-1]), ("ctrl+Home", self.tracks[1])]:
@@ -191,37 +256,81 @@ class Gallery:
         self.key("Escape")
         self.wait("dismiss queue", lambda s: not s["dialog"])
 
+    def click(self, name, menu=False):
+        def match(state):
+            return next((c for c in state["controls"] if c["label"] == name and c["menu"] == menu), None)
+        control = match(self.wait("visible action", match))
+        run("xdotool", "mousemove", "--window", self.window, round(control["x"]), round(control["y"]),
+            "click", "1", "mousemove", 2, 2)
+
     def downloads(self):
-        # The button's tooltip is a changing progress report, so locate
-        # the label in the fixed sidebar footer.
-        self.sidebar(["Downloads"], "GtkLabel")
-        state = self.wait("downloads", lambda s: s["page"] == "Downloads" and not s["loading"])
-        self.sizes("downloads")
-        if state["rows"] <= 60:
+        page = self.state()["page"]
+        self.click("Main menu")
+        self.click("Downloads", menu=True)
+        self.wait("download summary", lambda s: s["dialog"] and s["page"] == page and
+                  any("free on this computer" in c["label"] for c in s["controls"]))
+        self.capture("downloads")
+        self.key("Escape")
+        self.wait("return to music", lambda s: not s["dialog"] and s["page"] == page)
+
+    def label_ends(self, label, snapshot):
+        if not label or self.state()["rows"] <= 60:
             return
-        with readonly(self.data / "catalog.sqlite") as db:
-            names = [json.loads(r[0])["title"] for r in
-                     db.execute("SELECT meta FROM downloads WHERE state='ready' ORDER BY rowid DESC")]
-        if len(names) != state["rows"]:
-            raise RuntimeError("Downloads changed during capture")
-        self.track_menu()
+        titles = {s["id"]: s["title"] for s in snapshot["songs"] if s.get("title")}
+        names = [titles[i] for i in label["songIds"] if i in titles]
+        if len(names) != self.state()["rows"]:
+            raise RuntimeError("Label changed during capture")
+        self.track_menu()  # Give the list keyboard focus without playing a song.
         for key, index in [("ctrl+End", -1), ("ctrl+Home", 0)]:
             self.key(key)
+
             def reached(state):
-                rows = sorted((c for c in state["controls"] if c["label"].startswith("Edit labels for ")
-                               and c["x"] > 300 and 128 <= c["y"] <= 728), key=lambda c: c["y"])
-                return rows and rows[index]["label"] == "Edit labels for " + names[index]
-            self.wait("reach download boundary", reached)
+                return any(c["label"] == "Edit labels for " + names[index] and c["x"] > 300 and
+                           100 <= c["y"] < WIDE[1] - 90 for c in state["controls"])
+
+            self.wait("reach label boundary", reached)
             if index == -1:
-                self.capture("downloads-end")
+                self.capture("label-end")
                 self.track_menu(keyboard=True)
                 if self.tracks:
                     self.key("ctrl+p")
                     self.wait("open player from list", lambda s: s["page"] == "Now Playing")
                     self.key("alt+Left")
-                    self.wait("restore last song", lambda s: s["page"] == "Downloads"
+                    self.wait("restore last song", lambda s: s["page"] == "Collection"
                               and not s["loading"] and reached(s))
-                    self.track_menu()
+                    self.track_menu(keyboard=True)
+
+    def check(self, snapshot):
+        self.wait("desktop startup", lambda s: s.get("offline") and not s.get("loading") and
+                  (not snapshot or s["synced"]))
+        self.window = run("xdotool", "search", "--onlyvisible", "--name", "^ZayMusic$").splitlines()[0]
+        run("xdotool", "windowfocus", self.window)
+        self.resize(1536, 960)
+        before = self.rendered_page()
+        if snapshot:
+            names = [label["name"] for label in snapshot["labels"] if label["songIds"]]
+            if names:
+                target = self.sidebar(names, "GtkListBoxRow")
+                self.wait("open a saved label", lambda s: s["page"] == "Collection" and
+                          s["heading"] == target and s["rows"] and not s["loading"])
+            else:
+                self.sidebar(["Liked Songs"], "GtkListBoxRow")
+                self.wait("open Liked Songs", lambda s: s["page"] == "Liked Songs" and not s["loading"])
+            self.rendered_page(before)
+            if self.state()["rows"]:
+                def first_menu(s):
+                    return next((c for c in s["controls"] if c["label"].startswith("Options for ")
+                                 and c["x"] > 360 and 100 < c["y"] < self.size[1] - 100), None)
+                self.click(first_menu(self.wait("song options", first_menu))["label"])
+                self.wait("song menu", lambda s: any(c["menu"] for c in s["controls"]))
+                self.key("Escape")
+                self.wait("dismiss song menu", lambda s: not any(c["menu"] for c in s["controls"]))
+        for size in (PORTRAIT, MINIMUM, WIDE):
+            self.resize(*size)
+            self.rendered_page()
+            self.wait("title bar drag target", lambda s: any(c["label"] == "window-drag" and
+                      c["w"] >= 32 and c["x"] + c["w"] / 2 <= size[0] for c in s["controls"]))
+        print("Desktop theme, visible content, title bar and portrait layout passed.", flush=True)
 
     def show(self):
         self.wait("library sync", lambda s: s.get("synced") and not s["loading"] and not s["offline"])
@@ -230,6 +339,8 @@ class Gallery:
         with readonly(self.data / "catalog.sqlite") as db:
             snapshot = json.loads(db.execute("SELECT value FROM kv WHERE key='desktop.library.v1'").fetchone()[0])
         self.capture("home")
+        self.resize(*PORTRAIT)
+        self.capture("portrait-home")
         self.resize(680, 590)
         self.capture("compact")
         self.resize(*NARROW)
@@ -255,7 +366,8 @@ class Gallery:
             self.sidebar([page], "GtkListBoxRow")
             self.wait(name, lambda s: s["page"] == page and not s["loading"])
             self.sizes(name)
-        self.collection(snapshot["labels"], "label")
+        label = self.collection(snapshot["labels"], "label")
+        self.label_ends(label, snapshot)
         self.queue()
         if self.tracks:
             self.key("ctrl+p")
@@ -288,11 +400,39 @@ class Gallery:
                 self.app.terminate()
                 self.app.wait(timeout=8)
         log = self.log.read_text(errors="ignore")
-        if self.app.returncode or re.search(r"CRITICAL|exceeds AdwApplicationWindow|Gtk-WARNING|panicked", log):
+        if self.app.returncode or re.search(r"CRITICAL|exceeds Adw|Gtk-WARNING|panicked", log):
             raise RuntimeError("The desktop client exited abnormally or reported layout errors")
 
 
+def check_environment(binary, root):
+    # Let the app choose its isolated origin directory. Copy one snapshot, never
+    # audio, pending edits, playback history tables or account credentials.
+    source = Path.home() / ".local/share/zaymusic/catalog.sqlite"
+    record = None
+    if source.is_file():
+        with readonly(source) as db:
+            record = db.execute("SELECT value FROM kv WHERE key='desktop.library.v1'").fetchone()
+    app = Gallery(binary, root)
+    if record:
+        try:
+            app.wait("isolated catalog", lambda s: s.get("offline") and not s["loading"])
+        finally:
+            app.close()
+        path, = (root / "data/zaymusic/servers").glob("*/catalog.sqlite")
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("INSERT OR REPLACE INTO kv VALUES('desktop.library.v1', ?)", record)
+        app = Gallery(binary, root)
+    try:
+        app.check(json.loads(record[0]) if record else None)
+    finally:
+        app.close()
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--private-check":
+        with TemporaryDirectory(dir=Path.home() / ".cache") as temp:
+            check_environment(sys.argv[2], Path(temp))
+        return
     if len(sys.argv) == 4 and sys.argv[1] == "--private-display":
         with TemporaryDirectory(dir=Path.home() / ".cache") as temp:
             gallery = Gallery(sys.argv[2], Path(temp), Path(sys.argv[3]))
@@ -302,13 +442,18 @@ def main():
                 gallery.close()
         return
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path, help="new private directory for screenshots")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("output", nargs="?", type=Path, help="new private directory for screenshots")
+    mode.add_argument("--check", action="store_true", help="check local GTK settings and cached metadata without a server")
     parser.add_argument("--binary", type=Path, default=Path.home() / ".local/bin/zaymusic")
     args = parser.parse_args()
     os.umask(0o077)
-    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    command = ["--private-check", args.binary.resolve()]
+    if args.output:
+        args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
+        command = ["--private-display", args.binary.resolve(), args.output.resolve()]
     subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1600x1050x24", "dbus-run-session", "--",
-                    sys.executable, "-u", __file__, "--private-display", args.binary.resolve(), args.output.resolve()],
+                    sys.executable, "-u", __file__, *command],
                    check=True)
 
 

@@ -183,6 +183,17 @@ class Desktop:
         self.click(choice, menu=True)
         wait_for("menu dismissal", lambda: not self.find(choice, menu=True))
 
+    def downloads(self):
+        """The status dialog must leave the music, selection and scroll position alone."""
+        before = self.state()
+        assert not self.find("Downloads", area=lambda c: c["x"] < 300)
+        self.menu("Main menu", "Downloads")
+        self.wait(dialog=True, page=before["page"], rows=before["rows"])
+        wait_for("download storage", lambda: any("free on this computer" in c["label"]
+                 for c in self.state()["controls"]))
+        assert not self.find("Find a download")
+        assert abs(self.state()["scroll"] - before["scroll"]) < 1
+
     def capture(self, name):
         run("xdotool", "mousemove", 2, 2)
         # GTK's reveal and popover animations finish after the widget is mapped.
@@ -425,7 +436,7 @@ def catalog(origin):
         app.capture("player")
         app.narrow("player", "Start Radio", "Edit labels", "Go to artist", "Go to album")
         app.narrow("minimum-player", "Start Radio", "Edit labels", "Pause", "Seek", "Queue (Ctrl+J)",
-                   size=(560, 400))
+                   size=(480, 400))
         app.key("alt+Left")
         app.page("Collection", heading="Harbor Drive")
         app.click("Options for Static Bloom")
@@ -508,8 +519,10 @@ def catalog(origin):
         app.key("Return")
         wait_for("new label", lambda: membership("Long walks") == [])
         app.page("Collection", heading="Long walks", rows=0)
-        wait_for("new label visible above Downloads", lambda: app.find(
-            "Long walks", area=lambda c: c["x"] < 300 and 240 < c["y"] < 665))
+        player = app.control("Now playing (Ctrl+P)")
+        wait_for("new label visible above the player", lambda: app.find(
+            "Long walks", area=lambda c: c["kind"] == "GtkListBoxRow" and c["x"] < 300
+            and 240 < c["y"] and c["y"] + c["h"] / 2 < player["y"] - player["h"] / 2))
         app.capture("empty-label")
         app.menu("Collection options", "Rename label")
         app.control("Rename", last=True)
@@ -640,12 +653,17 @@ def catalog(origin):
         print("Saved album, local and online artists, artist playback and search passed.")
 
         app.click("Labels", area=lambda c: c["x"] < 300)
-        app.click("Downloads")
-        app.page("Downloads", rows=16)
+        app.wait(ready=16, total=16)
+        assert not app.find("Available offline", area=lambda c: c["kind"] == "GtkImage")
+        app.downloads()
+        app.control("16 of 16 songs on this computer")
         app.capture("downloads")
-        app.narrow("downloads", "Pause sync")
-        app.click("Pause sync")
+        app.narrow("downloads", "Pause", size=(540, 960))
+        app.click("Pause", area=lambda c: c["kind"] == "GtkButton" and c["y"] < app.height - 100)
         app.wait(paused=True)
+        app.control("Resume")
+        app.close_dialog()
+        app.page("Search")
         report(app, origin)
         app.key("ctrl+h")
         app.page("Home")
@@ -663,7 +681,7 @@ def catalog(origin):
         # The folded sidebar must not force the dock below the window.
         # Keep a focused search and the first result accessible when the
         # sidebar switches between pinned and scrolling controls.
-        app.resize(560, 400)
+        app.resize(480, 400)
         app.key("ctrl+l")
 
         def toggle(c):
@@ -680,7 +698,7 @@ def catalog(origin):
         wait_for("only the matching pinned collection", one_result)
         for height in (400, 800, 400):
             if height != app.height:
-                app.resize(560, height)
+                app.resize(480, height)
             app.wait(focus="GtkText")
             field = app.control("Search your library", area=lambda c: c["kind"] == "GtkSearchEntry")
             first = app.control("Liked Songs", area=lambda c: c["kind"] == "GtkListBoxRow")
@@ -708,6 +726,8 @@ def catalog(origin):
         app.wait(track="Glasshouse Tides", playing=True)
         wait_for("offline clock", lambda: app.state()["position"] > .05)
         app.wait(ready=16, total=16)
+        assert not app.find("Offline · Showing saved music")
+        assert not app.find("Available offline", area=lambda c: c["kind"] == "GtkImage")
         app.capture("offline")
         app.click("Edit labels for Glasshouse Tides")
         app.control("Done")
@@ -719,10 +739,11 @@ def catalog(origin):
     with Desktop("music", origin) as app:
         app.page("Home", synced=True, paused=True, playing=False)
         wait_for("label replay after relaunch", lambda: "fixture-7" in membership("Kitchen Morning"))
-        app.click("Downloads")
-        app.control("Resume sync")
-        app.click("Resume sync")
+        app.downloads()
+        app.control("Downloads paused")
+        app.click("Resume")
         app.wait(paused=False)
+        app.close_dialog()
     print("Offline play, persisted pause, durable label replay and resume passed.")
 
 
@@ -864,10 +885,10 @@ def states(origin):
         app.page("Liked Songs", rows=0)
         app.control("No liked songs yet")
         app.capture("empty-liked")
-        app.click("Downloads")
-        app.page("Downloads", rows=0)
-        app.control("No offline music yet")
+        app.downloads()
+        app.control("Save music to listen offline")
         app.capture("empty-downloads")
+        app.close_dialog()
         app.key("ctrl+j")
         app.wait(dialog=True, queue=True)
         app.control("Nothing queued")
@@ -885,8 +906,8 @@ def states(origin):
         fixture_request(origin, {"fail": [], "hold": ["/rest/download"]})
         app.click("Try again")
         app.page("Home", synced=True, offline=False, ready=0, total=15)
-        app.click("Downloads")
-        app.page("Downloads")
+        app.downloads()
+        app.control("0 of 15 songs on this computer")
         app.capture("sync")
         # The launcher must raise the running instance without a second
         # catalog recovery sweeping partial files out from under it.
@@ -895,14 +916,16 @@ def states(origin):
         subprocess.run([BIN], env=app.env, check=True, timeout=10, capture_output=True)
         assert partial.read_bytes() == b"in progress"
         partial.unlink()
-        app.click("Pause sync")
+        app.click("Pause")
         app.wait(paused=True)
         fixture_request(origin, {"hold": []})
         app.capture("sync-paused")
         app.wait(paused=True, ready=0)
-        app.click("Resume sync")
+        app.click("Resume")
         app.wait(paused=False, ready=15, total=15)
-        app.page("Downloads", rows=15)
+        app.control("15 of 15 songs on this computer")
+        app.close_dialog()
+        app.page("Home")
     print("Loading, empty views, Retry and pausing active downloads passed.")
 
 

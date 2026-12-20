@@ -154,16 +154,17 @@ Now Playing and **Ctrl+J** for the play queue. The main menu lists all shortcuts
 
 Long collections, search results and queues scroll continuously. With a list
 focused, use **Ctrl+Home** and **Ctrl+End** to jump to its ends.
-Saved songs download automatically while the app runs. **Downloads** shows
-progress, storage and controls to pause or resume sync. Listen Later stays stream-only until
+Saved songs download automatically while the app runs. Open **Downloads** in
+the main menu for progress, storage and Pause or Resume. Listen Later stays stream-only until
 you save a song. Label changes made offline are kept on this desktop and retried
 on reconnect. The queue and listening position return paused after restart.
 
 Use the [private library gallery](docs/native/TESTING.md#linux) for layout
 reviews with the real catalog and artwork. Run the desktop checks from devbox with
-`buildbox run --big ./scripts/native-local-checks.sh linux`. The driver uses a
-temporary catalog, loopback fixtures, a private display and silent GStreamer
-output. Run `buildbox gate <commit>` before shipping. Install the checked tree
+`buildbox run --big ./scripts/native-local-checks.sh linux`. The checks verify the
+rendered window with the desktop's GTK settings and a private copy of the
+saved catalog. Editing and failure scenarios use disposable data. Run
+`buildbox gate <commit>` before shipping. Install the checked tree
 on mypc with `./scripts/native-install-linux.sh --mypc`. The installer runs
 the release binary through the desktop tests before replacing the per-user
 launcher, icon and executable. Reopen the app after updating. No updater runs.

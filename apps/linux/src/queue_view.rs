@@ -645,7 +645,7 @@ fn append_song_actions(row: &gtk::Box, app: &App, item: &Value) {
     let liked = app.is_liked(&song);
     let title = song["title"].as_str().unwrap_or("Untitled");
     let like = ui::icon_button(
-        "emote-love-symbolic",
+        ui::heart_icon(),
         &format!("{} {title}", if liked { "Unlike" } else { "Like" }),
     );
     ui::set_liked(&like, liked);

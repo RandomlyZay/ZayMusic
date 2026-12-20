@@ -409,25 +409,10 @@ impl App {
         if self.progress == progress {
             return;
         }
-        // New ready songs refresh the rows via DownloadsChanged. Status
-        // changes without a transfer only need to update the header.
-        let update_status =
-            self.progress.paused != progress.paused || self.progress.ready == progress.ready;
+        if let Some(summary) = &self.download_summary {
+            summary.update(&progress);
+        }
         self.progress = progress;
-        self.sidebar.update_downloads(&self.progress);
-        if self.page == "Downloads" && update_status {
-            self.render(true);
-        }
-    }
-    pub(super) fn downloads_changed(&mut self, ready: HashSet<String>) {
-        if self.track_status.borrow().downloaded != ready {
-            self.track_status.borrow_mut().downloaded = ready;
-            if self.page == "Downloads" {
-                self.reload();
-            } else {
-                self.refresh_download_icons();
-            }
-        }
     }
 }
 

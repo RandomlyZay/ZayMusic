@@ -8,6 +8,11 @@ if [[ -z ${ZAY_LINUX_BINARY:-} ]]; then
   ./scripts/native-linux-cargo.sh build --locked --release -p zaymusic-linux
   export ZAY_LINUX_BINARY="$PWD/target/release/zaymusic-linux"
 fi
+# Exercise the installed GTK settings and renderer before setting the
+# deterministic environment used for destructive and failure scenarios.
+if [[ $# -eq 0 ]]; then
+  ./scripts/native-linux-library.py --check --binary "$ZAY_LINUX_BINARY"
+fi
 profile=$(mktemp -d)
 trap 'rm -rf "$profile"' EXIT
 export XDG_CONFIG_HOME="$profile/config" XDG_DATA_HOME="$profile/data" XDG_CACHE_HOME="$profile/cache"

@@ -10,6 +10,30 @@ use zay_core::NativeCore;
 
 pub const CSS: &str = include_str!("style.css");
 
+// Desktop themes may recolor the round button without recoloring its glyph.
+// Keep those two colors together, scoped to the two playback controls.
+pub fn install_play_colors() {
+    let Some(display) = gdk::Display::default() else {
+        return;
+    };
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(
+        "window.main-window button.play-hero { background: #1ed760; }
+         window.main-window button.play-hero:hover { background: #49e87e; }
+         window.main-window button.play-main { background: #fafafa; }
+         window.main-window button.play-main:hover { background: #dedede; }
+         window.main-window button.play-main image, window.main-window button.play-hero image {
+             color: #070807; -gtk-icon-size: 24px;
+         }
+         window.main-window button.play-hero image { -gtk-icon-size: 28px; }",
+    );
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_USER,
+    );
+}
+
 /// What an artwork tile depicts; selects the placeholder glyph and shape.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Art {
@@ -41,7 +65,7 @@ impl Art {
             Art::Playlist => "view-list-bullet-symbolic",
             Art::Genre => "starred-symbolic",
             Art::Later => "document-open-recent-symbolic",
-            Art::Liked => "emote-love-symbolic",
+            Art::Liked => heart_icon(),
             Art::Other => "folder-music-symbolic",
         }
     }
@@ -405,10 +429,27 @@ pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
     button
 }
 
+// Some desktop themes supply a heart under a different symbolic name.
+pub fn heart_icon() -> &'static str {
+    if let Some(display) = gdk::Display::default() {
+        let theme = gtk::IconTheme::for_display(&display);
+        for name in [
+            "emote-love-symbolic",
+            "heart-filled-symbolic",
+            "love-symbolic",
+        ] {
+            if theme.has_icon(name) {
+                return name;
+            }
+        }
+    }
+    "emblem-favorite-symbolic"
+}
+
 /// Use shape as well as color to distinguish an existing like.
 pub fn set_liked(button: &gtk::Button, liked: bool) {
     if liked {
-        button.set_icon_name("emote-love-symbolic");
+        button.set_icon_name(heart_icon());
         button.add_css_class("liked");
     } else {
         const OUTLINE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"><path d="M12 21 3.8 12.8C-2 6.4 6.4-1.4 12 5.2c5.6-6.6 14 1.2 8.2 7.6Z" fill="none" stroke="#eee" stroke-width="2.2" stroke-linejoin="round"/></svg>"##;

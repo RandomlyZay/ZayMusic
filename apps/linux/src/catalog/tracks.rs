@@ -22,7 +22,15 @@ enum Content {
 #[derive(Clone, Default)]
 pub(crate) struct ScrollPosition {
     offset: f64,
-    anchor: Option<(u32, String, f64)>,
+    anchor: Option<RowAnchor>,
+}
+
+#[derive(Clone)]
+struct RowAnchor {
+    position: u32,
+    id: String,
+    top: f64,
+    focused: bool,
 }
 
 fn track_at(model: &gtk::SelectionModel, slot: u32) -> Option<String> {
@@ -34,24 +42,27 @@ fn track_at(model: &gtk::SelectionModel, slot: u32) -> Option<String> {
     track.item["id"].as_str().map(str::to_owned)
 }
 
+fn row_position(row: &gtk::Widget, list: &gtk::ListView) -> Option<(u32, f64)> {
+    if !row.is_mapped() {
+        return None;
+    }
+    let pos = row
+        .first_child()?
+        .widget_name()
+        .strip_prefix("catalog-row:")?
+        .parse()
+        .ok()?;
+    let top = f64::from(row.compute_bounds(list)?.y());
+    Some((pos, top))
+}
+
 fn visible_row(list: &gtk::ListView, target: Option<u32>) -> Option<(u32, f64)> {
     let mut current = list.first_child();
     while let Some(row) = current {
         current = row.next_sibling();
-        if !row.is_mapped() {
-            continue;
-        }
-        let Some(line) = row.first_child() else {
+        let Some((pos, top)) = row_position(&row, list) else {
             continue;
         };
-        let Some(pos) = line
-            .widget_name()
-            .strip_prefix("catalog-row:")
-            .and_then(|s| s.parse().ok())
-        else {
-            continue;
-        };
-        let top = f64::from(row.compute_bounds(list)?.y());
         if target.map_or(top >= 0., |t| t == pos) {
             return Some((pos, top));
         }
@@ -67,9 +78,18 @@ impl ScrollPosition {
             .and_downcast::<gtk::ListView>()
             .filter(|_| offset > 0.)
             .and_then(|list| {
-                let (pos, y) = visible_row(&list, None)?;
-                let id = track_at(&list.model()?, pos)?;
-                Some((pos, id, y))
+                let focus = list
+                    .focus_child()
+                    .and_then(|row| row_position(&row, &list))
+                    .filter(|(_, y)| *y >= 0. && *y < f64::from(list.height()));
+                let (position, top) = focus.or_else(|| visible_row(&list, None))?;
+                let id = track_at(&list.model()?, position)?;
+                Some(RowAnchor {
+                    position,
+                    id,
+                    top,
+                    focused: focus.is_some(),
+                })
             });
         Self { offset, anchor }
     }
@@ -80,8 +100,15 @@ impl ScrollPosition {
             adjustment.set_value(0.);
             return;
         }
-        if let (Some((position, id, top)), Some(list)) =
-            (self.anchor, scroll.child().and_downcast::<gtk::ListView>())
+        if let (
+            Some(RowAnchor {
+                position,
+                id,
+                top,
+                focused,
+            }),
+            Some(list),
+        ) = (self.anchor, scroll.child().and_downcast::<gtk::ListView>())
         {
             let position = list.model().and_then(|model| {
                 let same = |&pos: &u32| track_at(&model, pos).as_deref() == Some(&id);
@@ -90,19 +117,27 @@ impl ScrollPosition {
                     .or_else(|| (0..model.n_items()).find(same))
             });
             if let Some(pos) = position {
-                list.scroll_to(pos, gtk::ListScrollFlags::empty(), None);
+                // A new ListView has no viewport until its first allocation. Asking
+                // GTK for a row earlier loses the request when focus enters the header.
+                let requested = std::cell::Cell::new(false);
                 list.add_tick_callback(move |list, _| {
-                    let weak = list.downgrade();
-                    glib::idle_add_local_once(move || {
-                        let Some(list) = weak.upgrade().filter(|w| w.is_mapped()) else {
-                            return;
+                    if list.height() <= 0 {
+                        return glib::ControlFlow::Continue;
+                    }
+                    if !requested.replace(true) {
+                        let flags = if focused {
+                            gtk::ListScrollFlags::FOCUS
+                        } else {
+                            gtk::ListScrollFlags::empty()
                         };
-                        if let (Some((_, y)), Some(adj)) =
-                            (visible_row(&list, Some(pos)), list.vadjustment())
-                        {
-                            adj.set_value(adj.value() + y - top);
-                        }
-                    });
+                        list.scroll_to(pos, flags, None);
+                        return glib::ControlFlow::Continue;
+                    }
+                    if let (Some((_, y)), Some(adj)) =
+                        (visible_row(list, Some(pos)), list.vadjustment())
+                    {
+                        adj.set_value(adj.value() + y - top);
+                    }
                     glib::ControlFlow::Break
                 });
                 return;
@@ -115,35 +150,15 @@ impl ScrollPosition {
 struct Rows {
     input: Sender<Msg>,
     art: ui::ArtLoader,
-    status: Rc<RefCell<TrackStatus>>,
+    playing_id: Rc<RefCell<String>>,
     len: usize,
     album: bool,
     search: bool,
-    downloads: bool,
     selecting: bool,
     editing_order: bool,
 }
 
 impl App {
-    // A completed download must not steal the focus or close a popover.
-    pub(crate) fn refresh_download_icons(&self) {
-        fn update(root: &gtk::Widget, ready: &HashSet<String>) {
-            let mut child = root.first_child();
-            while let Some(widget) = child {
-                if let Some(id) = widget.widget_name().strip_prefix("offline:") {
-                    widget.set_visible(ready.contains(id));
-                } else {
-                    update(&widget, ready);
-                }
-                child = widget.next_sibling();
-            }
-        }
-        update(
-            self.scroll.upcast_ref(),
-            &self.track_status.borrow().downloaded,
-        );
-    }
-
     fn describe_track(&self, item: &Value) -> Track {
         let kind = self.row_kind(item);
         let menu = if self.selecting || self.editing_order {
@@ -291,11 +306,10 @@ impl Rows {
         Self {
             input: app.input.clone(),
             art: app.art.clone(),
-            status: app.track_status.clone(),
+            playing_id: app.playing_id.clone(),
             len: app.rows.len(),
             album: matches!(app.context["kind"].as_str(), Some("albums" | "newAlbums")),
             search: app.page == "Search" && !app.resolved(),
-            downloads: app.page == "Downloads",
             selecting: app.selecting,
             editing_order: app.editing_order,
         }
@@ -377,7 +391,7 @@ impl Rows {
         }
         if song {
             heading.set_widget_name(&format!("track:{id}"));
-            if id == self.status.borrow().playing {
+            if id == self.playing_id.borrow().as_str() {
                 heading.add_css_class("now-playing");
             }
         }
@@ -438,15 +452,6 @@ impl Rows {
                 let explicit = ui::label("E", &["badge"]);
                 explicit.set_tooltip_text(Some("Explicit"));
                 line.append(&explicit);
-            }
-            if !self.downloads && !id.starts_with("yt:") {
-                let icon = gtk::Image::from_icon_name("folder-download-symbolic");
-                icon.set_widget_name(&format!("offline:{id}"));
-                icon.set_visible(self.status.borrow().downloaded.contains(id));
-                icon.add_css_class("downloaded");
-                icon.set_tooltip_text(Some("Available offline"));
-                icon.update_property(&[gtk::accessible::Property::Label("Available offline")]);
-                line.append(&icon);
             }
             let duration = item["duration"].as_f64().unwrap_or(0.);
             let time = ui::label(

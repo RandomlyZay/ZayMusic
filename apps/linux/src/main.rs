@@ -6,6 +6,7 @@ mod audio_source;
 mod audio_tail;
 mod catalog;
 mod controls;
+mod download_summary;
 mod home;
 mod labels;
 mod library;
@@ -41,6 +42,10 @@ use zay_core::NativeCore;
 
 const SERVER: &str = "https://fedora-server.tailfc5dc.ts.net:8445";
 const PLAYBACK: &str = r#"{"view":"playback"}"#;
+const APP_ID: &str = "io.zaymusic.Native";
+// A rotated 1080p display at 200% scale is only 540 logical pixels wide.
+// Leave space for client-side decorations when tiling on that display.
+const MIN_SIZE: (i32, i32) = (480, 400);
 
 struct App {
     core: Arc<NativeCore>,
@@ -92,7 +97,8 @@ struct App {
     writes: HashSet<String>,
     downloads: offline::Offline,
     progress: offline::Progress,
-    track_status: std::rc::Rc<std::cell::RefCell<catalog::TrackStatus>>,
+    download_summary: Option<download_summary::Summary>,
+    playing_id: std::rc::Rc<std::cell::RefCell<String>>,
 
     player: gst::Element,
     tail: tail::Tail,
@@ -162,8 +168,9 @@ enum Msg {
     CachedLibrary(library::Snapshot),
     Synced(u64, Result<Option<library::Snapshot>, String>),
     SyncProgress(offline::Progress),
-    PauseDownloads(bool),
-    DownloadsChanged(HashSet<String>),
+    ToggleDownloads,
+    ShowDownloads,
+    DownloadsClosed,
     LibraryCommand(Value),
     LibraryDone(Value, Value),
     WriteFinished(String),
@@ -248,18 +255,19 @@ impl SimpleComponent for App {
     view! {
         adw::ApplicationWindow {
             set_title: Some("ZayMusic"),
-            set_icon_name:Some("io.zaymusic.Native"),
+            set_icon_name:Some(APP_ID),
             set_default_width:1260, set_default_height:820,
-            set_size_request:(560,400),
+            set_size_request:(MIN_SIZE.0, MIN_SIZE.1),
             add_css_class:"main-window",
             gtk::Box {
                 set_orientation:gtk::Orientation::Vertical,
                 #[local_ref] split -> adw::OverlaySplitView {
                     set_vexpand:true, set_min_sidebar_width:280., set_max_sidebar_width:340., set_sidebar_width_fraction:0.24,
+                    // AdwOverlaySplitView already owns .sidebar-pane and .content-pane.
+                    // Applying them twice lets a theme's sidebar shadow cover the page.
                     #[wrap(Some)] set_sidebar = &adw::ToolbarView {
-                        add_css_class:"sidebar-pane",
+                        add_css_class:"zay-library",
                         add_top_bar = &adw::HeaderBar {
-                            set_show_end_title_buttons:false,
                             #[wrap(Some)] set_title_widget = &gtk::Box {
                                 set_spacing:9,
                                 gtk::Image { set_paintable: Some(&logo), set_pixel_size:30 },
@@ -272,9 +280,8 @@ impl SimpleComponent for App {
                         },
                     },
                     #[wrap(Some)] set_content = &adw::ToolbarView {
-                        add_css_class:"content-pane",
+                        add_css_class:"zay-content",
                         add_top_bar = &adw::HeaderBar {
-                            set_show_start_title_buttons:false,
                             pack_start = &gtk::Button {
                                 set_icon_name:"sidebar-show-symbolic", set_tooltip_text:Some("Toggle library (Ctrl+L)"),
                                 connect_clicked=>Msg::ToggleSidebar
@@ -290,6 +297,7 @@ impl SimpleComponent for App {
                             #[wrap(Some)] set_title_widget = &adw::Clamp {
                                 set_maximum_size:500, set_hexpand:true,
                                 #[local_ref] search -> gtk::SearchEntry {
+                                    set_width_chars:8,
                                     set_hexpand:true, set_placeholder_text:Some("Search or paste a YouTube link"),
                                     set_tooltip_text:Some("Search (Ctrl+K)"), set_search_delay:240,
                                     connect_search_changed[sender] => move |entry| sender.input(Msg::Search(entry.text().to_string(), false)),
@@ -300,12 +308,12 @@ impl SimpleComponent for App {
                                 set_icon_name:"open-menu-symbolic", set_tooltip_text:Some("Main menu"),
                                 set_menu_model:Some(&primary_menu), set_primary:true
                             },
-                        },
-                        add_top_bar = &adw::Banner {
-                            #[watch] set_title: if model.library.snapshot.is_none() { "Can’t connect to your library" } else { "Offline · Showing saved music" },
-                            #[watch] set_revealed:(model.offline || model.library.offline)
-                                && !(model.page == "Home" && model.library.offline && model.library.snapshot.is_none() && model.rows.is_empty()),
-                            set_button_label:Some("Retry"), connect_button_clicked=>Msg::Sync
+                            // A full search entry can otherwise consume every draggable
+                            // pixel between the navigation and window buttons.
+                            pack_end = &gtk::WindowHandle {
+                                set_widget_name:"window-drag",
+                                set_width_request:32,
+                            },
                         },
                         #[wrap(Some)] set_content = &gtk::Box {
                             set_orientation:gtk::Orientation::Vertical,
@@ -341,6 +349,7 @@ impl SimpleComponent for App {
             NativeCore::with_labels(server.clone(), directory.to_string_lossy().into_owned())
                 .expect("Initialize ZayMusic catalog");
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+        ui::install_play_colors();
         let input = sender.input_sender().clone();
         let audio = playback::engine(&core, &input);
         let logo = gtk::gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!(
@@ -404,7 +413,8 @@ impl SimpleComponent for App {
             writes: HashSet::new(),
             downloads: offline::Offline::new(core.clone(), directory, input.clone()),
             progress: offline::Progress::default(),
-            track_status: Default::default(),
+            download_summary: None,
+            playing_id: Default::default(),
             stream_epoch: audio.epoch,
             player: audio.player,
             _bus_watch: audio.watch,
@@ -468,10 +478,10 @@ impl SimpleComponent for App {
         }
         root.bind_property("default-width", &model.search, "placeholder-text")
             .transform_to(|_, width: i32| {
-                Some(if (1..=580).contains(&width) {
-                    "Search or paste a link"
-                } else {
-                    "Search or paste a YouTube link"
+                Some(match width {
+                    1..=550 => "Search",
+                    551..=620 => "Search or paste a link",
+                    _ => "Search or paste a YouTube link",
                 })
             })
             .sync_create()
@@ -497,7 +507,7 @@ impl SimpleComponent for App {
             let state = parse(&text);
             if let (Some(w), Some(h)) = (state["width"].as_i64(), state["height"].as_i64()) {
                 if let (Ok(width), Ok(height)) = (i32::try_from(w), i32::try_from(h)) {
-                    if width >= 560 && height >= 400 {
+                    if width >= MIN_SIZE.0 && height >= MIN_SIZE.1 {
                         root.set_default_size(width, height);
                     }
                 }
@@ -585,8 +595,12 @@ impl SimpleComponent for App {
             Msg::CachedLibrary(snapshot) => self.cached_library(snapshot),
             Msg::Synced(id, result) => self.synced(id, result),
             Msg::SyncProgress(progress) => self.sync_progress(progress),
-            Msg::PauseDownloads(paused) => self.downloads.pause(paused),
-            Msg::DownloadsChanged(ids) => self.downloads_changed(ids),
+            Msg::ToggleDownloads => self.downloads.pause(!self.progress.paused),
+            Msg::ShowDownloads => self.show_downloads(),
+            Msg::DownloadsClosed => {
+                self.download_summary = None;
+                self.downloads.show_storage(false);
+            }
             Msg::LibraryCommand(command) => self.library_command(command),
             Msg::LibraryDone(command, result) => self.library_done(command, result),
             Msg::WriteFinished(key) => {
@@ -736,7 +750,8 @@ fn data_directory(server: &str) -> PathBuf {
 fn main() {
     let server = std::env::var("ZAY_SERVER").unwrap_or_else(|_| SERVER.into());
     let directory = data_directory(&server);
-    let app = RelmApp::new("io.zaymusic.Native");
+    glib::set_application_name("ZayMusic");
+    let app = RelmApp::new(APP_ID);
     relm4::set_global_css(&format!("{}\n{}\n{}", ui::CSS, home::CSS, artist::CSS));
     app.run::<App>((server, directory));
 }

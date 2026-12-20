@@ -26,7 +26,6 @@ const RETRY_DELAYS: [Duration; 4] = [
     Duration::from_secs(60),
 ];
 const MAX_ATTEMPTS: usize = RETRY_DELAYS.len() + 1;
-const NOTICE_INTERVAL: Duration = Duration::from_secs(1);
 const PAUSE_KEY: &str = "downloads.paused";
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -35,9 +34,17 @@ pub(super) struct Progress {
     pub(super) ready: usize,
     pub(super) paused: bool,
     pub(super) status: String,
+    pub(super) storage: Option<Storage>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Storage {
+    pub(super) used: Option<u64>,
+    pub(super) free: Option<u64>,
 }
 
 enum Event {
+    ShowStorage(bool),
     Update(Arc<Value>, bool),
     Disconnected,
     Pause(bool),
@@ -79,6 +86,10 @@ impl Offline {
     pub(super) fn disconnected(&self) {
         let _ = self.events.send(Event::Disconnected);
     }
+    pub(super) fn show_storage(&self, visible: bool) {
+        let _ = self.events.send(Event::ShowStorage(visible));
+    }
+
     pub(super) fn pause(&self, paused: bool) {
         let _ = self.events.send(Event::Pause(paused));
     }
@@ -138,9 +149,6 @@ fn run(
     }
     drop(sender);
 
-    let last_notice = Instant::now()
-        .checked_sub(NOTICE_INTERVAL)
-        .unwrap_or_else(Instant::now);
     let mut engine = Engine {
         core,
         data_dir,
@@ -153,8 +161,7 @@ fn run(
         retries: RetryTracker::default(),
         in_flight: HashSet::new(),
         last_progress: None,
-        last_notice,
-        notice_pending: true,
+        show_storage: false,
         retry_now: false,
         online: false,
     };
@@ -211,8 +218,7 @@ struct Engine {
     retries: RetryTracker,
     in_flight: HashSet<String>,
     last_progress: Option<Progress>,
-    last_notice: Instant,
-    notice_pending: bool,
+    show_storage: bool,
     retry_now: bool,
     online: bool,
 }
@@ -220,6 +226,10 @@ struct Engine {
 impl Engine {
     fn handle(&mut self, event: Event) -> bool {
         match event {
+            Event::ShowStorage(visible) => {
+                self.show_storage = visible;
+                true
+            }
             Event::Disconnected => {
                 self.online = false;
                 true
@@ -227,7 +237,6 @@ impl Engine {
             Event::Update(value, online) => {
                 if let Some(snapshot) = parse_snapshot(&value) {
                     self.online = online;
-                    self.request_notice();
                     if self
                         .snapshot
                         .as_ref()
@@ -250,19 +259,16 @@ impl Engine {
                         self.retries.reset();
                         self.retry_now = true;
                     }
-                    self.request_notice();
                 }
                 true
             }
             Event::Retry => {
                 self.retries.reset();
                 self.retry_now = true;
-                self.request_notice();
                 true
             }
             Event::Done(id) => {
                 self.in_flight.remove(&id);
-                self.request_notice();
                 true
             }
             Event::Stop => {
@@ -273,28 +279,18 @@ impl Engine {
     }
 
     fn next_timeout(&self) -> Option<Duration> {
+        if !self.online || self.paused {
+            return None;
+        }
         let now = Instant::now();
-        let mut deadline: Option<Instant> = None;
-        let mut consider = |at: Instant| {
-            deadline = Some(match deadline {
-                Some(current) => current.min(at),
-                None => at,
-            });
-        };
-        if self.online && !self.paused {
-            if let Some(due) = self.retries.next_due(now) {
-                consider(due);
-            }
-        }
-        if self.notice_pending {
-            consider(self.last_notice + NOTICE_INTERVAL);
-        }
-        deadline.map(|at| at.saturating_duration_since(now))
+        self.retries
+            .next_due(now)
+            .map(|at| at.saturating_duration_since(now))
     }
 
     fn reconcile(&mut self, now: Instant) {
         let snapshot = self.snapshot.take();
-        let mut marks = if snapshot.is_some() || self.notice_pending {
+        let mut marks = if snapshot.is_some() {
             match self.read_marks() {
                 Some(marks) => marks,
                 None => {
@@ -306,6 +302,7 @@ impl Engine {
             HashMap::new()
         };
         let mut batch = Batch::default();
+        let free;
 
         if let Some(snapshot) = snapshot.as_ref() {
             // Only explicit server removals and stream-only IDs retire files.
@@ -314,16 +311,11 @@ impl Engine {
             } else {
                 Vec::new()
             };
-            let mut retired = false;
             for id in obsolete {
                 self.retries.forget(std::iter::once(id.clone()));
                 if self.core.delete_download(id.clone()).is_ok() {
                     marks.remove(&id);
-                    retired = true;
                 }
-            }
-            if retired {
-                self.request_notice();
             }
 
             let settled: Vec<String> = snapshot
@@ -354,20 +346,19 @@ impl Engine {
             } else {
                 self.retries.blocked(now)
             };
-            let free = free_space(&self.data_dir);
+            free = free_space(&self.data_dir);
             batch = schedule(
                 &snapshot.tracks,
                 &marks,
                 &self.in_flight,
                 &attempted,
-                free,
+                free.unwrap_or(0),
                 self.paused || !self.online,
                 CONCURRENCY,
             );
 
             if !self.paused && !batch.songs.is_empty() {
                 let available = CONCURRENCY.saturating_sub(self.in_flight.len());
-                let mut dispatched = 0;
                 for track in batch.songs.iter().take(available) {
                     if self.in_flight.contains(&track.id) {
                         continue;
@@ -387,15 +378,13 @@ impl Engine {
                         self.in_flight.remove(&track.id);
                         break;
                     }
-                    dispatched += 1;
-                }
-                if dispatched > 0 {
-                    self.request_notice();
                 }
                 self.retry_now = false;
             } else if !snapshot.tracks.is_empty() || self.retry_now {
                 self.retry_now = false;
             }
+        } else {
+            free = free_space(&self.data_dir);
         }
 
         let total = snapshot
@@ -408,13 +397,24 @@ impl Engine {
             progress_status(snapshot.is_some(), total, &batch, self.paused, retry_due)
         };
         self.snapshot = snapshot;
+        // Only the open summary needs a storage query. Report the actual bytes
+        // in the audio catalog, including playable files being replaced.
+        let storage = self.show_storage.then(|| Storage {
+            used: self
+                .core
+                .storage_stats()
+                .ok()
+                .and_then(|stats| serde_json::from_str::<Value>(&stats).ok())
+                .and_then(|stats| stats["readyBytes"].as_u64()),
+            free,
+        });
         self.emit_progress(Progress {
             total,
             ready: batch.ready,
             paused: self.paused,
             status,
+            storage,
         });
-        self.flush_notice(now, &marks);
     }
 
     fn read_marks(&self) -> Option<HashMap<String, Mark>> {
@@ -438,26 +438,6 @@ impl Engine {
         }
     }
 
-    fn request_notice(&mut self) {
-        self.notice_pending = true;
-    }
-
-    fn flush_notice(&mut self, now: Instant, marks: &HashMap<String, Mark>) {
-        if !self.notice_pending {
-            return;
-        }
-        if now.saturating_duration_since(self.last_notice) >= NOTICE_INTERVAL {
-            let ready = marks
-                .iter()
-                .filter(|(_, mark)| mark.ready())
-                .map(|(id, _)| id.clone())
-                .collect();
-            self.tx.emit(Msg::DownloadsChanged(ready));
-            self.last_notice = now;
-            self.notice_pending = false;
-        }
-    }
-
     fn emit_progress(&mut self, progress: Progress) {
         if self.last_progress.as_ref() != Some(&progress) {
             self.last_progress = Some(progress.clone());
@@ -470,16 +450,13 @@ fn parse_stored_pause(value: &str) -> bool {
     matches!(value.trim(), "true" | "1" | "\"true\"")
 }
 
-fn free_space(path: &Path) -> u64 {
+fn free_space(path: &Path) -> Option<u64> {
     use relm4::gtk::gio::{self, prelude::FileExt};
-    let file = gio::File::for_path(path);
-    let Ok(info) = file.query_filesystem_info("filesystem::free", gio::Cancellable::NONE) else {
-        return 0;
-    };
-    if !info.has_attribute("filesystem::free") {
-        return 0;
-    }
-    info.attribute_uint64("filesystem::free")
+    let info = gio::File::for_path(path)
+        .query_filesystem_info("filesystem::free", gio::Cancellable::NONE)
+        .ok()?;
+    info.has_attribute("filesystem::free")
+        .then(|| info.attribute_uint64("filesystem::free"))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

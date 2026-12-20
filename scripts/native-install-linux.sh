@@ -46,5 +46,17 @@ gtk-update-icon-cache --quiet --ignore-theme-index "$data/icons/hicolor"
 cmp "$ZAY_LINUX_BINARY" "$bin"
 cmp apps/linux/io.zaymusic.Native.svg "$icon"
 desktop-file-validate "$desktop"
+# Check the same display name and executable that GNOME obtains from GIO.
+python3 - "$desktop" "$bin" <<'PY'
+from pathlib import Path
+import sys
+from gi.repository import Gio, GLib
+
+entry, binary = map(Path, sys.argv[1:])
+app = next((item for item in Gio.AppInfo.get_all() if item.get_id() == entry.name), None)
+if (not app or app.get_display_name() != "ZayMusic" or
+        not entry.samefile(app.get_filename()) or GLib.shell_parse_argv(app.get_commandline())[1] != [str(binary)]):
+    raise SystemExit("The installed launcher did not resolve to ZayMusic")
+PY
 printf 'Installed ZayMusic %s\n' "$ZAY_REVISION"
 sha256sum "$bin"

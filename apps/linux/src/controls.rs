@@ -13,6 +13,7 @@ pub(super) fn main_menu(window: &adw::ApplicationWindow, tx: &Sender<Msg>) -> gi
     let sections = [
         &[("Browse music", "browse"), ("Recently played", "history")][..],
         &[
+            ("Downloads", "downloads"),
             ("Keyboard shortcuts", "shortcuts"),
             ("Report a problem", "report"),
         ][..],
@@ -24,6 +25,7 @@ pub(super) fn main_menu(window: &adw::ApplicationWindow, tx: &Sender<Msg>) -> gi
             let tx = tx.clone();
             action.connect_activate(move |_, _| {
                 tx.emit(match key {
+                    "downloads" => Msg::ShowDownloads,
                     "shortcuts" => Msg::Shortcuts,
                     "report" => Msg::Report,
                     "browse" => Msg::Page("Browse".into()),
@@ -225,6 +227,7 @@ fn describe(button: &impl IsA<gtk::Button>, text: &str) {
 
 fn action(icon: &str, tip: &str, tx: &Sender<Msg>, msg: fn() -> Msg) -> gtk::Button {
     let b = ui::icon_button(icon, tip);
+    b.set_size_request(44, 44);
     let tx = tx.clone();
     b.connect_clicked(move |_| tx.emit(msg()));
     b
@@ -232,6 +235,7 @@ fn action(icon: &str, tip: &str, tx: &Sender<Msg>, msg: fn() -> Msg) -> gtk::But
 fn toggle(icon: &str, tip: &str, tx: &Sender<Msg>, msg: fn() -> Msg) -> gtk::ToggleButton {
     let b = gtk::ToggleButton::new();
     b.set_icon_name(icon);
+    b.set_size_request(44, 44);
     b.set_tooltip_text(Some(tip));
     b.set_valign(gtk::Align::Center);
     b.update_property(&[gtk::accessible::Property::Label(tip)]);
@@ -285,7 +289,7 @@ impl PlayerBar {
         info.set_child(Some(&names));
         let input = tx.clone();
         info.connect_clicked(move |_| input.emit(Msg::NowPlaying));
-        let like = action("emote-love-symbolic", "Like", tx, || {
+        let like = action(ui::heart_icon(), "Like", tx, || {
             Msg::Action(serde_json::Value::Null, "like".into())
         });
         like.set_margin_end(9);
@@ -303,6 +307,8 @@ impl PlayerBar {
             Msg::Repeat
         });
         let play = action("media-playback-start-symbolic", "Play", tx, || Msg::Toggle);
+        play.remove_css_class("flat");
+        play.add_css_class("opaque");
         play.add_css_class("play-main");
         let busy = gtk::Spinner::new();
         let overlay = gtk::Overlay::new();

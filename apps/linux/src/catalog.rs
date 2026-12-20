@@ -1,17 +1,11 @@
 //! Desktop presentation of the native catalog. Each page can redraw its
 //! contents without replacing a focused search field or a moving transport.
-use super::{adw, gio, glib, gtk, json, songs, title, ui, App, Art, Msg, Value};
+use super::{adw, glib, gtk, json, songs, title, ui, App, Art, Msg, Value};
 use adw::prelude::*;
 use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 mod tracks;
 pub(crate) use tracks::ScrollPosition;
-
-#[derive(Default)]
-pub(super) struct TrackStatus {
-    pub(super) playing: String,
-    pub(super) downloaded: HashSet<String>,
-}
 
 // Short, mixed sections fit directly in a ListBox. Large collections give
 // the scroller a ListView so GTK can recycle rows as the user scrolls.
@@ -118,7 +112,6 @@ impl App {
                 "Search" => "Searching…",
                 "Collection" if self.context["kind"] == "artists" => "Loading artist…",
                 "Collection" => "Loading collection…",
-                "Downloads" => "Checking downloads…",
                 _ => "Loading your library…",
             };
             let caption = ui::label(hint, &["dim"]);
@@ -133,7 +126,7 @@ impl App {
             self.status_page(
                 "network-offline-symbolic",
                 "Your first sync needs a connection",
-                "Connect to Tailscale to load your music. Saved songs will be available offline after they download.",
+                "Connect to Tailscale to load your music.",
                 Some(("Try again", Msg::Sync)),
             );
         } else if !self.status.is_empty() {
@@ -220,13 +213,7 @@ impl App {
             && !self.source_rows.is_empty()
             && (matches!(
                 self.page.as_str(),
-                "Liked Songs"
-                    | "Mix"
-                    | "Listen Later"
-                    | "Downloads"
-                    | "Songs"
-                    | "Recent Songs"
-                    | "Shelf"
+                "Liked Songs" | "Mix" | "Listen Later" | "Songs" | "Recent Songs" | "Shelf"
             ) || self.page == "Collection" && self.context["kind"] == "playlists");
         let key = if search {
             format!("search:{}", self.search_filter)
@@ -265,11 +252,7 @@ impl App {
             self.page_bar.append(&strip);
         } else if can_find {
             let entry = gtk::SearchEntry::new();
-            entry.set_placeholder_text(Some(if self.page == "Downloads" {
-                "Find a download"
-            } else {
-                "Find in this list"
-            }));
+            entry.set_placeholder_text(Some("Find in this list"));
             entry.set_tooltip_text(Some("Find in this list"));
             entry.set_search_delay(130);
             entry.set_hexpand(true);
@@ -307,6 +290,7 @@ impl App {
         list.set_selection_mode(gtk::SelectionMode::None);
         list.add_css_class("boxed-list");
         for (page, label, icon) in [
+            ("Downloads", "Downloads", "folder-download-symbolic"),
             ("Songs", "All songs", "audio-x-generic-symbolic"),
             ("All Albums", "All albums", "media-optical-symbolic"),
             ("All Artists", "All artists", "avatar-default-symbolic"),
@@ -334,7 +318,13 @@ impl App {
             row.add_prefix(&gtk::Image::from_icon_name(icon));
             row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
             let tx = self.input.clone();
-            row.connect_activated(move |_| tx.emit(Msg::Page(page.into())));
+            row.connect_activated(move |_| {
+                tx.emit(if page == "Downloads" {
+                    Msg::ShowDownloads
+                } else {
+                    Msg::Page(page.into())
+                })
+            });
             list.append(&row);
         }
         self.body.append(&list);
@@ -388,7 +378,7 @@ impl App {
                 return;
             }
             let msg = if self.offline {
-                "Only saved results are available offline."
+                "No saved music matched. Reconnect to search online."
             } else {
                 "Try another spelling or change the filter."
             };
@@ -517,9 +507,7 @@ impl App {
     }
     fn collection(&self) {
         let mut header = self.body.clone();
-        if self.page == "Downloads" {
-            self.download_header();
-        } else if matches!(
+        if matches!(
             self.page.as_str(),
             "Collection" | "Liked Songs" | "Listen Later" | "Mix"
         ) || self.resolved()
@@ -602,18 +590,6 @@ impl App {
                         "No songs in common",
                         "Switch to Match any to hear music from every selected label.",
                     ),
-                    "Downloads" if self.progress.total > 0 && self.progress.paused => (
-                        "Downloads paused",
-                        "Choose Resume to continue saving songs to this desktop.",
-                    ),
-                    "Downloads" if self.progress.total > 0 => (
-                        "Preparing offline music",
-                        "Songs will appear here as they finish downloading.",
-                    ),
-                    "Downloads" => (
-                        "No offline music yet",
-                        "Songs you save to labels or albums download automatically.",
-                    ),
                     "Recent Songs" => (
                         "No listening history yet",
                         "Songs you play will appear here.",
@@ -624,9 +600,7 @@ impl App {
             if label {
                 self.body.append(&self.collection_actions());
             }
-            let action = (self.find.is_empty()
-                && self.page != "Mix"
-                && !(self.page == "Downloads" && self.progress.total > 0))
+            let action = (self.find.is_empty() && self.page != "Mix")
                 .then_some(("Find music", Msg::Page("Search".into())));
             let block = self.empty_block(None, name, message);
             if let Some((text, msg)) = action {
@@ -641,60 +615,6 @@ impl App {
             header.append(&actions);
         }
         self.show_tracks(&[]);
-    }
-    fn download_header(&self) {
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let heading = ui::label("Downloads", &["page-title"]);
-        heading.set_hexpand(true);
-        line.append(&heading);
-        let paused = self.progress.paused;
-        let total = self.progress.total;
-        if total > 0 || paused {
-            let tx = self.input.clone();
-            let toggle = ui::text_button(
-                if paused { "Resume sync" } else { "Pause sync" },
-                move || tx.emit(Msg::PauseDownloads(!paused)),
-            );
-            toggle.set_tooltip_text(Some(if paused {
-                "Resume automatic downloads of albums and labeled songs"
-            } else {
-                "Pause automatic downloads and keep your offline music"
-            }));
-            line.append(&toggle);
-        }
-        self.body.append(&line);
-        let bytes = self.extra["readyBytes"].as_u64().unwrap_or(0);
-        let folder = gio::File::for_path(glib::user_data_dir());
-        let free = folder
-            .query_filesystem_info("filesystem::free", gio::Cancellable::NONE)
-            .ok()
-            .map(|i| i.attribute_uint64("filesystem::free"));
-        let ready = self.progress.ready;
-        let status = if paused {
-            "Downloads paused".to_owned()
-        } else if self.progress.status == "Syncing your library" {
-            "Downloading offline music".to_owned()
-        } else {
-            self.progress.status.clone()
-        };
-        let mut detail = vec![status];
-        if total > 0 {
-            detail.push(format!("{ready} of {total} songs"));
-        }
-        detail.push(format!("{} used", glib::format_size(bytes)));
-        if let Some(space) = free {
-            detail.push(format!("{} free", glib::format_size(space)));
-        }
-        detail.retain(|s| !s.is_empty());
-        let details = ui::label(&detail.join(" · "), &["dim"]);
-        details.set_wrap(true);
-        details.set_ellipsize(gtk::pango::EllipsizeMode::None);
-        self.body.append(&details);
-        if total > ready && total > 0 {
-            let bar = gtk::ProgressBar::new();
-            bar.set_fraction(ready as f64 / total as f64);
-            self.body.append(&bar);
-        }
     }
     fn hero(&self) -> gtk::Box {
         let kind = self.context["kind"].as_str().unwrap_or_default();
@@ -763,9 +683,6 @@ impl App {
             .sum::<f64>();
         if duration >= 60. {
             facts.push(ui::total_duration(duration));
-        }
-        if self.page == "Listen Later" {
-            facts.push("Add a label to listen offline".to_owned());
         }
         let detail = facts.join(" · ");
         let meta = ui::label(&detail, &["hero-meta"]);
@@ -837,6 +754,8 @@ impl App {
         let play = gtk::Button::new();
         play.add_css_class("play-hero");
         play.add_css_class("circular");
+        play.add_css_class("opaque");
+        play.set_size_request(54, 54);
         play.set_valign(gtk::Align::Center);
         self.hero_play.set(Some(&play));
         self.sync_hero_play();

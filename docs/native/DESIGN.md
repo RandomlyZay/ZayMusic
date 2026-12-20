@@ -15,8 +15,8 @@ is the reference for layout, tokens and component choices; DECISIONS.md records 
 2. **Artwork carries the identity.** Every song, album, artist and playlist row has a
    square tile (round for artists). Real cover art comes from the gateway through the
    shared core; until it arrives, or if none exists, a deliberate placeholder shows.
-3. **Restrained green.** `#1ED760` marks only play buttons, the now-playing title,
-   enabled switches/toggles, active shuffle/repeat and the "downloaded" indicator.
+3. **Restrained green.** `#1ED760` marks play buttons, the now-playing title,
+   enabled switches, active shuffle and repeat.
    Chrome and secondary text are white/grey. Subtitles are never tinted.
 4. **Only real data.** Headers show facts from the server (owner, artist, year, song
    count, total length). No invented recents, activity, play counts or greetings
@@ -43,8 +43,9 @@ clients use the same palette.
 
 - `AdwApplicationWindow` and `AdwOverlaySplitView` keep the library visible on
   wide screens. The sidebar folds away at narrow widths. It has Home, pinned
-  Liked Songs and Listen Later, searchable Labels, Albums and Artists, a label
-  mix action and Downloads. In short windows Home and Downloads share a row.
+  Liked Songs and Listen Later, searchable Labels, Albums and Artists and a label
+  mix action. The header retains a drag target and follows the desktop's
+  window-button placement when the sidebar folds away.
   The filters scroll with the library so the player stays visible even when
   the sidebar is closed.
 - Back and forward keep each destination's search, sort and scroll position.
@@ -68,9 +69,10 @@ clients use the same palette.
   explicit requests, context and suggestions. Autoplay stays below the scrolling
   tracks, except in modes that already manage their own suggestions. Dragging
   and move buttons both work across lanes. Remove and Clear offer Undo.
-- The app downloads eligible music automatically. Downloads shows free space,
-  progress, Pause sync or Resume sync and the list of ready recordings. Offline mode
-  keeps the catalog available and offers Retry in a banner.
+- The app downloads eligible music automatically. Music remains in its normal
+  collections when the connection drops. The Downloads dialog in the main
+  menu shows progress, storage and Pause or Resume. Connection errors appear
+  when a page or song cannot load.
 - Dialogs use libadwaita controls, optional notes for reports, and inline
   validation plus discard protection for tag edits. Loading, empty and failure
   states have dedicated layouts and retain navigation.
