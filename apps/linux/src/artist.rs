@@ -904,7 +904,7 @@ impl App {
         let text = gtk::Box::new(gtk::Orientation::Vertical, 6);
         text.set_valign(gtk::Align::End);
         text.set_hexpand(true);
-        text.append(&ui::label("Artist", &["hero-kind"]));
+        text.append(&ui::hero_kind(&self.window, "Artist"));
         text.append(&ui::hero_title(&self.window, &title));
 
         let pending = self.extra["artistReleasesPending"] == true

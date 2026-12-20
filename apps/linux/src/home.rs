@@ -22,7 +22,7 @@ pub(super) const CSS: &str = r#"
 .short-home .home-shortcut .home-play { margin-right: 4px; }
 .short-home flowboxchild { padding: 0; }
 .small-home .home-greeting { font-size: 22px; }
-.small-home .home-shortcut { min-width: 164px; }
+.small-home .home-shortcut { min-width: 156px; }
 .small-home .home-shortcut .home-play { margin-right: 0; }
 .small-home .home-shortcut-title { font-size: .94em; }
 .home-shortcut:hover { background-color: alpha(white, 0.16); }

@@ -213,10 +213,10 @@ impl ArtLoader {
             window
                 .bind_property("default-height", &tile, axis)
                 .transform_to(move |_, height: i32| {
-                    Some(if (1..=640).contains(&height) {
-                        100
-                    } else {
-                        large
+                    Some(match height {
+                        1..=480 => 72,
+                        481..=640 => 100,
+                        _ => large,
                     })
                 })
                 .sync_create()
@@ -256,7 +256,17 @@ impl ArtLoader {
             frame.add_css_class(&format!("art-hue-{hue}"));
         }
         let glyph = gtk::Image::from_icon_name(art.icon());
-        glyph.set_pixel_size((size * 2 / 5).max(12));
+        if size >= 120 {
+            // A fixed placeholder would also set the minimum height of the
+            // overlay, even after the downloaded picture covers it.
+            frame
+                .bind_property("width-request", &glyph, "pixel-size")
+                .transform_to(|_, width: i32| Some((width * 2 / 5).max(12)))
+                .sync_create()
+                .build();
+        } else {
+            glyph.set_pixel_size((size * 2 / 5).max(12));
+        }
         glyph.add_css_class("art-glyph");
         frame.set_child(Some(&glyph));
         frame.update_property(&[gtk::accessible::Property::Label(name)]);
@@ -309,6 +319,16 @@ pub fn label(text: &str, classes: &[&str]) -> gtk::Label {
     label
 }
 
+pub fn hero_kind(window: &relm4::adw::ApplicationWindow, kind: &str) -> gtk::Label {
+    let label = label(kind, &["hero-kind"]);
+    window
+        .bind_property("default-height", &label, "visible")
+        .transform_to(|_, h: i32| Some(!(1..=480).contains(&h)))
+        .sync_create()
+        .build();
+    label
+}
+
 /// Keep a useful amount of the track list visible on short windows.
 pub fn hero_title(window: &relm4::adw::ApplicationWindow, title: &str) -> gtk::Label {
     let heading = label(title, &["hero-title"]);
@@ -319,10 +339,10 @@ pub fn hero_title(window: &relm4::adw::ApplicationWindow, title: &str) -> gtk::L
     window
         .bind_property("default-height", &heading, "css-classes")
         .transform_to(|_, h: i32| {
-            Some(if (1..=640).contains(&h) {
-                glib::StrV::from(["hero-title", "short"])
-            } else {
-                glib::StrV::from(["hero-title"])
+            Some(match h {
+                1..=480 => glib::StrV::from(["hero-title", "compact"]),
+                481..=640 => glib::StrV::from(["hero-title", "short"]),
+                _ => glib::StrV::from(["hero-title"]),
             })
         })
         .sync_create()

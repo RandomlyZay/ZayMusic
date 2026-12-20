@@ -268,7 +268,7 @@ impl SimpleComponent for App {
                         },
                         #[wrap(Some)] set_content = &gtk::Box {
                             set_orientation:gtk::Orientation::Vertical,
-                            #[local_ref] library_box -> gtk::Box {}
+                            #[local_ref] library_box -> adw::BreakpointBin {}
                         },
                     },
                     #[wrap(Some)] set_content = &adw::ToolbarView {
@@ -454,13 +454,39 @@ impl SimpleComponent for App {
         let split = &model.split;
         let widgets = view_output!();
         model.bar.breakpoints(&root, split);
-        for (property, normal, short) in [("spacing", 16, 10), ("margin-top", 18, 12)] {
+        for property in ["margin-start", "margin-end"] {
+            root.bind_property("default-width", &model.body, property)
+                .transform_to(|_, width: i32| {
+                    Some(if (1..=580).contains(&width) {
+                        ((width - 524) / 2).max(12)
+                    } else {
+                        28
+                    })
+                })
+                .sync_create()
+                .build();
+        }
+        root.bind_property("default-width", &model.search, "placeholder-text")
+            .transform_to(|_, width: i32| {
+                Some(if (1..=580).contains(&width) {
+                    "Search or paste a link"
+                } else {
+                    "Search or paste a YouTube link"
+                })
+            })
+            .sync_create()
+            .build();
+        for (property, normal, short) in [
+            ("spacing", 16, 10),
+            ("margin-top", 18, 12),
+            ("margin-bottom", 28, 28),
+        ] {
             root.bind_property("default-height", &model.body, property)
                 .transform_to(move |_, height: i32| {
-                    Some(if (1..=640).contains(&height) {
-                        short
-                    } else {
-                        normal
+                    Some(match height {
+                        1..=480 => 6,
+                        481..=640 => short,
+                        _ => normal,
                     })
                 })
                 .sync_create()

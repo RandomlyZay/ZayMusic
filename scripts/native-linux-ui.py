@@ -190,14 +190,16 @@ class Desktop:
         ImageGrab.grab(bbox=(0, 0, self.width, self.height),
                        xdisplay=os.environ["DISPLAY"]).save(SNAPS / f"linux-{name}.png")
 
-    def narrow(self, name, *labels):
+    def narrow(self, name, *labels, size=(590, 540)):
         """Test the same page, including any open dialog, after a live resize."""
         old = self.width, self.height
-        self.resize(590, 540)
+        self.resize(*size)
         for label in labels:
             c = self.control(label)
             assert 0 <= c["x"] - c["w"] / 2 and c["x"] + c["w"] / 2 <= self.width, (label, c)
             assert 0 <= c["y"] - c["h"] / 2 and c["y"] + c["h"] / 2 <= self.height, (label, c)
+            if name == "minimum-player" and label in ("Start Radio", "Edit labels"):
+                assert c["y"] + c["h"] / 2 <= self.height - 108, (label, c)
         self.capture("narrow-" + name)
         self.resize(*old)
 
@@ -422,6 +424,8 @@ def catalog(origin):
         app.page("Now Playing")
         app.capture("player")
         app.narrow("player", "Start Radio", "Edit labels", "Go to artist", "Go to album")
+        app.narrow("minimum-player", "Start Radio", "Edit labels", "Pause", "Seek", "Queue (Ctrl+J)",
+                   size=(560, 400))
         app.key("alt+Left")
         app.page("Collection", heading="Harbor Drive")
         app.click("Options for Static Bloom")
@@ -656,6 +660,38 @@ def catalog(origin):
         app.capture("compact")
         assert not app.find("Your Library"), "Collapsed sidebar still visible"
         assert app.control("Queue (Ctrl+J)")["x"] < 680
+        # The folded sidebar must not force the dock below the window.
+        # Keep a focused search and the first result accessible when the
+        # sidebar switches between pinned and scrolling controls.
+        app.resize(560, 400)
+        app.key("ctrl+l")
+
+        def toggle(c):
+            return c["kind"] == "GtkToggleButton" and c["x"] < 300
+
+        def one_result():
+            controls = app.state()["controls"]
+            rows = [c for c in controls if c["kind"] == "GtkListBoxRow" and c["x"] < 340]
+            return len(rows) == 1 and rows[0]["label"] == "Liked Songs"
+
+        app.click("Search your library", area=toggle)
+        app.wait(focus="GtkText")
+        app.type_text("Liked Song")
+        wait_for("only the matching pinned collection", one_result)
+        for height in (400, 800, 400):
+            if height != app.height:
+                app.resize(560, height)
+            app.wait(focus="GtkText")
+            field = app.control("Search your library", area=lambda c: c["kind"] == "GtkSearchEntry")
+            first = app.control("Liked Songs", area=lambda c: c["kind"] == "GtkListBoxRow")
+            assert 0 < field["y"] < first["y"] < height - 134, (field, first)
+            assert app.control("Seek")["y"] < height - 10
+        app.type_text("s")
+        app.capture("minimum-sidebar")
+        assert one_result(), "Resizing replaced the filter text or hid the matching row"
+        assert not app.find("No matches in this view")
+        app.click("Search your library", area=toggle)
+        app.key("ctrl+l")
         app.resize(1280, 840)
         app.click("Liked Songs", area=lambda c: c["x"] < 300)
         app.page("Liked Songs")

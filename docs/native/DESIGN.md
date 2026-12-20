@@ -44,7 +44,9 @@ clients use the same palette.
 - `AdwApplicationWindow` and `AdwOverlaySplitView` keep the library visible on
   wide screens. The sidebar folds away at narrow widths. It has Home, pinned
   Liked Songs and Listen Later, searchable Labels, Albums and Artists, a label
-  mix action and Downloads.
+  mix action and Downloads. In short windows Home and Downloads share a row.
+  The filters scroll with the library so the player stays visible even when
+  the sidebar is closed.
 - Back and forward keep each destination's search, sort and scroll position.
   Global search accepts text and YouTube links. Results mix library, YouTube
   Music and YouTube versions, name the source on the second line and preserve the provider's

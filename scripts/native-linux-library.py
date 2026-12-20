@@ -21,6 +21,7 @@ from PIL import ImageGrab
 
 WIDE = (1280, 840)
 NARROW = (590, 540)
+MINIMUM = (560, 400)
 
 
 def readonly(path):
@@ -132,10 +133,12 @@ class Gallery:
         shot.save(self.output / f"{name}.png")
         print(name, *self.size, "rows", state["rows"], flush=True)
 
-    def pair(self, name):
+    def sizes(self, name):
         self.capture(name)
         self.resize(*NARROW)
         self.capture("narrow-" + name)
+        self.resize(*MINIMUM)
+        self.capture("minimum-" + name)
         self.resize(*WIDE)
 
     def sidebar(self, names, kind):
@@ -158,7 +161,7 @@ class Gallery:
         ordered = sorted(rows, key=lambda r: len(r.get("songIds", [])) or r.get("songCount") or 0, reverse=True)
         target = self.sidebar([r["name"] for r in ordered], "GtkListBoxRow")
         self.wait(name, lambda s: s["page"] == "Collection" and s["heading"] == target and not s["loading"])
-        self.pair(name)
+        self.sizes(name)
 
     def track_menu(self, keyboard=False):
         """Focus a row without activating the song or any menu action."""
@@ -174,7 +177,7 @@ class Gallery:
     def queue(self):
         self.key("ctrl+j")
         self.wait("open queue", lambda s: s["queue"] and s["dialog"])
-        self.pair("queue")
+        self.sizes("queue")
         if len(self.tracks) > 11:
             for key, song in [("ctrl+End", self.tracks[-1]), ("ctrl+Home", self.tracks[1])]:
                 self.key(key)
@@ -193,7 +196,7 @@ class Gallery:
         # the label in the fixed sidebar footer.
         self.sidebar(["Downloads"], "GtkLabel")
         state = self.wait("downloads", lambda s: s["page"] == "Downloads" and not s["loading"])
-        self.pair("downloads")
+        self.sizes("downloads")
         if state["rows"] <= 60:
             return
         with readonly(self.data / "catalog.sqlite") as db:
@@ -231,17 +234,33 @@ class Gallery:
         self.capture("compact")
         self.resize(*NARROW)
         self.capture("narrow-home")
+        self.resize(*MINIMUM)
+        self.capture("minimum-home")
+        if self.tracks:
+            controls = self.state()["controls"]
+            for label in ("Play", "Seek", "Queue (Ctrl+J)"):
+                if not any(c["label"] == label and not c["menu"] and
+                           0 <= c["y"] - c["h"] / 2 and c["y"] + c["h"] / 2 <= MINIMUM[1]
+                           for c in controls):
+                    raise RuntimeError(f"{label} outside the minimum window")
+        self.key("ctrl+l")
+        self.wait("compact library", lambda s: any(c["label"] == "Search your library"
+                  and c["kind"] == "GtkToggleButton" for c in s["controls"]))
+        self.capture("minimum-sidebar")
+        self.key("ctrl+l")
+        self.wait("dismiss compact library", lambda s: not any(c["label"] == "Search your library"
+                  and c["kind"] == "GtkToggleButton" for c in s["controls"]))
         self.resize(*WIDE)
         for page, name in [("Liked Songs", "liked"), ("Listen Later", "later")]:
             self.sidebar([page], "GtkListBoxRow")
             self.wait(name, lambda s: s["page"] == page and not s["loading"])
-            self.pair(name)
+            self.sizes(name)
         self.collection(snapshot["labels"], "label")
         self.queue()
         if self.tracks:
             self.key("ctrl+p")
             self.wait("now playing", lambda s: s["page"] == "Now Playing")
-            self.pair("player")
+            self.sizes("player")
         self.downloads()
         for tab in ["Albums", "Artists"]:
             self.sidebar([tab], "GtkToggleButton")
@@ -254,7 +273,7 @@ class Gallery:
             self.key("Return")
             self.wait("search", lambda s: s["page"] == "Search" and s["query"] == term
                       and not s["pending"] and not s["loading"])
-            self.pair("search")
+            self.sizes("search")
 
     def close(self):
         if self.app.poll() is None:

@@ -3,10 +3,10 @@
 use super::{
     json, liked_context, offline::Progress, parse, songs, title, ui, App, Art, Msg, Value,
 };
-use relm4::{adw::prelude::*, gtk, Sender};
+use relm4::{adw, adw::prelude::*, gtk, Sender};
 
 pub(super) struct Sidebar {
-    pub root: gtk::Box,
+    pub root: adw::BreakpointBin,
     home: gtk::Button,
     items: gtk::ListBox,
     mix: gtk::Button,
@@ -37,8 +37,12 @@ impl Sidebar {
         let home = nav_button("go-home-symbolic", "Home");
         let input = tx.clone();
         home.connect_clicked(move |_| input.emit(Msg::Page("Home".into())));
-        root.append(&home);
+        let navigation = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        home.set_hexpand(true);
+        navigation.append(&home);
+        root.append(&navigation);
 
+        let controls = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let heading = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         let label = ui::label("Your Library", &["section-heading"]);
         label.set_hexpand(true);
@@ -48,7 +52,7 @@ impl Sidebar {
         let input = tx.clone();
         plus.connect_clicked(move |_| input.emit(Msg::Action(Value::Null, "newLabel".into())));
         heading.append(&plus);
-        root.append(&heading);
+        controls.append(&heading);
 
         let input = tx.clone();
         let filters = ui::chips(
@@ -61,7 +65,7 @@ impl Sidebar {
             move |key| input.emit(Msg::LibraryView("filter".into(), key)),
         );
         filters.set_margin_start(6);
-        root.append(&filters);
+        controls.append(&filters);
         let tools = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some("Search your library"));
@@ -123,24 +127,102 @@ impl Sidebar {
         let input = tx.clone();
         mix.connect_clicked(move |_| input.emit(Msg::Mix(vec![], true)));
         tools.append(&mix);
-        root.append(&tools);
-        root.append(&reveal);
+        controls.append(&tools);
+        controls.append(&reveal);
+        root.append(&controls);
         let items = gtk::ListBox::new();
         items.add_css_class("library-list");
         items.set_margin_bottom(8);
         items.set_selection_mode(gtk::SelectionMode::None);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        content.append(&items);
         let scroll = gtk::ScrolledWindow::builder()
-            .child(&items)
+            .child(&content)
             .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
         root.append(&scroll);
         let downloads = nav_button("folder-download-symbolic", "Downloads");
+        downloads.set_hexpand(true);
         let input = tx.clone();
         downloads.connect_clicked(move |_| input.emit(Msg::Page("Downloads".into())));
         root.append(&downloads);
+
+        // A folded overlay sidebar still participates in the window's
+        // minimum size. Let its controls share the list's one scroll area
+        // when there is too little room above the player to keep them fixed.
+        let bin = adw::BreakpointBin::new();
+        bin.set_size_request(264, 170);
+        bin.set_vexpand(true);
+        bin.set_child(Some(&root));
+        let short =
+            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-height: 410sp").unwrap());
+        short.add_setter(&heading, "visible", Some(&false.to_value()));
+        let show_search = {
+            let items = items.downgrade();
+            move || {
+                if let Some(row) = items.upgrade().and_then(|items| items.first_child()) {
+                    reveal_row(&row);
+                }
+            }
+        };
+        let show = show_search.clone();
+        let reopen = show_search.clone();
+        search.connect_map(move |entry| {
+            if !entry.text().is_empty() {
+                reopen();
+            }
+        });
+        let compact = content.downgrade();
+        reveal.connect_child_revealed_notify(move |bar| {
+            if bar.is_child_revealed() && compact.upgrade().is_some_and(|c| bar.is_ancestor(&c)) {
+                show();
+            }
+        });
+        let move_controls = {
+            let downloads = downloads.clone();
+            move |compact: bool| {
+                let focus = root
+                    .root()
+                    .and_then(|window| window.focus())
+                    .filter(|w| w.is_ancestor(&controls));
+                let caret = search.position();
+                let selection = search.selection_bounds().unwrap_or((caret, caret));
+                if compact {
+                    root.remove(&downloads);
+                    navigation.append(&downloads);
+                    heading.remove(&plus);
+                    tools.append(&plus);
+                    root.remove(&controls);
+                    content.prepend(&controls);
+                    if reveal.is_child_revealed() {
+                        show_search();
+                    }
+                } else {
+                    let adjustment = scroll.vadjustment();
+                    let top = adjustment.value() - f64::from(controls.height() + content.spacing());
+                    navigation.remove(&downloads);
+                    root.append(&downloads);
+                    tools.remove(&plus);
+                    heading.append(&plus);
+                    content.remove(&controls);
+                    root.insert_child_after(&controls, Some(&navigation));
+                    adjustment.set_value(top.max(0.));
+                }
+                if let Some(widget) = focus {
+                    widget.grab_focus();
+                    if widget.is_ancestor(&search) {
+                        search.select_region(selection.0, selection.1);
+                    }
+                }
+            }
+        };
+        let collapse = move_controls.clone();
+        short.connect_apply(move |_| collapse(true));
+        short.connect_unapply(move |_| move_controls(false));
+        bin.add_breakpoint(short);
         Self {
-            root,
+            root: bin,
             home,
             items,
             sort,
@@ -162,6 +244,26 @@ impl Sidebar {
     }
 }
 
+// Search results, new labels and the compact controls can all move before
+// the viewport has its new height. Reveal the real row after allocation.
+fn reveal_row(row: &gtk::Widget) {
+    row.add_tick_callback(|row, _| {
+        let weak = row.downgrade();
+        gtk::glib::idle_add_local_once(move || {
+            let Some(row) = weak.upgrade().filter(|w| w.is_mapped()) else {
+                return;
+            };
+            if let Some(view) = row
+                .ancestor(gtk::Viewport::static_type())
+                .and_downcast::<gtk::Viewport>()
+            {
+                view.scroll_to(&row, None);
+            }
+        });
+        gtk::glib::ControlFlow::Break
+    });
+}
+
 impl App {
     pub(super) fn change_sidebar(&mut self, key: &str, value: String) {
         match key {
@@ -171,6 +273,11 @@ impl App {
             _ => return,
         }
         self.build_sidebar();
+        if !self.sidebar.text.is_empty() {
+            if let Some(row) = self.sidebar.items.first_child() {
+                reveal_row(&row);
+            }
+        }
     }
     pub(super) fn select_sidebar(&self) {
         let set = |widget: &gtk::Widget, on: bool| {
@@ -200,33 +307,8 @@ impl App {
             let selected = row.widget_name() == name;
             let reveal = selected && !row.has_css_class("current-page");
             set(&row, selected);
-            if reveal {
-                // New labels can be appended below the last visible row
-                // before the viewport knows the new list height.
-                row.add_tick_callback(|row, _| {
-                    let weak = row.downgrade();
-                    gtk::glib::idle_add_local_once(move || {
-                        let Some(row) = weak.upgrade().filter(|r| r.has_css_class("current-page"))
-                        else {
-                            return;
-                        };
-                        let Some(scroll) = row
-                            .ancestor(gtk::ScrolledWindow::static_type())
-                            .and_then(|w| w.downcast::<gtk::ScrolledWindow>().ok())
-                        else {
-                            return;
-                        };
-                        let Some(list) = row.parent() else { return };
-                        let Some(rect) = row.compute_bounds(&list) else {
-                            return;
-                        };
-                        scroll.vadjustment().clamp_page(
-                            f64::from(rect.y()),
-                            f64::from(rect.y() + rect.height()) + 6.,
-                        );
-                    });
-                    gtk::glib::ControlFlow::Break
-                });
+            if reveal && self.sidebar.text.is_empty() {
+                reveal_row(&row);
             }
             child = row.next_sibling();
         }
@@ -298,7 +380,13 @@ impl App {
                 });
             }
         }
-        if items.is_empty() && !(snapshot.is_none() && self.page == "Home" && self.loading) {
+        // Liked Songs and Listen Later are already in the list. A match
+        // there is a real result even when no user-created label matches.
+        let pinned_match = !needle.is_empty() && side.items.first_child().is_some();
+        if items.is_empty()
+            && !pinned_match
+            && !(snapshot.is_none() && self.page == "Home" && self.loading)
+        {
             let message = if snapshot.is_none() && self.library.offline {
                 "Connect to load your library"
             } else if snapshot.is_none() {

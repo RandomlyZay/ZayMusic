@@ -57,8 +57,9 @@ append `--binary target/release/zaymusic-linux` to the gallery command after
 building it. It needs a synced desktop catalog, an online gateway and filesystem
 reflink support. It opens the original SQLite database read-only, clones ready
 audio into a temporary profile, and prepares a real label paused in a private
-queue. It checks the ends of long lists and captures wide and compact layouts
-in a private display and D-Bus session. It skips absent collections and never
+queue. It checks the ends of long lists and captures wide, compact and minimum
+560 × 400 layouts in a private display and D-Bus session. It checks that the
+player remains reachable with a folded sidebar. It skips absent collections and never
 copies the user's pending edits. Treat the resulting PNGs as personal data.
 
 Run the repeatable release checks separately. They exercise edits, deletion,

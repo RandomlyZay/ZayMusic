@@ -91,6 +91,7 @@ button.library-action.saved:hover { background: alpha(#1ed760,.24); }
 .player-source { font-size: 1.05em; font-weight: 600; color: #f6f7f7; }
 .search-source { color: alpha(white, .86); font-weight: 600; }
 .player-track { font-size: 32px; font-weight: 800; }
+.player-track.compact, .hero-title.compact { font-size: 24px; letter-spacing: -0.4px; }
 .player-artist { font-size: 18px; color: alpha(white,.8); }
 .home-view { background-image: linear-gradient(180deg,#203636 0px,#121313 340px); }
 .collection-view { background-image: linear-gradient(180deg,#252831 0px,#121313 355px); }

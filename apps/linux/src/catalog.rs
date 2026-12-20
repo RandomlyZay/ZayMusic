@@ -516,6 +516,7 @@ impl App {
         }
     }
     fn collection(&self) {
+        let mut header = self.body.clone();
         if self.page == "Downloads" {
             self.download_header();
         } else if matches!(
@@ -523,7 +524,33 @@ impl App {
             "Collection" | "Liked Songs" | "Listen Later" | "Mix"
         ) || self.resolved()
         {
-            self.hero();
+            // When the fixed find bar and player share a very short
+            // window, keep the first song visible beside the header actions.
+            if !self.editing_order
+                && !self.selecting
+                && !self.rows.is_empty()
+                && (matches!(self.page.as_str(), "Liked Songs" | "Listen Later")
+                    || self.context["kind"] == "playlists")
+            {
+                header = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                self.body
+                    .bind_property("spacing", &header, "spacing")
+                    .sync_create()
+                    .build();
+                self.window
+                    .bind_property("default-height", &header, "orientation")
+                    .transform_to(|_, height: i32| {
+                        Some(if (1..=480).contains(&height) {
+                            gtk::Orientation::Horizontal
+                        } else {
+                            gtk::Orientation::Vertical
+                        })
+                    })
+                    .sync_create()
+                    .build();
+                self.body.append(&header);
+            }
+            header.append(&self.hero());
         } else {
             self.body.append(&ui::label(&self.header, &["page-title"]));
         }
@@ -609,7 +636,9 @@ impl App {
             return;
         }
         if self.rows.iter().any(|r| self.row_kind(r) == "songs") {
-            self.body.append(&self.collection_actions());
+            let actions = self.collection_actions();
+            actions.set_valign(gtk::Align::Center);
+            header.append(&actions);
         }
         self.show_tracks(&[]);
     }
@@ -667,7 +696,7 @@ impl App {
             self.body.append(&bar);
         }
     }
-    fn hero(&self) {
+    fn hero(&self) -> gtk::Box {
         let kind = self.context["kind"].as_str().unwrap_or_default();
         let (art, category) = match self.page.as_str() {
             "Liked Songs" => (Art::Liked, "Your Library"),
@@ -706,7 +735,7 @@ impl App {
             &self.header
         };
         if category != name {
-            text.append(&ui::label(category, &["hero-kind"]));
+            text.append(&ui::hero_kind(&self.window, category));
         }
         text.append(&ui::hero_title(&self.window, name));
         let mut facts = vec![];
@@ -746,7 +775,7 @@ impl App {
         meta.set_tooltip_text(Some(&detail));
         text.append(&meta);
         hero.append(&text);
-        self.body.append(&hero);
+        hero
     }
     fn playing_here(&self) -> bool {
         let context = self.play_context();
@@ -976,6 +1005,11 @@ impl App {
             return;
         }
         let center = gtk::Box::new(gtk::Orientation::Vertical, 17);
+        self.window
+            .bind_property("default-height", &center, "spacing")
+            .transform_to(|_, h: i32| Some(if (1..=480).contains(&h) { 6 } else { 17 }))
+            .sync_create()
+            .build();
         center.set_halign(gtk::Align::Center);
         center.set_valign(gtk::Align::Center);
         center.set_vexpand(true);
@@ -1009,7 +1043,7 @@ impl App {
                 .bind_property("default-height", &cover, axis)
                 .transform_to(|_, height: i32| {
                     Some(if (1..=740).contains(&height) {
-                        (height - 350).clamp(144, 260)
+                        (height - 350).clamp(112, 260)
                     } else {
                         (height - 440).clamp(260, 360)
                     })
@@ -1023,6 +1057,17 @@ impl App {
         names.set_valign(gtk::Align::Center);
         names.set_hexpand(true);
         let name = ui::label(&self.title, &["player-track"]);
+        self.window
+            .bind_property("default-height", &name, "css-classes")
+            .transform_to(|_, h: i32| {
+                Some(if (1..=480).contains(&h) {
+                    glib::StrV::from(["player-track", "compact"])
+                } else {
+                    glib::StrV::from(["player-track"])
+                })
+            })
+            .sync_create()
+            .build();
         name.set_max_width_chars(28);
         name.set_wrap(true);
         name.set_wrap_mode(gtk::pango::WrapMode::WordChar);

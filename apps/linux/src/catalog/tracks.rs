@@ -207,6 +207,8 @@ impl App {
         let header = gtk::Box::new(gtk::Orientation::Vertical, 0);
         for (source, target) in [
             ("spacing", "spacing"),
+            ("margin-start", "margin-start"),
+            ("margin-end", "margin-end"),
             ("margin-top", "margin-top"),
             ("spacing", "margin-bottom"),
         ] {
@@ -215,8 +217,6 @@ impl App {
                 .sync_create()
                 .build();
         }
-        header.set_margin_start(self.body.margin_start());
-        header.set_margin_end(self.body.margin_end());
         while let Some(child) = self.body.first_child() {
             self.body.remove(&child);
             header.append(&child);
@@ -235,6 +235,11 @@ impl App {
         let list = ui::recycling_list(
             items,
             move |slot, item| {
+                let follow_margins = |row: &gtk::Widget| {
+                    for name in ["margin-start", "margin-end"] {
+                        header.bind_property(name, row, name).sync_create().build();
+                    }
+                };
                 slot.set_activatable(matches!(item, Content::Track(..)) && !renderer.editing_order);
                 match item {
                     Content::Header => {
@@ -248,8 +253,7 @@ impl App {
                     Content::Heading(name) => {
                         slot.set_accessible_label(name);
                         let heading = ui::heading(name);
-                        heading.set_margin_start(header.margin_start());
-                        heading.set_margin_end(header.margin_end());
+                        follow_margins(heading.upcast_ref());
                         heading.set_margin_bottom(header.spacing());
                         slot.set_child(Some(&heading));
                     }
@@ -261,8 +265,7 @@ impl App {
                         if renderer.search && *index == 0 {
                             line.add_css_class("top-result");
                         }
-                        line.set_margin_start(header.margin_start());
-                        line.set_margin_end(header.margin_end());
+                        follow_margins(line.upcast_ref());
                         if *index + 1 == renderer.len {
                             line.set_margin_bottom(28);
                         }
