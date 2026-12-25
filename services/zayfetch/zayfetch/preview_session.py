@@ -12,7 +12,7 @@ import logging
 import os
 import threading
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from queue import Empty, Full, LifoQueue
 
@@ -34,6 +34,8 @@ class Setup:
     # One active tap plus the two speculative workers. Never use a
     # YoutubeDL instance concurrently, or share one with search/downloads.
     idle: LifoQueue = field(default_factory=lambda: LifoQueue(3))
+    retired: bool = False
+    lock: threading.Lock = field(default_factory=threading.Lock)
 
     def install(self, ydl):
         ie = ydl.get_info_extractor("Youtube")
@@ -53,14 +55,35 @@ class Setup:
             ydl = self.idle.get_nowait()
         except Empty:
             ydl = factory()
-            self.install(ydl)
+            try:
+                self.install(ydl)
+            except BaseException:
+                ydl.close()
+                raise
         try:
             return self._audio(ydl, video_id)
         finally:
+            self.release(ydl)
+
+    def release(self, ydl):
+        with self.lock:
+            if not self.retired:
+                try:
+                    self.idle.put_nowait(ydl)
+                    return
+                except Full:
+                    pass
+        ydl.close()
+
+    def retire(self):
+        """Close the clients. An impersonating client that is only dropped keeps its thread forever."""
+        with self.lock:
+            self.retired = True
+        while True:
             try:
-                self.idle.put_nowait(ydl)
-            except Full:
-                ydl.close()
+                self.idle.get_nowait().close()
+            except Empty:
+                return
 
     def _audio(self, ydl, video_id):
         # No watch-page metadata, comments, images or chapters are needed.
@@ -139,20 +162,33 @@ def _music_config(factory):
     return ydl, music, url, player
 
 
-def _prepare(factory):
+def _replace(value):
     global _setup
+    previous, _setup = _setup, value
+    if previous:
+        previous.retire()
+
+
+def _prepare(factory):
     # A managed export can race the boot probe. In that case prepare once
     # more from the new session instead of leaving playback cold until a tick.
     for _ in range(2):
         stamp = _stamp()
         if not stamp:
-            _setup = None
+            _replace(None)
             return
+        clients = []
+        config = None
+
+        def client():
+            clients.append(factory())
+            return clients[-1]
+
         try:
             # Each independent site request has its own client. Both go into
             # the pool once the configuration is complete.
-            config = _refresh.submit(_music_config, factory)
-            ydl = factory()
+            config = _refresh.submit(_music_config, client)
+            ydl = client()
             ie = ydl.get_info_extractor("Youtube")
             ie.initialize()
             landing = ie._download_webpage("https://www.youtube.com/", None)
@@ -164,11 +200,17 @@ def _prepare(factory):
             second, music, url, player = loaded
             if player and stamp == _stamp():
                 value = Setup(stamp, time.monotonic() + 3600, landing, web, premium, music, url, player)
-                for client in (ydl, second):
-                    value.install(client)
-                    value.idle.put_nowait(client)
-                _setup = value
+                for ready in (ydl, second):
+                    value.install(ready)
+                    value.idle.put_nowait(ready)
+                clients.clear()
+                _replace(value)
                 return
         except Exception as exc:
             log.info("Preview preparation unavailable (%s)", type(exc).__name__)
             return
+        finally:
+            if config:
+                wait([config])
+            for unused in clients:
+                unused.close()

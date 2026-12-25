@@ -24,6 +24,9 @@ services:
       context: ./services/zayfetch
     container_name: zaymusic-zayfetch
     restart: unless-stopped
+    # A leak restarts this service instead of starving the host.
+    mem_limit: 2g
+    memswap_limit: 2g
     environment:
       ZAYFETCH_TOKEN: ${ZAYFETCH_TOKEN}
       LASTFM_API_KEY: ${LASTFM_API_KEY:-}

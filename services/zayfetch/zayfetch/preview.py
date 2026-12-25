@@ -282,6 +282,8 @@ def _ydl(with_cookies: bool, *, search: bool = False, fallback: bool = False):
         options.update(extract_flat=True, noplaylist=False, socket_timeout=4,
                        retries=0, extractor_retries=0)
     ydl = _new_ydl(options)
+    if current:
+        current[1].close()
     instances[slot] = (key, ydl)
     return ydl
 

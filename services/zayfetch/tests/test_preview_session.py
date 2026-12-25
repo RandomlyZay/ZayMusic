@@ -61,6 +61,10 @@ class Player:
     def __init__(self):
         self.extractor = Extractor()
         self.ext = "m4a"
+        self.closed = False
+
+    def close(self):
+        self.closed = True
 
     def get_info_extractor(self, name):
         assert name == "Youtube"
@@ -111,6 +115,33 @@ def test_refresh_during_preparation_gets_one_retry(prepared):
     assert preview_session.current().stamp == (2, 1)
     assert preview.prepared_url("a")
     assert not players[0].extractor.counters
+
+
+def test_replaced_sessions_close_every_client(prepared):
+    players = []
+
+    def factory():
+        players.append(Player())
+        return players[-1]
+
+    preview_session.prepare(factory)
+    setup = preview_session.current()
+    busy = setup.idle.get_nowait()
+    prepared[0] = (1, 2)
+    preview_session.prepare(factory)
+    assert [p.closed for p in players if p is not busy] == [True, False, False]
+    assert not busy.closed
+    setup.release(busy)
+    assert busy.closed
+
+    def broken():
+        player = factory()
+        player.extractor._extract_player_url = lambda config: None
+        return player
+
+    prepared[0] = (1, 3)
+    preview_session.prepare(broken)
+    assert [p.closed for p in players[-2:]] == [True, True]
 
 
 def test_reject_wrong_song_and_non_aac_then_fall_back(prepared, monkeypatch):
