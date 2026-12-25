@@ -41,13 +41,17 @@ compose service `zaymusic`, container `zaymusic-gateway`) is served on loopback 
 `3847`. Native client changes are verified with `buildbox` checks and, for UI,
 simulator or Linux desktop captures. There is no web client.
 
-From the main checkout:
+The development stack stays stopped between uses because it holds several GiB on devbox.
+From the main checkout, start its other services with `docker start zaymusic-navidrome
+zaymusic-pot-provider zaymusic-browser zaymusic-zayfetch`, then build and start the gateway:
 
 ```sh
 docker compose -f docker-compose.yml -f docker-compose.dev.yml --env-file dev.env up -d --build --no-deps zaymusic
 ```
 
 From a worktree, keep data and `dev.env` anchored at `/home/isaiah/Projects/ZayMusic` and add a build-context override (see README). Then verify `/healthz` reports healthy and that `/rest/ping` and `/api/fetch/healthz` succeed through the gateway, without printing credentials, user IDs or resolved compose config.
+When the review is finished, stop the stack: `docker stop zaymusic-gateway zaymusic-zayfetch
+zaymusic-browser zaymusic-navidrome zaymusic-pot-provider`.
 
 ## Data and secrets
 
