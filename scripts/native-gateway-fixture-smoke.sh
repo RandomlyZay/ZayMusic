@@ -4,13 +4,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
+engine=${CONTAINER_ENGINE:-docker}
 mkdir -p build
 TASK_DATA=$(mktemp -d)
 mkdir -m 755 "$TASK_DATA/releases"
 mkdir -m 755 "$TASK_DATA/agent-reports"
 TASK_CONTAINER=''
 cleanup() {
-  if [[ -n "$TASK_CONTAINER" ]]; then docker rm -f "$TASK_CONTAINER" >/dev/null 2>&1 || true; fi
+  if [[ -n "$TASK_CONTAINER" ]]; then "$engine" rm -f "$TASK_CONTAINER" >/dev/null 2>&1 || true; fi
   kill "${APP_PID:-}" "${FIXTURE_PID:-}" 2>/dev/null || true
   rm -rf "$TASK_DATA"
 }
@@ -28,7 +29,7 @@ if [[ -n "${NATIVE_GATEWAY_IMAGE:-}" ]]; then
   TASK_CONTAINER="zaymusic-gateway-fixture-$$"
   # Container root maps to the invoking user under rootless Podman and can
   # write the host-owned test directory either way.
-  docker run --rm --name "$TASK_CONTAINER" --network host --user 0:0 \
+  "$engine" run --rm --pull=never --name "$TASK_CONTAINER" --network host --user 0:0 \
     -v "$TASK_DATA/releases:/app/releases:ro,z" \
     -v "$TASK_DATA/agent-reports:/agent-reports:z" \
     --env=AGENT_REPORTS_DIR=/agent-reports "${FAKE_ENV[@]/#/--env=}" \

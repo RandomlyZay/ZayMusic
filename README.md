@@ -36,23 +36,49 @@ cp dev.env.example dev.env
 # containers (navidrome, zayfetch, browser, gateway on loopback :3847)
 ./scripts/dev-up.sh
 # or step by step:
-docker compose -f docker-compose.yml -f docker-compose.dev.yml --env-file dev.env up -d --build
+./scripts/build-image.sh zaymusic zaymusic-zaymusic:latest
+./scripts/build-image.sh zayfetch zaymusic-zayfetch:latest
+./scripts/build-image.sh browser zaymusic-browser:latest
+if ~/.config/zaystack/scripts/deploy-unmetered; then
+  docker compose -f docker-compose.yml -f docker-compose.dev.yml --env-file dev.env \
+    pull navidrome pot-provider
+fi
 docker compose -f docker-compose.yml -f docker-compose.dev.yml --env-file dev.env \
-  run --rm zayfetch python -m zayfetch.bootstrap_admin
+  up -d --no-build --pull never
+docker compose -f docker-compose.yml -f docker-compose.dev.yml --env-file dev.env \
+  run --pull never --rm zayfetch python -m zayfetch.bootstrap_admin
 ```
+
+`scripts/build-image.sh` selects Docker by default or Podman via
+`CONTAINER_ENGINE=podman`. The shared `~/.config/zaystack/scripts/build-cached-image`
+helper keys each package stage by the recipe up to `# cache-base` and its listed
+dependency files. On confirmed unmetered Wi-Fi, a build refreshes missing or
+week-old stages. On a metered or unknown connection the build uses local images
+with networking off. Exit 75 means a matching stage needs an unmetered build.
+`scripts/dev-up.sh` refreshes the two third-party images only on an unmetered link
+and starts Compose with `--no-build --pull never`.
+
+Linux builds use installed GTK headers or the cached Fedora SDK image.
+If the image has been pruned while metered, the desktop can use a small
+cache of Fedora development headers and pkg-config files with its own
+system libraries. On devbox, `./scripts/cache-linux-headers.sh <new-directory>`
+exports those files from installed RPMs. To prime a desktop with a compatible
+or newer Fedora runtime, copy the directory contents into
+`~/.cache/zaymusic-linux-sdk/` there. The build checks the modules and library
+links before using the cache. Unmetered builds refresh the regular SDK image.
 
 The iPhone client always uses the production origin on fedora-server. Use the local gateway for development probes.
 Developing the gateway alone: `cargo run -p zay-gateway` with the same environment
 keys (`NAVIDROME_URL`, `ZAYFETCH_URL`, …; `HOST`/`PORT` default to `127.0.0.1:3000`).
 
-From a worktree, keep dev data and `dev.env` anchored at the main checkout and
-override build contexts with an ignored file such as `build/native-dev-source.yml`:
+To try a gateway change from a worktree, build in that worktree and start
+the prebuilt tag from the main checkout so its dev data stays in place.
 
 ```bash
-docker compose --project-directory /home/isaiah/Projects/ZayMusic \
-  --env-file /home/isaiah/Projects/ZayMusic/dev.env \
-  -f docker-compose.yml -f docker-compose.dev.yml -f build/native-dev-source.yml \
-  up -d --build --no-deps zaymusic
+./scripts/build-image.sh zaymusic
+cd /home/isaiah/Projects/ZayMusic
+docker compose -f docker-compose.yml -f docker-compose.dev.yml --env-file dev.env \
+  up -d --no-build --pull never --no-deps zaymusic
 ```
 
 Over Tailscale:
@@ -72,6 +98,10 @@ Run `buildbox verify` to check the current working tree, or `buildbox gate <comm
 for the full check on a clean commit before it ships. For one area, run
 `buildbox run ./scripts/native-local-checks.sh <ios|gateway|services>`.
 
+Preflight builds use the same gateway and ZayFetch images as deployment.
+The disposable ZayFetch test container reuses locked dev extras from
+`~/.cache/zaymusic-test-uv`. A metered test run uses that cache offline.
+
 `./scripts/native-gateway-fixture-smoke.sh` runs the gateway (binary, or
 `NATIVE_GATEWAY_IMAGE=<tag>`) in front of the loopback fixture with fake credentials.
 
@@ -86,16 +116,26 @@ each refresh and sends `Cache-Control: no-store`. Let the root proxy handle
 `/source.json`. Keep the separate Tailscale Serve file route for `/releases/`
 so versioned IPAs and the icon remain available.
 
-Build and test on the local build machine. Transfer the tested gateway and
-ZayFetch images to the host and tag them `zaymusic-zaymusic:<revision>` and
-`zaymusic-zayfetch:<revision>`. Generate the production compose file with
-`python3 scripts/production-compose.py <revision>`. Install it as
-`~/services/zaymusic/docker-compose.yml` alongside the host's private environment
-and persistent music, Navidrome, ZayFetch and browser directories. Create the
-in-app reports directory on the host first: `mkdir -p ~/agent-reports/zaymusic`.
-Run
-`docker compose up -d --no-build --pull never` there. Keep the previous compose
-file and tags for rollback. Verify the revision at `/healthz`, then check
+After the gate passes, use the build helper on the build host and transfer the
+tested images to the server. Rebuild and transfer `zaymusic-browser:latest`
+with `./scripts/build-image.sh browser` when its recipe or files change.
+
+```bash
+rev=$(git rev-parse HEAD)
+./scripts/build-image.sh zaymusic "zaymusic-zaymusic:$rev"
+./scripts/build-image.sh zayfetch "zaymusic-zayfetch:$rev"
+```
+
+On fedora-server, tag the transferred gateway and ZayFetch images
+`zaymusic-zaymusic:<revision>` and `zaymusic-zayfetch:<revision>`. Generate the
+production compose file with `python3 scripts/production-compose.py <revision>`.
+Install it as `~/services/zaymusic/docker-compose.yml` alongside the host's private
+environment and persistent music, Navidrome, ZayFetch and browser directories.
+Create the in-app reports directory on the host first:
+`mkdir -p ~/agent-reports/zaymusic`. Run
+`docker compose up -d --no-build --pull never` there; the host never builds or pulls
+images. Keep the previous compose file and tags for rollback. Verify the revision at
+`/healthz`, then check
 `/rest/ping?f=json`, `/api/fetch/healthz` and ranged requests to
 `/api/fetch/audio/{song_id}/original.mp4` and the legacy AAC route through
 the production gateway. Never replace live data with a development copy.

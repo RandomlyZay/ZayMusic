@@ -1,4 +1,4 @@
-FROM python:3.15.2-slim
+FROM python:3.15.2-slim AS runtime
 COPY --from=ghcr.io/astral-sh/uv:0.13.6 /uv /usr/local/bin/uv
 
 # ffmpeg for remux/loudness. yt-dlp also needs a supported JS runtime to
@@ -32,9 +32,12 @@ WORKDIR /app
 # Resolve once in uv.lock; the image never silently falls back to unlocked pip installs.
 ENV UV_LINK_MODE=copy
 COPY pyproject.toml uv.lock ./
-RUN uv sync --locked --no-dev --no-install-project --python /usr/local/bin/python
+# Install the editable package with an empty module so the build backend and
+# all locked dependencies are already available for offline source changes.
+RUN mkdir -p zayfetch && touch zayfetch/__init__.py \
+    && uv sync --locked --no-dev --python /usr/local/bin/python
+# cache-base pyproject.toml uv.lock
 COPY zayfetch ./zayfetch
-RUN uv sync --locked --no-dev --python /usr/local/bin/python
 ENV PATH="/app/.venv/bin:$PATH"
 
 ENV PYTHONUNBUFFERED=1
